@@ -133,6 +133,14 @@ nav a.active { background: var(--code-bg); font-weight: 600; }
 table.not-yet { font-size: 13px; }
 /* A time reads as one unit: never broken across lines, whatever its column. */
 td.when { white-space: nowrap; }
+/* An approval's review points fold under their count: the verdict is what a row is read by,
+   and the points, a sentence each, made every row a screen tall. */
+td.verdict { white-space: nowrap; }
+td.verdict details.flags { display: inline; margin-left: 6px; }
+details.flags[open] { display: block; margin-left: 0; white-space: normal; min-width: 40ch; }
+details.flags summary { cursor: pointer; font-size: 12px; }
+details.flags ul { margin: 2px 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+td.reaction { white-space: nowrap; }
 .clash { color: var(--blocked); font-weight: 600; }
 .collision { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--blocked); border-radius: 6px; padding: 6px 12px; margin-bottom: 8px; }
 .collision h3 { margin: 4px 0; font-size: 14px; }
@@ -162,6 +170,15 @@ ul.owned-chips li { font-size: 13px; padding: 1px 6px; border-radius: 4px; backg
 .owners-ended { margin: 4px 0; }
 .rollout { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; margin-bottom: 8px; }
 .rollout h3 { margin: 4px 0; font-size: 14px; }
+/* The owners page's rollouts, a row each: the name and the times stay on one line, the "now"
+   column gets the room, since it is what a pending or running release asks about. */
+table.rollouts { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.rollouts th { text-align: left; color: var(--muted); font-weight: 400; border-bottom: 1px solid var(--line); }
+table.rollouts td { vertical-align: top; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); }
+table.rollouts td.rollout-name { white-space: nowrap; }
+table.rollouts td.now { max-width: 50ch; }
+table.rollouts td.now:not(:empty) { min-width: 32ch; }
+table.rollouts p, table.rollouts ul { margin: 0; }
 .outcome { font-weight: 600; }
 .outcome.running { color: var(--running); }
 .outcome.shipped { color: var(--idle); }
@@ -288,7 +305,9 @@ div.row { padding-right: 30px; }
 .muted { color: var(--muted); font-size: 12px; }
 
 .body p, details.earlier p { margin: 4px 0; overflow-wrap: anywhere; }
-.body p, .body li { max-width: 80ch; }
+/* A reply's prose stops at a measure still comfortable to read, wide enough that a card on a
+   wide window is not half empty; its tables and code take the card's whole width. */
+.body p, .body li { max-width: 120ch; }
 .body h3, .body h4, .panel h3, .panel h4 { font-size: 14px; margin: 8px 0 2px; }
 .body ul, .body ol, .panel ul, .panel ol { margin: 4px 0; padding-left: 22px; }
 .body blockquote, .panel blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
@@ -298,9 +317,13 @@ div.row { padding-right: 30px; }
   background: var(--code-bg);
   border-radius: 4px;
   font: 12px/1.4 ui-monospace, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: pre;
+  overflow-x: auto;
 }
+/* A resume command is one line, scrolled sideways where it is longer: Copy takes the whole of
+   it, and two wrapped lines of path under every dormant session outweighed the session. */
+.resume-warnings { margin: 0 0 4px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.resume-warnings span { cursor: help; }
 .body code, .panel code { font: 12px ui-monospace, monospace; background: var(--code-bg); padding: 0 3px; border-radius: 3px; }
 .body pre code, .panel pre code { padding: 0; background: none; }
 .body td.right, .body th.right, .panel td.right, .panel th.right { text-align: right; }
@@ -373,19 +396,26 @@ button.reply-remove { position: absolute; top: 4px; right: 4px; padding: 0 6px; 
 .cmd { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0; }
 .cmd pre {
   flex: 1;
+  min-width: 0;
   margin: 0;
   padding: 3px 6px;
   background: var(--code-bg);
   border-radius: 4px;
   font: 12px/1.4 ui-monospace, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: pre;
+  overflow-x: auto;
 }
+/* A resume command is one line, scrolled sideways where it is longer: Copy takes the whole of
+   it, and two wrapped lines of path under every dormant session outweighed the session. */
+.resume-warnings { margin: 0 0 4px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.resume-warnings span { cursor: help; }
 
 .focus-result { background: var(--warn-bg); padding: 4px 8px; border-radius: 4px; margin-top: 6px; }
 .focus-result .msg { margin: 0 0 2px; }
 
-.row { display: grid; grid-template-columns: 1fr; gap: 2px; }
+/* `minmax(0, 1fr)`: a row is as wide as the page, never as wide as its one-line name or
+   resume command, which are cut or scrolled inside it. */
+.row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .row .first { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
 .cwd { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; color: var(--muted); }
 
@@ -410,9 +440,13 @@ footer { color: var(--muted); font-size: 12px; padding-bottom: 20px; }
 mark { background: var(--warn-bg); color: inherit; padding: 0 1px; border-radius: 2px; }
 table.items { table-layout: auto; width: 100%; }
 table.items td { vertical-align: top; overflow-wrap: break-word; }
-table.items td.key, table.items td.creator { white-space: nowrap; }
+table.items td.key { white-space: nowrap; }
+/* The summary is what a row is read by, so it never narrows to a word per line; its creator is
+   a muted line under it rather than a column of its own. */
+table.items td.summary { min-width: 32ch; }
+table.items .creator { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .items-section { margin: 14px 0 4px; font-size: 15px; }
-table.items td.desc { min-width: 28ch; max-width: 60ch; color: var(--muted); }
+table.items td.desc { min-width: 28ch; color: var(--muted); }
 table.items .clamp, ul.about .clamp {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -421,6 +455,9 @@ table.items .clamp, ul.about .clamp {
   overflow: hidden;
 }
 table.items td.sessions { max-width: 45%; }
+/* A deferred close check is a reminder in a narrow column: two lines of it, the check whole in
+   the tooltip. */
+table.items .deferred { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; color: var(--muted); font-size: 12px; }
 /* Under a session page's name: what it owns and what Claude Code calls it, the longer reminder
    a card's one-line name leaves out. */
 ul.about { margin: 0 0 8px; padding-left: 18px; max-width: 90ch; }
@@ -564,8 +601,11 @@ svg.deps rect.n-rollout.pending, .map-legend rect.n-rollout.pending { stroke: va
 svg.deps rect.n-target.thread { stroke: var(--review); }
 svg.deps rect.orphaned { fill: var(--warn-bg); }
 svg.deps a:hover rect { stroke-width: 3.5; }
-svg.deps text { fill: var(--text); font-size: 13px; }
-svg.deps text.sub { fill: var(--muted); font-size: 11px; }
+/* A node's two lines are HTML in the drawing, each cut with an ellipsis where its box ends:
+   the drawing scales with the window, so only the page knows how much of a label fits. */
+svg.deps .node-text { font-size: 15px; line-height: 18px; color: var(--text); pointer-events: none; }
+svg.deps .node-text div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+svg.deps .node-text .sub { color: var(--muted); font-size: 13px; line-height: 16px; }
 svg.deps path, .map-legend line { fill: none; stroke-width: 1.8; }
 svg.deps marker path { fill: var(--muted); stroke: none; }
 .e-owns { stroke: var(--review); }

@@ -92,8 +92,7 @@ fn table(ctx: &Ctx<'_>, entries: &[Entry]) -> Markup {
     html! {
         table.items {
             tr {
-                th { "Key" } th { "Summary" } th { "Creator" }
-                th { "Description" } th { "Owner" }
+                th { "Key" } th { "Summary" } th { "Description" } th { "Owner" }
             }
             @for entry in entries {
                 @match &entry.head {
@@ -132,8 +131,10 @@ fn item_row(ctx: &Ctx<'_>, row: &WorkItemRow, nesting: Nesting) -> Markup {
                 (key(row)) (super::comments::badge(ctx, &row.key.to_string()))
                 (epic_marks(row))
             }
-            td { (row.summary) (waits_line(row)) }
-            td.creator { @if let Some(creator) = &row.creator { (creator) } }
+            td.summary {
+                (row.summary) (waits_line(row))
+                @if let Some(creator) = &row.creator { div.creator { "by " (creator) } }
+            }
             td.desc {
                 @if let Some(teaser) = &row.description {
                     div.clamp title=(teaser_text(teaser)) { (teaser_text(teaser)) }
@@ -156,7 +157,7 @@ fn epic_head(epic: &EpicRef) -> Markup {
                 }
                 " " span.tag.epic { "epic" }
             }
-            td colspan="4" { (epic.summary) " " span.muted { "(not in this status)" } }
+            td colspan="3" { (epic.summary) " " span.muted { "(not in this status)" } }
         }
     }
 }

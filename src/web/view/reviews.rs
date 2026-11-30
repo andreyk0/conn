@@ -147,11 +147,16 @@ pub(super) fn approvals_page(ctx: &Ctx<'_>) -> Markup {
                                 (row.requester)
                             }
                         }
-                        td {
+                        td.verdict {
                             (row.verdict)
-                            @for flag in &row.flags { br; span.muted { (flag) } }
+                            @if !row.flags.is_empty() {
+                                details.flags {
+                                    summary.muted { (row.flags.len()) @if row.flags.len() == 1 { " point" } @else { " points" } }
+                                    ul { @for flag in &row.flags { li { (flag) } } }
+                                }
+                            }
                         }
-                        td {
+                        td.reaction {
                             @match &row.reaction {
                                 Reaction::Pending => span.muted { "adding…" },
                                 Reaction::Added { at } => span { "added " (ago(*at, ctx.now)) },

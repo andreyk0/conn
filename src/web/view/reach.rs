@@ -6,7 +6,7 @@ use maud::{Markup, html};
 
 use super::card::post_button;
 use crate::model::SessionView;
-use crate::types::{Activity, ResumeCommand, ResumeUnavailable, SessionId};
+use crate::types::{Activity, ResumeCommand, ResumeUnavailable, ResumeWarning, SessionId};
 use crate::web::route::PostRoute;
 
 /// The way to a session.
@@ -87,11 +87,24 @@ fn resume_block(resume: &Result<ResumeCommand, ResumeUnavailable>) -> Markup {
                 button.copy type="button" { "Copy" }
             }
             @if !command.warnings().is_empty() {
-                ul.muted {
-                    @for warning in command.warnings() { li { (warning.to_string()) } }
+                p.resume-warnings {
+                    @for warning in command.warnings() {
+                        span title=(warning.to_string()) { "⚠ " (warning_words(warning)) }
+                    }
                 }
             }
         },
         Err(why) => html! { p.muted { "No resume command: " (why.to_string()) } },
+    }
+}
+
+/// A resume warning in a few words, its whole reason the tooltip: most resumable sessions
+/// carry one, so the full sentence under each would outweigh the command it qualifies.
+const fn warning_words(warning: &ResumeWarning) -> &'static str {
+    match warning {
+        ResumeWarning::LaunchFlagsUnknown { .. } => "launch flags unknown",
+        ResumeWarning::PermissionModeFollowsLaunch => "bypass mode follows the launch flags",
+        ResumeWarning::PermissionModeUnknown => "permission mode unknown",
+        ResumeWarning::UnclassifiedFlags(_) => "some launch flags not carried",
     }
 }

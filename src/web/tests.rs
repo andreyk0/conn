@@ -1092,7 +1092,7 @@ async fn the_map_draws_the_dependencies_and_a_card_for_each_node() {
     let reply = page(&site, "/map").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_lacks(&reply, "<script src=\"/static/map.js\"");
-    assert_has(&reply, ">blocked by ABC-7</text>");
+    assert_has(&reply, r#"<div class="sub">blocked by ABC-7</div>"#);
     assert_has(
         &reply,
         r##"Blocked by <a href="#n-t-ABC-7">ABC-7</a> (Jira)"##,
@@ -1644,7 +1644,7 @@ async fn a_deferred_close_check_shows_on_every_page_with_the_ticket() {
         failure: None,
     };
     let site = site("deferred", model, Vec::new()).await;
-    let line = r#"<span class="deferred">close check deferred until Jan 16 08:00: a day of &lt;clean&gt; error rates</span>"#;
+    let line = r#"<span class="deferred" title="a day of &lt;clean&gt; error rates">close check deferred until Jan 16 08:00: a day of &lt;clean&gt; error rates</span>"#;
     assert_has(&page(&site, "/work-items").await, line);
     assert_has(&page(&site, "/map").await, line);
     let owners = page(&site, "/owners").await;
@@ -1696,7 +1696,10 @@ async fn a_release_sessions_wait_on_and_nobody_runs_is_pending_on_the_map_and_ow
     );
 
     let owners = page(&site, "/owners").await;
-    assert_has(&owners, "<h3><code>rollout:portal</code></h3>");
+    assert_has(
+        &owners,
+        r#"<td class="rollout-name"><code>portal</code></td>"#,
+    );
     assert_has(&owners, pending);
 }
 
@@ -3137,6 +3140,33 @@ async fn the_card_pin_pins_and_unpins_and_shows_which() {
     assert_lacks(&reply, r#"<button type="submit" class="">Unpin</button>"#);
 }
 
+/// A resume command's warnings are a few words each under it, the whole reason the tooltip:
+/// most dormant sessions carry one, and the sentence under each outweighed the session.
+/// Mutation, each ran red: render the whole sentence as the text; drop the tooltip; swap two
+/// variants' words.
+#[tokio::test]
+async fn a_resume_warning_is_a_few_words_with_its_reason_in_the_tooltip() {
+    use crate::types::ResumeWarning;
+    let mut model = fixture();
+    for view in &mut model.dormant {
+        if view.session.id == sid(9) {
+            let command = view.resume.clone().unwrap().with_warnings(vec![
+                ResumeWarning::LaunchFlagsUnknown {
+                    reason: "the session has no live process".to_owned(),
+                },
+                ResumeWarning::PermissionModeUnknown,
+            ]);
+            view.resume = Ok(command);
+        }
+    }
+    let site = site("resume-warnings", model, Vec::new()).await;
+    let reply = page(&site, "/dormant").await;
+    assert_has(
+        &reply,
+        r#"<p class="resume-warnings"><span title="launch-time flags (system prompts, tool and MCP restrictions, settings, plugins) are unknown, because the session has no live process">⚠ launch flags unknown</span><span title="the permission mode is unknown, so bypass mode is not requested">⚠ permission mode unknown</span></p>"#,
+    );
+}
+
 /// A pinned dormant session heads the Dormant page under "Pinned", ahead of the newer
 /// unpinned one under "Others"; every session row, dormant or live, carries the corner pin,
 /// the pinned one's unpinning it.
@@ -3213,7 +3243,7 @@ async fn the_map_draws_a_pinned_dormant_session() {
     // motion a pinned dormant session gets is pinned in `map::tests`.
     assert_has(
         &reply,
-        "Another one</text><text class=\"sub\" x=\"10\" y=\"141\">state unknown · pinned</text>",
+        "<div class=\"label\">Another one</div><div class=\"sub\">state unknown · pinned</div>",
     );
     assert_has(&reply, r##"<a href="#n-t-ABC-9">"##);
     assert_lacks(&reply, sid(8).as_str());
@@ -3320,11 +3350,11 @@ async fn the_work_items_table_shows_rows_their_owner_and_the_age_of_the_read() {
     );
     assert_has(
         &reply,
-        "<th>Key</th><th>Summary</th><th>Creator</th><th>Description</th><th>Owner</th>",
+        "<th>Key</th><th>Summary</th><th>Description</th><th>Owner</th>",
     );
     assert_has(
         &reply,
-        r#"<td class="key"><a href="https://example.atlassian.net/browse/ABC-123" target="_blank" rel="noopener noreferrer">ABC-123</a></td><td>Fix &lt;b&gt;parser&lt;/b&gt;</td><td class="creator">Ada Example</td><td class="desc"><div class="clamp" title="Tokens: [redacted] and more…">Tokens: [redacted] and more…</div></td><td class="sessions"><span class="muted">no owner</span><details class="mentions"><summary>mentioned in 2 sessions</summary><div class="chips">"#,
+        r#"<td class="key"><a href="https://example.atlassian.net/browse/ABC-123" target="_blank" rel="noopener noreferrer">ABC-123</a></td><td class="summary">Fix &lt;b&gt;parser&lt;/b&gt;<div class="creator">by Ada Example</div></td><td class="desc"><div class="clamp" title="Tokens: [redacted] and more…">Tokens: [redacted] and more…</div></td><td class="sessions"><span class="muted">no owner</span><details class="mentions"><summary>mentioned in 2 sessions</summary><div class="chips">"#,
     );
     assert_has(
         &reply,
@@ -3406,7 +3436,7 @@ async fn epics_show_their_progress_and_waiting_items_name_their_blockers() {
     );
     assert_has(
         &reply,
-        r#"<tr class="waiting"><td class="key"><a href="https://example.atlassian.net/browse/ABC-13" target="_blank" rel="noopener noreferrer">ABC-13</a></td><td>Later<div class="waits-on">waits on <a href="https://example.atlassian.net/browse/ABC-14" target="_blank" rel="noopener noreferrer">ABC-14</a>, <a href="https://example.atlassian.net/browse/ABC-15" target="_blank" rel="noopener noreferrer">ABC-15</a></div></td>"#,
+        r#"<tr class="waiting"><td class="key"><a href="https://example.atlassian.net/browse/ABC-13" target="_blank" rel="noopener noreferrer">ABC-13</a></td><td class="summary">Later<div class="waits-on">waits on <a href="https://example.atlassian.net/browse/ABC-14" target="_blank" rel="noopener noreferrer">ABC-14</a>, <a href="https://example.atlassian.net/browse/ABC-15" target="_blank" rel="noopener noreferrer">ABC-15</a></div><div class="creator">by Ada Example</div></td>"#,
     );
     assert_eq!(reply.body.matches(r#"<tr class="epic">"#).count(), 3);
 }
@@ -3454,7 +3484,7 @@ async fn an_epics_items_are_nested_under_it() {
     );
     assert_has(
         &reply,
-        r#"<tr class="epic epic-head"><td class="key"><a href="https://example.atlassian.net/browse/ABC-20" target="_blank" rel="noopener noreferrer">ABC-20</a> <span class="tag epic">epic</span></td><td colspan="4">Someone's epic <span class="muted">(not in this status)</span></td></tr><tr class="child"><td class="key"><span class="branch" aria-hidden="true">└ </span><a href="https://example.atlassian.net/browse/ABC-13""#,
+        r#"<tr class="epic epic-head"><td class="key"><a href="https://example.atlassian.net/browse/ABC-20" target="_blank" rel="noopener noreferrer">ABC-20</a> <span class="tag epic">epic</span></td><td colspan="3">Someone's epic <span class="muted">(not in this status)</span></td></tr><tr class="child"><td class="key"><span class="branch" aria-hidden="true">└ </span><a href="https://example.atlassian.net/browse/ABC-13""#,
     );
     let order: Vec<usize> = ["ABC-10<", "ABC-11<", "ABC-12<", "ABC-20<", "ABC-13<"]
         .iter()
@@ -3721,9 +3751,11 @@ async fn review_requests_are_inbox_cards_after_the_blocked_sessions() {
 }
 
 /// The approvals page: newest first, the pull request and the message linked, the verdict and
-/// its flags, and a Retry for a 👍 that failed; without a `[reviews]` section it says so, and
-/// approving refuses as a conflict. A field that is not a pull request or a commit is a 400.
-/// Mutation: drop the Retry button, or answer an approval without reviews with 200.
+/// its flags folded under their count, and a Retry for a 👍 that failed; without a `[reviews]`
+/// section it says so, and approving refuses as a conflict. A field that is not a pull request
+/// or a commit is a 400.
+/// Mutation: drop the Retry button, or answer an approval without reviews with 200; list the
+/// flags unfolded; say "1 points".
 #[tokio::test]
 async fn the_approvals_page_shows_each_approval_and_its_reaction() {
     let mut model = fixture();
@@ -3751,7 +3783,10 @@ async fn the_approvals_page_shows_each_approval_and_its_reaction() {
         r#"<a href="/approvals" class="active">Approvals</a>"#,
     );
     assert_has(&reply, "Grant &lt;b&gt;x&lt;/b&gt; · by bo");
-    assert_has(&reply, "infra/iam.tf: touches access control");
+    assert_has(
+        &reply,
+        r#"<td class="verdict">look<details class="flags"><summary class="muted">1 point</summary><ul><li>infra/iam.tf: touches access control</li></ul></details></td>"#,
+    );
     assert_has(&reply, "failed: the run did not call slack_add_reaction");
     assert_has(
         &reply,
@@ -4024,7 +4059,7 @@ async fn an_untitled_session_is_named_by_the_first_ticket_it_owns() {
 /// no table outside those scopes (and a map detail card's, which stacks its writes). Its
 /// columns follow the spec's rules.
 /// Mutation, each ran red: drop the `.body ` prefix from the markdown table rule; change the
-/// line clamp; drop `nowrap` from the key and creator cells. Wrapping the table in
+/// line clamp; drop `nowrap` from the key cell. Wrapping the table in
 /// `div.body` was not run.
 #[tokio::test]
 async fn the_work_items_table_is_not_in_a_body_scope_and_its_columns_hold() {
@@ -4064,8 +4099,9 @@ async fn the_work_items_table_is_not_in_a_body_scope_and_its_columns_hold() {
     }
     for needle in [
         "table.items { table-layout: auto; width: 100%; }",
-        "table.items td.key, table.items td.creator { white-space: nowrap; }",
-        "table.items td.desc { min-width: 28ch; max-width: 60ch;",
+        "table.items td.key { white-space: nowrap; }",
+        "table.items td.summary { min-width: 32ch; }",
+        "table.items td.desc { min-width: 28ch;",
         "-webkit-line-clamp: 3;",
         "table.items td.sessions { max-width: 45%; }",
         "table.items .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }",

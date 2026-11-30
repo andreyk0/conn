@@ -425,7 +425,7 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
         }
         @if !releases.is_empty() {
             h2 { "Rollouts" }
-            @for (name, _) in &releases { (rollout_block(ctx, name)) }
+            (rollouts_table(ctx, &releases.iter().map(|(name, _)| *name).collect::<Vec<_>>()))
         }
         @if !claims.is_empty() {
             h2 { "Owned" }
@@ -525,44 +525,79 @@ pub(super) fn pending_words(waiting: usize) -> String {
     format!("Release pending: {waiting} {sessions} on its next finish, and nobody is running it.")
 }
 
-/// One deployable's rollouts: the release its waiters are held on, or the run under way; how
-/// it last ended; and every session that waits on it.
+/// One deployable's rollouts as a block, for the map's detail card: the release its waiters
+/// are held on, or the run under way; how it last ended; and every session that waits on it.
 pub(super) fn rollout_block(ctx: &Ctx<'_>, name: &Slug) -> Markup {
     let ledger = &ctx.model.coordination.ledger;
-    let waiting = ledger.waiting_on(name, ctx.now);
-    let release = ledger.release(name, ctx.now);
     let last = ledger.rollout(name).and_then(|r| r.last_finish.as_ref());
     html! {
         section.rollout {
             h3 { code { "rollout:" (name.as_str()) } }
-            @if let Release::Pending { .. } = release {
-                p.clash { (pending_words(release.waiting().len())) }
+            (rollout_now(ctx, name))
+            @if let Some(finish) = last {
+                p { "Last: " (finish_words(ctx, finish)) }
             }
-            @if let Release::Running { run, .. } = release {
-                p {
-                    span.outcome.running { "running" } " in " (who(ctx, &run.session)) " since " (when(ctx, run.since))
+            (rollout_waiting(ctx, name))
+        }
+    }
+}
+
+/// Every deployable's rollouts as one table, a row each, for the owners page: most are a
+/// name and how they last ended, which a block per rollout spreads over a screen.
+fn rollouts_table(ctx: &Ctx<'_>, names: &[&Slug]) -> Markup {
+    let ledger = &ctx.model.coordination.ledger;
+    html! {
+        table.rollouts {
+            tr { th { "Rollout" } th { "Now" } th { "Last" } }
+            @for name in names {
+                @let last = ledger.rollout(name).and_then(|r| r.last_finish.as_ref());
+                tr {
+                    td.rollout-name { code { (name.as_str()) } }
+                    td.now { (rollout_now(ctx, name)) (rollout_waiting(ctx, name)) }
+                    td.last { @if let Some(finish) = last { (finish_words(ctx, finish)) } }
                 }
-                @if !run.ships.is_empty() {
-                    ul.ships {
-                        @for shipped in &run.ships {
-                            li {
-                                (subject(ctx, shipped))
-                                @if let Some(held) = ledger.owner(shipped) {
-                                    " owned by " (who(ctx, &held.session)) ": the rollout reports to it"
-                                }
+            }
+        }
+    }
+}
+
+/// Where a deployable's release stands now: pending with sessions held on it, or running and
+/// what it ships; nothing when neither.
+fn rollout_now(ctx: &Ctx<'_>, name: &Slug) -> Markup {
+    let ledger = &ctx.model.coordination.ledger;
+    let release = ledger.release(name, ctx.now);
+    html! {
+        @if let Release::Pending { .. } = release {
+            p.clash { (pending_words(release.waiting().len())) }
+        }
+        @if let Release::Running { run, .. } = release {
+            p {
+                span.outcome.running { "running" } " in " (who(ctx, &run.session)) " since " (when(ctx, run.since))
+            }
+            @if !run.ships.is_empty() {
+                ul.ships {
+                    @for shipped in &run.ships {
+                        li {
+                            (subject(ctx, shipped))
+                            @if let Some(held) = ledger.owner(shipped) {
+                                " owned by " (who(ctx, &held.session)) ": the rollout reports to it"
                             }
                         }
                     }
                 }
             }
-            @if let Some(finish) = last {
-                p { "Last: " (finish_words(ctx, finish)) }
-            }
-            @if !waiting.is_empty() {
-                ul.waits {
-                    @for (session, state) in &waiting {
-                        li { (who(ctx, session)) ": " (wait_words(ctx, *state)) }
-                    }
+        }
+    }
+}
+
+/// The sessions waiting on a deployable's next finish, each with what it will do then.
+fn rollout_waiting(ctx: &Ctx<'_>, name: &Slug) -> Markup {
+    let waiting = ctx.model.coordination.ledger.waiting_on(name, ctx.now);
+    html! {
+        @if !waiting.is_empty() {
+            ul.waits {
+                @for (session, state) in &waiting {
+                    li { (who(ctx, session)) ": " (wait_words(ctx, *state)) }
                 }
             }
         }
@@ -617,7 +652,7 @@ fn act_words(ctx: &Ctx<'_>, entry: &Entry) -> Markup {
 pub(super) fn deferral(ctx: &Ctx<'_>, ticket: &JiraKey) -> Markup {
     html! {
         @if let CloseCheck::Deferred(deferral) = ctx.model.coordination.ledger.close_check(ticket, ctx.now) {
-            span.deferred {
+            span.deferred title=(redact(deferral.check.as_str())) {
                 "close check deferred until " (when(ctx, deferral.until)) ": " (redact(deferral.check.as_str()))
             }
         }

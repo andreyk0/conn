@@ -22,23 +22,25 @@ use crate::model::{Pin, SessionView, StatusSection, WorkItemRow, WorkItemsView};
 use crate::types::outward::Target;
 use crate::types::{JiraKey, Link, SessionId};
 
-/// The columns' left edges and widths, in the drawing's own units.
+/// The columns' left edges and widths, in the drawing's own units. The sessions and the
+/// tickets get the width, since their labels are words; a rollout's is a short name.
 const SESSIONS_X: u32 = 0;
-const SESSIONS_W: u32 = 330;
-const ROLLOUTS_X: u32 = 410;
+const SESSIONS_W: u32 = 390;
+const ROLLOUTS_X: u32 = 460;
 const ROLLOUTS_W: u32 = 200;
-const TARGETS_X: u32 = 690;
-const TARGETS_W: u32 = 310;
+const TARGETS_X: u32 = 730;
+const TARGETS_W: u32 = 400;
 /// How far an arc between two tickets of the last column reaches past it.
 const ARC_W: u32 = 70;
 const WIDTH: u32 = TARGETS_X + TARGETS_W + ARC_W;
 /// A node's height, and the distance from one row to the next.
 const NODE_H: u32 = 42;
 const ROW_H: u32 = 54;
-/// How many characters of a label fit a column.
-const SESSION_CHARS: usize = 40;
-const ROLLOUT_CHARS: usize = 22;
-const TARGET_CHARS: usize = 38;
+/// The most characters a node's line carries: a bound on the page, not the cut a reader sees.
+/// The stylesheet cuts each line at its node's edge (`.node-text`).
+const LINE_CHARS_MAX: usize = 160;
+/// How far a node's text sits in from its box's edges.
+const TEXT_INSET: u32 = 8;
 
 pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
     // The live sessions, and the dormant ones the human pinned to come back to.
@@ -259,10 +261,9 @@ fn session_node(ctx: &Ctx<'_>, id: &SessionId, place: Place) -> Markup {
     html! {
         a href={ "#" (node_id_session(id)) } {
             rect class={ "n-session " (class) } x=(place.x) y=(place.y) width=(place.w) height=(NODE_H) rx="6" {}
-            text x=(place.x + 10) y=(place.y + 17) { (cut(name(ctx, id).as_str(), SESSION_CHARS)) }
-            text.sub x=(place.x + 10) y=(place.y + 33) {
+            (node_text(place, &html! { (cut(name(ctx, id).as_str(), LINE_CHARS_MAX)) }, &html! {
                 (words) @if pinned { " · pinned" } @if let Some(wait) = wait { " · " (wait) }
-            }
+            }))
         }
     }
 }
@@ -284,7 +285,7 @@ fn thing_node(ctx: &Ctx<'_>, thing: &Thing, place: Place, orphaned: bool) -> Mar
                 Release::Quiet { last: None } => ("not-started", "not started".to_owned()),
             };
             (
-                cut(&format!("rollout:{name}"), ROLLOUT_CHARS),
+                cut(&format!("rollout:{name}"), LINE_CHARS_MAX),
                 sub,
                 format!("n-rollout {class}"),
             )
@@ -305,21 +306,37 @@ fn thing_node(ctx: &Ctx<'_>, thing: &Thing, place: Place, orphaned: bool) -> Mar
                 Some((badge, _)) => format!("{text} {badge}"),
                 None => text.clone(),
             };
-            (label, cut(&sub, TARGET_CHARS), format!("n-target {class}"))
+            (
+                label,
+                cut(&sub, LINE_CHARS_MAX),
+                format!("n-target {class}"),
+            )
         }
         Thing::Thread(channel, _) => (
             "Slack thread".to_owned(),
-            cut(channel, TARGET_CHARS),
+            cut(channel, LINE_CHARS_MAX),
             "n-target thread".to_owned(),
         ),
     };
     html! {
         a href={ "#" (node_id_thing(thing)) } {
             rect class={ (class) @if orphaned { " orphaned" } } x=(place.x) y=(place.y) width=(place.w) height=(NODE_H) rx="6" {}
-            text x=(place.x + 10) y=(place.y + 17) { (redact(&label)) }
-            text.sub x=(place.x + 10) y=(place.y + 33) {
+            (node_text(place, &html! { (redact(&label)) }, &html! {
                 @if orphaned { "owner ended · " }
                 (redact(&sub))
+            }))
+        }
+    }
+}
+
+/// A node's two lines, as HTML inside the drawing so that each is cut where its box ends,
+/// however wide the window draws it; the whole line is its tooltip.
+fn node_text(place: Place, label: &Markup, sub: &Markup) -> Markup {
+    html! {
+        foreignObject x=(place.x + TEXT_INSET) y=(place.y + TEXT_INSET / 2) width=(place.w - 2 * TEXT_INSET) height=(NODE_H - TEXT_INSET) {
+            div.node-text xmlns="http://www.w3.org/1999/xhtml" {
+                div.label { (label) }
+                div.sub { (sub) }
             }
         }
     }
