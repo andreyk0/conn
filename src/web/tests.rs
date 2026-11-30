@@ -1194,7 +1194,8 @@ async fn the_sessions_page_groups_by_activity_in_urgency_order() {
 
 /// The row of session `n` on a list page: from its link to the start of the next row.
 fn row_of(body: &str, n: u8) -> &str {
-    let link = format!(r#"<a href="/sessions/00000000-0000-4000-8000-0000000000{n:02}">"#);
+    let link =
+        format!(r#"<a class="name" href="/sessions/00000000-0000-4000-8000-0000000000{n:02}""#);
     let start = body.find(&link).unwrap();
     let rest = body.get(start..).unwrap();
     rest.get(..rest.find(r#"<div class="row""#).unwrap_or(rest.len()))
@@ -1476,7 +1477,7 @@ async fn the_health_page_has_a_row_for_every_field_with_its_time() {
     }
     assert_has(
         &reply,
-        r#"<td class="bad">failed</td><td>2027-01-15 07:59:51 (9 s ago)</td><td>cannot read the sessions directory</td>"#,
+        r#"<td class="bad">failed</td><td class="when">2027-01-15 07:59:51 (9 s ago)</td><td>cannot read the sessions directory</td>"#,
     );
     assert_has(&reply, r#"<td class="bad">2</td>"#);
     assert_has(&reply, "notify-send is not installed");
@@ -2969,7 +2970,7 @@ async fn the_search_page_explains_itself_and_shows_matches_with_actions() {
     assert_has(&found, "Open terminal");
     assert_has(
         &found,
-        r#"<a href="/sessions/00000000-0000-4000-8000-000000000002">Parser rework</a>"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-000000000002" title="Parser rework">Parser rework</a>"#,
     );
 }
 
@@ -3336,12 +3337,12 @@ async fn the_work_items_table_shows_rows_their_owner_and_the_age_of_the_read() {
     // Session 2 is idle with a card; session 8 is dormant without one.
     assert_has(
         &reply,
-        r#"<a href="/sessions/00000000-0000-4000-8000-000000000002">Parser rework</a> <span class="badge idle">Idle"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-000000000002" title="Parser rework">Parser rework</a> <span class="badge idle">Idle"#,
     );
     assert_has(&reply, r#"<span class="tag">pending</span>"#);
     assert_has(
         &reply,
-        r#"<a href="/sessions/00000000-0000-4000-8000-000000000008">Old &lt;b&gt;work&lt;/b&gt;</a> <span class="badge dormant">Dormant"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-000000000008" title="Old &lt;b&gt;work&lt;/b&gt;">Old &lt;b&gt;work&lt;/b&gt;</a> <span class="badge dormant">Dormant"#,
     );
     assert_eq!(
         reply
@@ -3483,7 +3484,7 @@ async fn an_owned_work_item_shows_only_its_owner() {
     let reply = page(&site, "/work-items").await;
     assert_has(
         &reply,
-        r#"<td class="sessions"><div class="chips"><span class="chip"><a href="/sessions/00000000-0000-4000-8000-000000000002">Parser rework</a>"#,
+        r#"<td class="sessions"><div class="chips"><span class="chip"><a class="name" href="/sessions/00000000-0000-4000-8000-000000000002" title="Parser rework">Parser rework</a>"#,
     );
     assert_lacks(&reply, "00000000-0000-4000-8000-000000000008");
     assert_lacks(&reply, "no owner");
@@ -3910,11 +3911,11 @@ async fn an_untitled_session_is_named_by_its_first_prompt_then_its_id() {
     let reply = page(&site, "/sessions").await;
     assert_has(
         &reply,
-        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000a">Please refactor the tokenizer so that it handles unicode esc…</a> <span class="muted">00000000</span>"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000a" title="Please refactor the tokenizer so that it handles unicode escapes correctly [redacted]">Please refactor the tokenizer so that it handles unicode escapes correctly [redacted]</a> <span class="muted after">00000000</span>"#,
     );
     assert_has(
         &reply,
-        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000b">00000000</a></strong> <span class="badge"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000b" title="00000000">00000000</a></strong> <span class="badge"#,
     );
     assert_has(&reply, r#">Parser rework</a></strong> <span class="badge"#);
     // The session's own page names it the same way, without a link and uncut.
@@ -3995,15 +3996,15 @@ async fn an_untitled_session_is_named_by_the_first_ticket_it_owns() {
     let reply = page(&site, "/sessions").await;
     assert_has(
         &reply,
-        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000a">Rotate the signing keys</a> <span class="muted">ABC-200</span>"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000a" title="Rotate the signing keys">Rotate the signing keys</a> <span class="muted after">ABC-200</span>"#,
     );
     assert_has(
         &reply,
-        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000b">Topic from Claude Code</a></strong>"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000b" title="Topic from Claude Code">Topic from Claude Code</a></strong>"#,
     );
     assert_has(
         &reply,
-        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000c">the first prompt</a> <span class="muted">00000000</span>"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000c" title="the first prompt">the first prompt</a> <span class="muted after">00000000</span>"#,
     );
     assert_has(&reply, r#">Parser rework</a></strong> <span class="badge"#);
     assert_lacks(&reply, "Claimed second</a>");

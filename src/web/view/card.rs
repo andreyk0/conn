@@ -6,9 +6,8 @@ use jiff::tz::TimeZone;
 use maud::{Markup, html};
 
 use super::fmt::{
-    activity_detail, ago, badge, collapsible, date, dimmed, external_link, first_line, local_link,
-    pr_age, pr_badge, pr_glyphs, pr_reading_text, questions, redact, since_of, trigger_phrase,
-    waiting_for,
+    activity_detail, ago, badge, collapsible, date, dimmed, external_link, first_line, pr_age,
+    pr_badge, pr_glyphs, pr_reading_text, questions, redact, since_of, trigger_phrase, waiting_for,
 };
 use super::reach::{Reach, reach};
 use super::reply::{Answers, Delivery, answerable};
@@ -30,8 +29,10 @@ const DOC_PATH_CHARS_MAX: usize = 40;
 /// How much of an ordinary URL's path its chip shows.
 const OTHER_PATH_CHARS_MAX: usize = 32;
 
-/// The most characters of a name a card or a row shows; the session's own page shows it whole.
-const NAME_CHARS_MAX: usize = 60;
+/// The most characters of a name a card, a row or a link carries: a bound on what a long first
+/// prompt puts in the page, not the cut a reader sees. The page cuts a name to the width it has
+/// (`a.name` in the stylesheet), and the session's own page shows it whole.
+const NAME_CHARS_MAX: usize = 240;
 /// How many characters of a session's id name it where nothing better does.
 const SHORT_ID_CHARS: usize = 8;
 
@@ -198,7 +199,7 @@ impl SessionName {
         }
     }
 
-    /// The name on one line, cut to [`NAME_CHARS_MAX`]: what a card, a row or a link says.
+    /// The name on one line, bounded by [`NAME_CHARS_MAX`]: what a card, a row or a link says.
     pub(super) fn label(&self) -> Redacted<String> {
         first_line(self.whole(), NAME_CHARS_MAX)
     }
@@ -229,11 +230,12 @@ impl SessionName {
         }
     }
 
-    /// The one-line name as a link to the session's page, then what follows it muted.
+    /// The one-line name as a link to the session's page, the whole name its tooltip, then what
+    /// follows it muted. The stylesheet cuts the link to the width its place leaves it.
     pub(super) fn link(&self, id: &SessionId) -> Markup {
         html! {
-            (local_link(&Page::Session(id.clone()), &self.label()))
-            @if let Some(after) = self.muted_after() { " " span.muted { (after) } }
+            a.name href=(Page::Session(id.clone()).to_string()) title=(self.whole()) { (self.label()) }
+            @if let Some(after) = self.muted_after() { " " span.muted.after { (after) } }
         }
     }
 }
@@ -763,7 +765,7 @@ pub(super) fn session_row(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
     html! {
         div class={ "row" @if pinned { " pinned" } } data-filter=(filter) {
             (pin_toggle(session.id.as_str(), view.pin))
-            div {
+            div.session-head {
                 strong { (name.link(&session.id)) }
                 " " (badge(&session.activity, since, ctx.now))
                 @if let Some(detail) = activity_detail(&session.activity) {
@@ -937,27 +939,27 @@ mod tests {
         assert_eq!(prompts(&[]), None);
     }
 
-    /// A prompt with no tag is its first non-blank line, which a card cuts at 60 characters
-    /// with an ellipsis, and a command's name is cut the same way.
-    /// Mutation, each ran red: skip blank lines no longer; cut at 61; skip the cut for commands.
+    /// A prompt with no tag is its first non-blank line, which a card bounds at 240 characters
+    /// with an ellipsis, and a command's name is bounded the same way.
+    /// Mutation, each ran red: skip blank lines no longer; cut at 241; skip the cut for commands.
     #[test]
     fn a_plain_prompt_is_its_first_line_cut_to_the_title_length() {
         assert_eq!(
             prompts(&["\n  fix the bug  \nsecond line"]).as_deref(),
             Some("fix the bug")
         );
-        let long = "x".repeat(70);
+        let long = "x".repeat(250);
         assert_eq!(
             prompts(&[&long]).as_deref(),
-            Some(format!("{}…", "x".repeat(60)).as_str())
+            Some(format!("{}…", "x".repeat(240)).as_str())
         );
-        let args = "y".repeat(70);
+        let args = "y".repeat(250);
         assert_eq!(
             prompts(&[&format!(
                 "<command-message>plan</command-message>\n<command-args>{args}</command-args>"
             )])
             .as_deref(),
-            Some(format!("/plan {}…", "y".repeat(54)).as_str())
+            Some(format!("/plan {}…", "y".repeat(234)).as_str())
         );
     }
 }

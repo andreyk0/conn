@@ -245,7 +245,7 @@ fn source_row(ctx: &Ctx<'_>, name: &str, state: &SourceState, extra: &str) -> Ma
         tr {
             td { (name) }
             td class=[bad.then_some("bad")] { (word) }
-            td {
+            td.when {
                 @if let Some(at) = when { (clock(ctx.zone, at)) " (" (ago(at, ctx.now)) ")" }
             }
             td { (redact(&detail)) }

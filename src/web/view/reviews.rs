@@ -131,7 +131,7 @@ pub(super) fn approvals_page(ctx: &Ctx<'_>) -> Markup {
                 tr { th { "When" } th { "Pull request" } th { "Asked by" } th { "Verdict" } th { "👍" } }
                 @for row in rows {
                     tr {
-                        td { (clock(ctx.zone, row.at)) }
+                        td.when { (clock(ctx.zone, row.at)) }
                         td {
                             @if let Some(url) = &row.pr_url {
                                 (external_link(url, &html! { (redact(&row.pr)) }))

@@ -131,7 +131,8 @@ nav a.active { background: var(--code-bg); font-weight: 600; }
 .owned-by { font-size: 12px; color: var(--muted); }
 .deferred { display: block; font-size: 12px; color: var(--muted); }
 table.not-yet { font-size: 13px; }
-table.not-yet td.when { white-space: nowrap; }
+/* A time reads as one unit: never broken across lines, whatever its column. */
+td.when { white-space: nowrap; }
 .clash { color: var(--blocked); font-weight: 600; }
 .collision { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--blocked); border-radius: 6px; padding: 6px 12px; margin-bottom: 8px; }
 .collision h3 { margin: 4px 0; font-size: 14px; }
@@ -230,7 +231,7 @@ h2 { font-size: 15px; margin: 14px 0 6px; }
 /* The title line is a band across the card's top edge, so each card's start stands out in a
    long list: the negative margins undo the card's padding, the radius follows its corners. */
 .card-head {
-  display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline;
+  display: flex; gap: 4px 8px; align-items: baseline;
   margin: -8px -10px 6px; padding: 6px 10px;
   background: var(--head-bg); border-bottom: 1px solid var(--line);
   border-radius: 5px 5px 0 0;
@@ -249,6 +250,20 @@ div.row { padding-right: 30px; }
 .card.pinned .pin-toggle button, .row.pinned .pin-toggle button { color: var(--pin); opacity: 1; }
 .card-head h2 { margin: 0; font-size: 15px; }
 .card-head h2 a { text-decoration: none; }
+/* A session's name takes the width its line has and is cut there, never earlier: the name
+   shrinks first, and the key or short id after it, the badge and the times keep their width.
+   The whole name is the link's tooltip. */
+.session-head { display: flex; gap: 4px 8px; align-items: baseline; }
+.card-head h2, .session-head strong { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.card-head > *, .session-head > *, a.name + .after { flex-shrink: 0; white-space: nowrap; }
+.card-head > h2, .session-head > strong { flex-shrink: 1; }
+.card-head a.name, .session-head a.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* In a chip, which sits in a narrow column, the name wraps to at most two lines; what follows
+   it goes on the line below. */
+.chip a.name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  overflow: hidden; max-width: 40ch;
+}
 /* What the session is about, and who the card waits on: read before anything else on it. */
 .gist {
   display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline;
