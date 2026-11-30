@@ -3925,6 +3925,72 @@ async fn an_untitled_session_is_named_by_its_first_prompt_then_its_id() {
     assert_lacks(&reply, SECRET);
 }
 
+/// An untitled session that owns tickets is named by the summary of the one it claimed first,
+/// whatever order the keys sort in, then that ticket's key. A ticket outside the work items has
+/// no known summary, so a session owning only that falls back to its first prompt, and a titled
+/// session keeps its title whatever it owns.
+/// Mutation, each ran red: take the latest claim instead of the earliest; drop the ticket step
+/// from `session_name`; return the ticket step before the title.
+#[tokio::test]
+async fn an_untitled_session_is_named_by_the_first_ticket_it_owns() {
+    use crate::ledger::{Act, Entry, Ledger, Subject};
+    let mut model = fixture();
+    let untitled = |n: u8| {
+        let mut untitled = view(session(n, "", Activity::Running { since: at(5) }), None);
+        untitled.title = None;
+        untitled
+    };
+    model.sessions.extend([untitled(10), untitled(11)]);
+    let held = |text: &str| HeldPrompt {
+        at: at(100),
+        text: Redacted::of(text),
+    };
+    for n in [10, 11] {
+        model
+            .prompts
+            .insert(sid(n), Arc::from(vec![held("the first prompt")]));
+    }
+    let claim = |session: u8, secs_ago: i64, key: &str| Entry {
+        at: at(secs_ago),
+        session: sid(session),
+        act: Act::Claim {
+            subject: Subject::parse(key).unwrap(),
+            took_from: None,
+        },
+    };
+    model.coordination.ledger = Ledger::fold(vec![
+        claim(10, 90, "ABC-200"),
+        claim(10, 80, "ABC-100"),
+        claim(11, 70, "ABC-999"),
+        claim(2, 60, "ABC-300"),
+    ]);
+    model.work_items = WorkItemsView::Listed {
+        read_at: at(30),
+        sections: vec![section(
+            "In Progress",
+            vec![
+                work_row("ABC-100", "Claimed second", Vec::new()),
+                work_row("ABC-200", "Rotate the signing keys", Vec::new()),
+                work_row("ABC-300", "Never the name", Vec::new()),
+            ],
+        )],
+        failure: None,
+    };
+    let site = site("ticketed", model, Vec::new()).await;
+    let reply = page(&site, "/sessions").await;
+    assert_has(
+        &reply,
+        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000a">Rotate the signing keys</a> <span class="muted">ABC-200</span>"#,
+    );
+    assert_has(
+        &reply,
+        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000b">the first prompt</a> <span class="muted">00000000</span>"#,
+    );
+    assert_has(&reply, r#">Parser rework</a></strong> <span class="badge"#);
+    assert_lacks(&reply, "Claimed second</a>");
+    assert_lacks(&reply, "Never the name</a>");
+}
+
 /// The work items table is page-level: it is in no `.body` or `.panel`, whose markdown-table
 /// rules turn a table into a scrolling block, and the stylesheet applies `display: block` to
 /// no table outside those scopes (and a map detail card's, which stacks its writes). Its
