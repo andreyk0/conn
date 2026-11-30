@@ -398,7 +398,7 @@ table.items td { vertical-align: top; overflow-wrap: break-word; }
 table.items td.key, table.items td.creator { white-space: nowrap; }
 .items-section { margin: 14px 0 4px; font-size: 15px; }
 table.items td.desc { min-width: 28ch; max-width: 60ch; color: var(--muted); }
-table.items .clamp {
+table.items .clamp, ul.about .clamp {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -406,6 +406,11 @@ table.items .clamp {
   overflow: hidden;
 }
 table.items td.sessions { max-width: 45%; }
+/* Under a session page's name: what it owns and what Claude Code calls it, the longer reminder
+   a card's one-line name leaves out. */
+ul.about { margin: 0 0 8px; padding-left: 18px; max-width: 90ch; }
+ul.about li { margin: 2px 0; }
+ul.about .clamp { font-size: 13px; }
 /* The PAM page: a live grant's row is tinted; break-glass entitlements sit apart, dimmed, in a
    thin red box. */
 table.pam th, table.pam td.max, table.pam td.approval { white-space: nowrap; }

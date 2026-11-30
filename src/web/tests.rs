@@ -30,7 +30,7 @@ use crate::links::Extractor;
 use crate::model::{
     ApprovalRow, CardFlag, CardVerdict, FollowFault, FollowFaults, HeldPrompt, InboxEntry,
     LinkView, Model, Pin, Rank, Reaction, ReviewCard, ReviewsView, ScanProgress, Seen, SessionView,
-    SourceState, StatusSection, Teaser, WorkItemRow, WorkItemsFailure, WorkItemsFault,
+    SourceState, StatusSection, Teaser, Titles, WorkItemRow, WorkItemsFailure, WorkItemsFault,
     WorkItemsView,
 };
 use crate::state::{self, Handle};
@@ -140,7 +140,10 @@ fn session(n: u8, title: &str, activity: Activity) -> Session {
 
 fn view(session: Session, pending: Option<PendingCard>) -> SessionView {
     SessionView {
-        title: session.ai_title.as_deref().map(Redacted::of),
+        titles: Titles {
+            given: session.ai_title.as_deref().map(Redacted::of),
+            ai: None,
+        },
         resume: Ok(
             ResumeCommand::new(session.cwd.clone().unwrap(), vec![], session.id.clone()).unwrap(),
         ),
@@ -158,7 +161,7 @@ fn entry(view: &SessionView, seen: Seen, now_line: Option<&str>) -> InboxEntry {
     let card = view.pending.clone().unwrap();
     InboxEntry {
         session: view.session.id.clone(),
-        title: view.title.clone(),
+        titles: view.titles.clone(),
         rank: Rank::of(&card),
         standing: crate::model::Standing::Normal,
         seen,
@@ -3882,7 +3885,7 @@ async fn an_untitled_session_is_named_by_its_first_prompt_then_its_id() {
     let mut model = fixture();
     let untitled = |n: u8| {
         let mut untitled = view(session(n, "", Activity::Running { since: at(5) }), None);
-        untitled.title = None;
+        untitled.titles = Titles::default();
         untitled
     };
     model.sessions.extend([untitled(10), untitled(11)]);
@@ -3914,11 +3917,11 @@ async fn an_untitled_session_is_named_by_its_first_prompt_then_its_id() {
         r#"<a href="/sessions/00000000-0000-4000-8000-00000000000b">00000000</a></strong> <span class="badge"#,
     );
     assert_has(&reply, r#">Parser rework</a></strong> <span class="badge"#);
-    // The session's own page names it the same way, without a link.
+    // The session's own page names it the same way, without a link and uncut.
     let own = page(&site, &format!("/sessions/{}", sid(10))).await;
     assert_has(
         &own,
-        r#"<h2>Please refactor the tokenizer so that it handles unicode esc… <span class="muted">00000000</span></h2>"#,
+        r#"<h2>Please refactor the tokenizer so that it handles unicode escapes correctly [redacted] <span class="muted">00000000</span></h2>"#,
     );
     assert_lacks(&reply, "never shown as a name</a>");
     assert_lacks(&reply, "a later prompt</a>");
@@ -3928,24 +3931,36 @@ async fn an_untitled_session_is_named_by_its_first_prompt_then_its_id() {
 /// An untitled session that owns tickets is named by the summary of the one it claimed first,
 /// whatever order the keys sort in, then that ticket's key. A ticket outside the work items has
 /// no known summary, so a session owning only that falls back to its first prompt, and a titled
-/// session keeps its title whatever it owns.
+/// session keeps its title whatever it owns. The topic Claude Code derived comes after the
+/// ticket and before the prompt. The session's own page says more: every listed ticket it owns
+/// in claim order, each with the start of its description, and the topic.
 /// Mutation, each ran red: take the latest claim instead of the earliest; drop the ticket step
-/// from `session_name`; return the ticket step before the title.
+/// from `session_name`; return the ticket step before the title; put the AI title before the
+/// ticket; drop the AI title step; leave the about block off the session page.
 #[tokio::test]
 async fn an_untitled_session_is_named_by_the_first_ticket_it_owns() {
     use crate::ledger::{Act, Entry, Ledger, Subject};
     let mut model = fixture();
     let untitled = |n: u8| {
         let mut untitled = view(session(n, "", Activity::Running { since: at(5) }), None);
-        untitled.title = None;
+        untitled.titles = Titles::default();
         untitled
     };
-    model.sessions.extend([untitled(10), untitled(11)]);
+    let ai_titled = |n: u8, ai: &str| {
+        let mut view = untitled(n);
+        view.titles.ai = Some(Redacted::of(ai));
+        view
+    };
+    model.sessions.extend([
+        ai_titled(10, "Key rotation topic"),
+        ai_titled(11, "Topic from Claude Code"),
+        untitled(12),
+    ]);
     let held = |text: &str| HeldPrompt {
         at: at(100),
         text: Redacted::of(text),
     };
-    for n in [10, 11] {
+    for n in [10, 11, 12] {
         model
             .prompts
             .insert(sid(n), Arc::from(vec![held("the first prompt")]));
@@ -3984,11 +3999,23 @@ async fn an_untitled_session_is_named_by_the_first_ticket_it_owns() {
     );
     assert_has(
         &reply,
-        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000b">the first prompt</a> <span class="muted">00000000</span>"#,
+        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000b">Topic from Claude Code</a></strong>"#,
+    );
+    assert_has(
+        &reply,
+        r#"<a href="/sessions/00000000-0000-4000-8000-00000000000c">the first prompt</a> <span class="muted">00000000</span>"#,
     );
     assert_has(&reply, r#">Parser rework</a></strong> <span class="badge"#);
     assert_lacks(&reply, "Claimed second</a>");
     assert_lacks(&reply, "Never the name</a>");
+
+    let own = page(&site, &format!("/sessions/{}", sid(10))).await;
+    assert_has(
+        &own,
+        r#"<h2>Rotate the signing keys <span class="muted">ABC-200</span></h2><ul class="about"><li><a href="https://example.atlassian.net/browse/ABC-200" target="_blank" rel="noopener noreferrer">ABC-200</a> Rotate the signing keys<div class="clamp muted">Tokens: [redacted] and more…</div></li><li><a href="https://example.atlassian.net/browse/ABC-100" target="_blank" rel="noopener noreferrer">ABC-100</a> Claimed second<div class="clamp muted">Tokens: [redacted] and more…</div></li><li class="muted">Claude Code calls it: Key rotation topic</li></ul>"#,
+    );
+    let ai_named = page(&site, &format!("/sessions/{}", sid(11))).await;
+    assert_lacks(&ai_named, "Claude Code calls it");
 }
 
 /// The work items table is page-level: it is in no `.body` or `.panel`, whose markdown-table

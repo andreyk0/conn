@@ -18,6 +18,30 @@ use super::proc::{PidDomain, ProcRead, ProcReader, ProcStart};
 use crate::types::{Instant, Pid, SessionId};
 use crate::util::json::{FieldError, Fields};
 
+/// Who gave a session its registry `name`. The vocabulary is undocumented; these are the
+/// spellings seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameSource {
+    /// The person: `-n` or `/rename`.
+    User,
+    /// A hook's `sessionTitle`; `conn hook` sets one on every turn.
+    Hook,
+    /// Claude Code made it up from the working directory and a few hex digits.
+    Derived,
+    Other(String),
+}
+
+impl NameSource {
+    fn parse(text: &str) -> Self {
+        match text {
+            "user" => Self::User,
+            "hook" => Self::Hook,
+            "derived" => Self::Derived,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
 /// How the session was started, as the registry spells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegistryKind {
@@ -50,9 +74,7 @@ pub struct RegistryEntry {
     pub kind: Option<RegistryKind>,
     pub entrypoint: Option<String>,
     pub name: Option<String>,
-    /// `derived`, `auto`, ...; kept as text because only the human-given case matters and the
-    /// vocabulary is not documented.
-    pub name_source: Option<String>,
+    pub name_source: Option<NameSource>,
     pub status: Option<ProcessStatus>,
     pub status_updated_at: Option<Instant>,
     /// Background sessions only.
@@ -176,7 +198,7 @@ fn parse_entry(json: &Value) -> Result<RegistryEntry, FieldError> {
         kind: fields.optional_str("kind")?.map(RegistryKind::parse),
         entrypoint: text("entrypoint")?,
         name: text("name")?,
-        name_source: text("nameSource")?,
+        name_source: fields.optional_str("nameSource")?.map(NameSource::parse),
         status: fields.optional_str("status")?.map(ProcessStatus::parse),
         status_updated_at: fields.optional_millis("statusUpdatedAt")?,
         job_id: fields
@@ -354,7 +376,7 @@ mod tests {
                 kind: Some(RegistryKind::Interactive),
                 entrypoint: Some("cli".into()),
                 name: Some("alpha-01".into()),
-                name_source: Some("derived".into()),
+                name_source: Some(NameSource::Derived),
                 status: Some(ProcessStatus::Idle),
                 status_updated_at: Some(at(1_761_649_200)),
                 job_id: None,

@@ -80,7 +80,10 @@ impl SavedSession {
     pub fn of(view: &SessionView) -> Self {
         Self {
             id: view.session.id.clone(),
-            title: view.title.as_ref().map(|title| title.as_str().to_owned()),
+            title: view
+                .titles
+                .preferred()
+                .map(|title| title.as_str().to_owned()),
             gist: view.gist.as_ref().map(|gist| gist.as_str().to_owned()),
             cwd: view.session.cwd.clone(),
             last_activity: view.last_activity,

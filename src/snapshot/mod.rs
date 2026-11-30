@@ -199,8 +199,8 @@ fn section<'a>(
 
 fn entry(out: &mut String, view: &SessionView, zone: &TimeZone) {
     let title = view
-        .title
-        .as_ref()
+        .titles
+        .preferred()
         .map(|title| one_line(title.as_str()))
         .filter(|title| !title.is_empty());
     let _ = writeln!(out, "### {}\n", title.as_deref().unwrap_or("(no title)"));
@@ -341,7 +341,10 @@ mod tests {
                     kind: SessionKind::Interactive,
                     activity,
                 },
-                title: title.map(Redacted::of),
+                titles: crate::model::Titles {
+                    given: title.map(Redacted::of),
+                    ai: None,
+                },
                 pending: None,
                 links: Vec::new(),
                 resume: Ok(resume),

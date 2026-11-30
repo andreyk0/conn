@@ -16,7 +16,9 @@ use super::{Ctx, link_note};
 use crate::gh::{Answer, Reading};
 use crate::gist::{Ask, GistView};
 use crate::ledger::Subject;
-use crate::model::{Band, InboxEntry, LinkView, Pin, ReleaseRun, SessionView, Waiting};
+use crate::model::{
+    Band, InboxEntry, LinkView, Pin, ReleaseRun, SessionView, Titles, Waiting, WorkItemRow,
+};
 use crate::types::{Instant, JiraKey, Link, PendingCard, SafeUrl, Session, SessionId};
 use crate::util::redact::Redacted;
 use crate::web::route::{Page, PostRoute};
@@ -28,24 +30,25 @@ const DOC_PATH_CHARS_MAX: usize = 40;
 /// How much of an ordinary URL's path its chip shows.
 const OTHER_PATH_CHARS_MAX: usize = 32;
 
-/// The most characters of a ticket summary or a first prompt that stand in for a missing title.
-const DERIVED_TITLE_CHARS_MAX: usize = 60;
+/// The most characters of a name a card or a row shows; the session's own page shows it whole.
+const NAME_CHARS_MAX: usize = 60;
 /// How many characters of a session's id name it where nothing better does.
 const SHORT_ID_CHARS: usize = 8;
 
-/// The name a session goes by on a page.
+/// The words a session is named by, whole; each page decides how much of them it shows.
 pub(super) enum SessionName {
-    /// The title the person or Claude Code gave it.
-    Titled(Redacted<String>),
-    /// No title: the summary of a ticket the session owns, then the ticket's key, which says
-    /// where the words came from.
+    /// The name the person gave it.
+    Given(Redacted<String>),
+    /// No given name: the summary of the ticket the session claimed first, then the ticket's
+    /// key, which says where the words came from.
     Ticketed {
         summary: Redacted<String>,
         key: Redacted<String>,
     },
-    /// No title and no owned ticket with a known summary: the start of the first prompt that
-    /// reads as words (a slash command reads as `/name args`), then the short id to tell
-    /// sessions that began alike apart.
+    /// No given name and no owned ticket with a known summary: the topic Claude Code derived.
+    AiTitled(Redacted<String>),
+    /// None of those: the first prompt that reads as words (a slash command reads as
+    /// `/name args`), then the short id to tell sessions that began alike apart.
     Prompted {
         prompt: Redacted<String>,
         short_id: Redacted<String>,
@@ -54,21 +57,26 @@ pub(super) enum SessionName {
     IdOnly(Redacted<String>),
 }
 
-/// How `id` is named: its title, else the summary of a ticket it owns, else the start of its
-/// first held prompt that reads as words, else its id.
-pub(super) fn session_name(
-    ctx: &Ctx<'_>,
-    title: Option<&Redacted<String>>,
-    id: &SessionId,
-) -> SessionName {
-    if let Some(title) = title.filter(|title| !title.as_str().trim().is_empty()) {
-        return SessionName::Titled(title.clone());
+/// How `id` is named: the name it was given, else the summary of the ticket it claimed first,
+/// else the topic Claude Code derived, else its first held prompt that reads as words, else its
+/// id.
+pub(super) fn session_name(ctx: &Ctx<'_>, titles: &Titles, id: &SessionId) -> SessionName {
+    let present = |title: &Option<Redacted<String>>| {
+        title
+            .clone()
+            .filter(|title| !title.as_str().trim().is_empty())
+    };
+    if let Some(given) = present(&titles.given) {
+        return SessionName::Given(given);
     }
-    if let Some((key, summary)) = owned_ticket_summary(ctx, id) {
+    if let Some(row) = owned_tickets(ctx, id).first() {
         return SessionName::Ticketed {
-            summary: first_line(summary, DERIVED_TITLE_CHARS_MAX),
-            key: redact(&key.to_string()),
+            summary: row.summary.clone(),
+            key: redact(&row.key.to_string()),
         };
+    }
+    if let Some(ai) = present(&titles.ai) {
+        return SessionName::AiTitled(ai);
     }
     let short_id = redact(&id.as_str().chars().take(SHORT_ID_CHARS).collect::<String>());
     let prompt = ctx
@@ -82,30 +90,58 @@ pub(super) fn session_name(
     }
 }
 
-/// The ticket `id` claimed earliest among those it owns whose summary is known, with that
-/// summary. The earliest claim is usually the work the session was started for; later ones are
-/// what it picked up on the way. A summary is known only for a ticket in the work items list,
-/// so a ticket outside it names nothing.
-fn owned_ticket_summary<'m>(
-    ctx: &'m Ctx<'_>,
-    id: &SessionId,
-) -> Option<(&'m JiraKey, &'m Redacted<String>)> {
-    ctx.model
+/// The listed work items among the tickets `id` owns, the earliest claimed first. The earliest
+/// claim is usually the work the session was started for; later ones are what it picked up on
+/// the way. Only a ticket in the work items list has a known summary, so one outside it is
+/// left out.
+fn owned_tickets<'m>(ctx: &'m Ctx<'_>, id: &SessionId) -> Vec<&'m WorkItemRow> {
+    let mut owned: Vec<(Instant, &WorkItemRow)> = ctx
+        .model
         .coordination
         .ledger
         .claims()
         .into_iter()
         .filter(|(_, held)| held.session == *id)
         .filter_map(|(subject, held)| match subject {
-            Subject::Ticket(key) => Some((key, held.since)),
+            Subject::Ticket(key) => Some((held.since, ctx.model.work_items.row(&key.to_string())?)),
             Subject::Rollout(_) | Subject::Topic(_) => None,
         })
-        .filter_map(|(key, since)| {
-            let row = ctx.model.work_items.row(&key.to_string())?;
-            Some((since, key, &row.summary))
-        })
-        .min_by_key(|(since, _, _)| *since)
-        .map(|(_, key, summary)| (key, summary))
+        .collect();
+    owned.sort_by_key(|(since, _)| *since);
+    owned.into_iter().map(|(_, row)| row).collect()
+}
+
+/// What the session's page says about it under its name: every listed ticket it owns, with
+/// the start of its description, and the topic Claude Code derived when the name is not
+/// already that. A card carries the one-line name; this is the longer reminder, for work that
+/// spans tickets. Nothing when there is nothing to add.
+pub(super) fn session_about(
+    ctx: &Ctx<'_>,
+    titles: &Titles,
+    name: &SessionName,
+    id: &SessionId,
+) -> Markup {
+    let tickets = owned_tickets(ctx, id);
+    let ai = titles
+        .ai
+        .as_ref()
+        .filter(|ai| !ai.as_str().trim().is_empty())
+        .filter(|_| !matches!(name, SessionName::AiTitled(_)));
+    html! {
+        @if !tickets.is_empty() || ai.is_some() {
+            ul.about {
+                @for row in &tickets {
+                    li {
+                        (super::work_items::key(row)) " " (row.summary)
+                        @if let Some(teaser) = &row.description {
+                            div.clamp.muted { (super::work_items::teaser_text(teaser)) }
+                        }
+                    }
+                }
+                @if let Some(ai) = ai { li.muted { "Claude Code calls it: " (ai) } }
+            }
+        }
+    }
 }
 
 /// The wrapper Claude Code records around a typed slash command: the command's name.
@@ -142,57 +178,61 @@ fn prompt_reading(text: &str) -> Option<String> {
     )
 }
 
-/// The title the first of `prompts` that reads as words gives, cut to [`DERIVED_TITLE_CHARS_MAX`].
+/// What the first of `prompts` that reads as words says.
 fn prompt_title<'a>(
     prompts: impl IntoIterator<Item = &'a Redacted<String>>,
 ) -> Option<Redacted<String>> {
     prompts
         .into_iter()
         .find_map(|prompt| prompt_reading(prompt.as_str()))
-        .map(|reading| first_line(&redact(&reading), DERIVED_TITLE_CHARS_MAX))
+        .map(|reading| redact(&reading))
 }
 
 impl SessionName {
-    /// The words that name the session: what a link says and a filter matches.
-    pub(super) const fn label(&self) -> &Redacted<String> {
+    /// The name whole: what the session's page heads with and a filter matches.
+    const fn whole(&self) -> &Redacted<String> {
         match self {
-            Self::Titled(title) => title,
+            Self::Given(text) | Self::AiTitled(text) | Self::IdOnly(text) => text,
             Self::Ticketed { summary, .. } => summary,
             Self::Prompted { prompt, .. } => prompt,
-            Self::IdOnly(short_id) => short_id,
         }
+    }
+
+    /// The name on one line, cut to [`NAME_CHARS_MAX`]: what a card, a row or a link says.
+    pub(super) fn label(&self) -> Redacted<String> {
+        first_line(self.whole(), NAME_CHARS_MAX)
     }
 
     /// What follows a name the session was not given, shown muted: the ticket key after a
     /// summary, the short id after a prompt.
-    pub(super) const fn muted_after(&self) -> Option<&Redacted<String>> {
+    const fn muted_after(&self) -> Option<&Redacted<String>> {
         match self {
             Self::Ticketed { key, .. } => Some(key),
             Self::Prompted { short_id, .. } => Some(short_id),
-            Self::Titled(_) | Self::IdOnly(_) => None,
+            Self::Given(_) | Self::AiTitled(_) | Self::IdOnly(_) => None,
         }
     }
 
-    /// Every word the name shows, for a filter to match.
+    /// Every word the name holds, for a filter to match.
     pub(super) fn words(&self) -> String {
         match self.muted_after() {
-            Some(after) => format!("{} {}", self.label().as_str(), after.as_str()),
-            None => self.label().as_str().to_owned(),
+            Some(after) => format!("{} {}", self.whole().as_str(), after.as_str()),
+            None => self.whole().as_str().to_owned(),
         }
     }
 
-    /// The name as plain text, then what follows it muted.
-    pub(super) fn text(&self) -> Markup {
+    /// The name whole, then what follows it muted: the session's page heading.
+    pub(super) fn heading(&self) -> Markup {
         html! {
-            (self.label())
+            (self.whole())
             @if let Some(after) = self.muted_after() { " " span.muted { (after) } }
         }
     }
 
-    /// The name as a link to the session's page, then what follows it muted.
+    /// The one-line name as a link to the session's page, then what follows it muted.
     pub(super) fn link(&self, id: &SessionId) -> Markup {
         html! {
-            (local_link(&Page::Session(id.clone()), self.label()))
+            (local_link(&Page::Session(id.clone()), &self.label()))
             @if let Some(after) = self.muted_after() { " " span.muted { (after) } }
         }
     }
@@ -525,7 +565,7 @@ pub(super) fn link_chips(ctx: &Ctx<'_>, viewer: &SessionId, links: &[LinkView]) 
 /// One card of the inbox.
 pub(super) fn inbox_card(ctx: &Ctx<'_>, entry: &InboxEntry) -> Markup {
     let view = ctx.model.session(&entry.session);
-    let name = session_name(ctx, entry.title.as_ref(), &entry.session);
+    let name = session_name(ctx, &entry.titles, &entry.session);
     let id = entry.session.as_str();
     let activity = view.map(|v| &v.session.activity);
     let since = activity.and_then(|a| since_of(a, Some(&entry.card)));
@@ -705,7 +745,7 @@ fn card_body(ctx: &Ctx<'_>, entry: &InboxEntry, delivery: Option<Delivery>) -> M
 /// its resume command.
 pub(super) fn session_row(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
     let session = &view.session;
-    let name = session_name(ctx, view.title.as_ref(), &session.id);
+    let name = session_name(ctx, &view.titles, &session.id);
     let cwd = cwd_text(session);
     let mut filter = format!("{} {}", name.words(), cwd.as_str());
     if let Some(gist) = &view.gist {
@@ -837,9 +877,16 @@ mod tests {
         }
     }
 
+    /// The name the first prompt that reads as words gives, as a card shows it.
     fn prompts(texts: &[&str]) -> Option<String> {
         let held: Vec<Redacted<String>> = texts.iter().map(|text| redact(text)).collect();
-        prompt_title(&held).map(|title| title.as_str().to_owned())
+        prompt_title(&held).map(|prompt| {
+            let name = SessionName::Prompted {
+                prompt,
+                short_id: redact("0a1b2c3d"),
+            };
+            name.label().as_str().to_owned()
+        })
     }
 
     /// A typed slash command is named `/name`, with its arguments when there are any, in each
@@ -890,8 +937,8 @@ mod tests {
         assert_eq!(prompts(&[]), None);
     }
 
-    /// A prompt with no tag is its first non-blank line, cut at 60 characters with an ellipsis,
-    /// and a command's name is cut the same way.
+    /// A prompt with no tag is its first non-blank line, which a card cuts at 60 characters
+    /// with an ellipsis, and a command's name is cut the same way.
     /// Mutation, each ran red: skip blank lines no longer; cut at 61; skip the cut for commands.
     #[test]
     fn a_plain_prompt_is_its_first_line_cut_to_the_title_length() {

@@ -23,8 +23,8 @@ use crate::model::followups::{self, FollowUpsView};
 use crate::model::{
     FollowFault, FollowFaults, GhHealth, Health, HeldPrompt, InboxEntry, LAST_TURN_ENDS, LinkView,
     Model, NOW_LINE_CHARS, Notifications, Pin, Rank, ReleaseRun, ReviewsView, ScanProgress,
-    Scanned, Seen, SessionView, SourceState, Standing, WaitStanding, Waiting, WorkItemsView,
-    approvals, reviews_state, work_items_state,
+    Scanned, Seen, SessionView, SourceState, Standing, Titles, WaitStanding, Waiting,
+    WorkItemsView, approvals, reviews_state, work_items_state,
 };
 use crate::pending::{
     Alive, Classified, Evidence, Listed, Listing, ListingOpinion, ProcessFacts, RegistryOpinion,
@@ -33,7 +33,7 @@ use crate::pending::{
 use crate::reviews::watch::Watch;
 use crate::sessions::launch::{LaunchArgs, LaunchUnknown};
 use crate::sessions::listing::{ListedSession, LiveProcess};
-use crate::sessions::registry::{Liveness, RegistryEntry, RegistryKind};
+use crate::sessions::registry::{Liveness, NameSource, RegistryEntry, RegistryKind};
 use crate::sessions::resume::{ResumeFacts, resume_command};
 use crate::transcript::Summary;
 use crate::types::{
@@ -699,16 +699,15 @@ fn build_session(
         kind: facts.kind(),
         activity: classified.activity,
     };
-    let title = session
-        .name
-        .as_deref()
-        .or(session.ai_title.as_deref())
-        .map(Redacted::of);
+    let titles = Titles {
+        given: session.name.as_deref().map(Redacted::of),
+        ai: session.ai_title.as_deref().map(Redacted::of),
+    };
     let entry = classified.card.as_ref().map(|card| {
         let gist = GistView::of(inputs.gists.get(id), card.since());
         InboxEntry {
             session: id.clone(),
-            title: title.clone(),
+            titles: titles.clone(),
             rank: Rank::of(card),
             standing: Standing::Normal,
             seen: seen_state(inputs.seen.value(), id, card),
@@ -723,7 +722,7 @@ fn build_session(
         prompts: Arc::clone(&derived.prompts),
         entry,
         view: SessionView {
-            title,
+            titles,
             pending: classified.card,
             links,
             last_activity: last_activity(facts.summary, facts.events),
@@ -948,6 +947,7 @@ fn listing_evidence(
 struct ProcessInfo {
     cwd: Option<PathBuf>,
     started_at: Option<Instant>,
+    /// The name the person gave the session; see [`given_name`].
     name: Option<String>,
 }
 
@@ -964,9 +964,24 @@ fn process_facts(
         started_at: common
             .map(|c| c.started_at)
             .or_else(|| entry.and_then(|e| e.started_at)),
-        name: common
-            .and_then(|c| c.name.clone())
-            .or_else(|| entry.and_then(|e| e.name.clone())),
+        name: given_name(common.and_then(|c| c.name.as_deref()), entry),
+    }
+}
+
+/// The process's name when it is one the person gave: the listing's name, else the
+/// registry's, kept when the registry says the person set it, or says nothing about the name
+/// shown (a background job's, which only the listing carries). A name a hook set, or one
+/// Claude Code derived from the directory, is not a title: the hook's repeats the gist and the
+/// derived one says nothing.
+fn given_name(listed: Option<&str>, entry: Option<&RegistryEntry>) -> Option<String> {
+    let registered = entry.and_then(|e| e.name.as_deref());
+    let name = listed.or(registered)?;
+    let source = entry
+        .filter(|_| registered == Some(name))
+        .and_then(|e| e.name_source.as_ref());
+    match source {
+        None | Some(NameSource::User) => Some(name.to_owned()),
+        Some(NameSource::Hook | NameSource::Derived | NameSource::Other(_)) => None,
     }
 }
 
@@ -1873,9 +1888,9 @@ mod tests {
             entry.now_line.as_ref().unwrap().as_str(),
             format!("{} [redacted] tail", "x".repeat(174))
         );
-        assert_eq!(entry.title.as_ref().unwrap().as_str(), "Fix [redacted]");
+        assert_eq!(entry.titles.ai.as_ref().unwrap().as_str(), "Fix [redacted]");
         let view = model.session(&sid(2)).unwrap();
-        assert_eq!(view.title.as_ref().unwrap().as_str(), "Fix [redacted]");
+        assert_eq!(view.titles.ai.as_ref().unwrap().as_str(), "Fix [redacted]");
     }
 
     /// Mutation: report `Complete` while a transcript is queued, or drop a queued but live
@@ -2294,5 +2309,46 @@ mod tests {
             .map(|prompt| prompt.text.as_str())
             .collect();
         assert_eq!(held, ["fix ABC-123 using [redacted]"]);
+    }
+
+    /// A process's name is a title only when the person gave it, or when nothing says who did
+    /// (the listing's name for a session the registry does not hold, or one the registry names
+    /// differently). A hook's or a derived name is not one, nor a source nobody has seen.
+    /// Mutation, each ran red: keep a `Hook` name; keep a `Derived` name; drop a name with no
+    /// source; take the registry's source for a listing name it does not share.
+    #[test]
+    fn only_a_name_the_person_gave_is_a_title() {
+        let entry = |name: &str, source: NameSource| {
+            let mut entry = registered(1, Liveness::Live).entry;
+            entry.name = Some(name.to_owned());
+            entry.name_source = Some(source);
+            entry
+        };
+        let user = entry("Parser rework", NameSource::User);
+        let hook = entry("batch 2 done · 0a1b2c3d", NameSource::Hook);
+        let derived = entry("proj-1f", NameSource::Derived);
+        let other = entry("whatever", NameSource::Other("auto".to_owned()));
+        assert_eq!(
+            given_name(Some("Parser rework"), Some(&user)).as_deref(),
+            Some("Parser rework")
+        );
+        assert_eq!(
+            given_name(None, Some(&user)).as_deref(),
+            Some("Parser rework")
+        );
+        assert_eq!(
+            given_name(Some("batch 2 done · 0a1b2c3d"), Some(&hook)),
+            None
+        );
+        assert_eq!(given_name(None, Some(&derived)), None);
+        assert_eq!(given_name(None, Some(&other)), None);
+        assert_eq!(
+            given_name(Some("Scale up the rollout"), None).as_deref(),
+            Some("Scale up the rollout")
+        );
+        assert_eq!(
+            given_name(Some("Renamed since"), Some(&derived)).as_deref(),
+            Some("Renamed since")
+        );
     }
 }

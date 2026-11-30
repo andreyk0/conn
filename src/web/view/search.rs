@@ -54,7 +54,7 @@ fn result(ctx: &Ctx<'_>, found: &Found) -> Markup {
     html! {
         article.card id=(id.as_str()) {
             div.card-head {
-                h2 { (session_name(ctx, view.title.as_ref(), id).link(id)) }
+                h2 { (session_name(ctx, &view.titles, id).link(id)) }
                 (badge(activity, since_of(activity, view.pending.as_ref()), ctx.now))
                 @if let Some(at) = view.last_activity { span.muted { "last activity " (ago(at, ctx.now)) } }
             }

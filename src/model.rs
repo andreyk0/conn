@@ -261,12 +261,28 @@ pub struct GhHealth {
     pub unread: usize,
 }
 
+/// What a session has been called, by whoever called it. A page names a session by these and
+/// by the tickets it owns, in the order `web::view::card::session_name` sets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Titles {
+    /// The name the person gave it.
+    pub given: Option<Redacted<String>>,
+    /// The topic Claude Code derived from the conversation.
+    pub ai: Option<Redacted<String>>,
+}
+
+impl Titles {
+    /// The one title where no ticket is consulted: the given name, else the AI title.
+    pub fn preferred(&self) -> Option<&Redacted<String>> {
+        self.given.as_ref().or(self.ai.as_ref())
+    }
+}
+
 /// A session with everything a page shows about it.
 #[derive(Debug, Clone)]
 pub struct SessionView {
     pub session: Session,
-    /// The name the human gave the session, else the title Claude Code derived.
-    pub title: Option<Redacted<String>>,
+    pub titles: Titles,
     pub pending: Option<PendingCard>,
     pub links: Vec<LinkView>,
     /// Absent when the command cannot be formed; the reason is the error.
@@ -467,7 +483,7 @@ impl Rank {
 #[derive(Debug, Clone)]
 pub struct InboxEntry {
     pub session: SessionId,
-    pub title: Option<Redacted<String>>,
+    pub titles: Titles,
     pub card: PendingCard,
     pub rank: Rank,
     /// Set from the ledger when the inbox is ordered; [`Standing::Normal`] before.

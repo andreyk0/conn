@@ -17,7 +17,7 @@ use crate::ledger::shared::{OwnerThen, Shared, SharedWrite};
 use crate::ledger::{
     Act, CloseCheck, Entry, Finish, Outcome, Release, Slug, Subject, WaitOn, WaitState,
 };
-use crate::model::SourceState;
+use crate::model::{SourceState, Titles};
 use crate::types::outward::Target;
 use crate::types::{JiraKey, Link, SessionId};
 use crate::util::redact::Redacted;
@@ -96,9 +96,12 @@ pub(super) fn name(ctx: &Ctx<'_>, id: &SessionId) -> Redacted<String> {
         .and_then(|gist| crate::gist::headline(gist.as_str()))
         .map_or_else(
             || {
-                session_name(ctx, view.and_then(|view| view.title.as_ref()), id)
-                    .label()
-                    .clone()
+                session_name(
+                    ctx,
+                    view.map_or(&Titles::default(), |view| &view.titles),
+                    id,
+                )
+                .label()
             },
             redact,
         )

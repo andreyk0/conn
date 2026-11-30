@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::gist::GistView;
-use crate::model::{InboxEntry, Pin, Rank, Seen, SessionView, Standing};
+use crate::model::{InboxEntry, Pin, Rank, Seen, SessionView, Standing, Titles};
 use crate::types::{
     Activity, AskUserQuestion, AssistantText, BackgroundTasks, Host, Instant, LinkTargets,
     MultiSelect, PendingCard, Question, ResumeCommand, Session, SessionId, SessionKind, TurnEnd,
@@ -104,7 +104,7 @@ pub(crate) fn link_targets() -> LinkTargets {
 pub(crate) fn inbox_entry(n: u8, card: PendingCard) -> InboxEntry {
     InboxEntry {
         session: session_id(n),
-        title: None,
+        titles: Titles::default(),
         rank: Rank::of(&card),
         standing: Standing::Normal,
         seen: Seen::Unseen,
@@ -136,7 +136,10 @@ pub(crate) fn turn_card(n: u8, since: Instant) -> PendingCard {
 pub(crate) fn session_view(n: u8, title: Option<&str>, activity: Activity) -> SessionView {
     let cwd = std::path::PathBuf::from(format!("/home/dev/proj-{n}"));
     SessionView {
-        title: title.map(Redacted::of),
+        titles: Titles {
+            given: title.map(Redacted::of),
+            ai: None,
+        },
         resume: Ok(ResumeCommand::new(cwd.clone(), vec![], session_id(n)).unwrap()),
         pending: None,
         links: Vec::new(),

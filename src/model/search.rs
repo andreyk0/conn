@@ -268,10 +268,12 @@ fn hits_in(model: &Model, view: &SessionView, query: &Query) -> Vec<Hit> {
     let mut push = |field: Matched, snippet: Option<Snippet>| {
         hits.extend(snippet.map(|snippet| Hit { field, snippet }));
     };
-    push(
-        Matched::Title,
-        view.title.as_ref().and_then(|title| in_text(title, query)),
-    );
+    for title in [&view.titles.given, &view.titles.ai] {
+        push(
+            Matched::Title,
+            title.as_ref().and_then(|title| in_text(title, query)),
+        );
+    }
     let cwd = view
         .session
         .cwd

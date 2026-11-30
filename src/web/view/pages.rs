@@ -3,7 +3,7 @@
 
 use maud::{Markup, html};
 
-use super::card::{cwd_text, inbox_card, link_chips, session_name, session_row};
+use super::card::{cwd_text, inbox_card, link_chips, session_about, session_name, session_row};
 use super::fmt::{
     activity_detail, ago, badge, clock, collapsible, questions, redact, since_of, trigger_phrase,
 };
@@ -133,12 +133,13 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound>
         .ok_or_else(|| NotFound::Session(id.clone()))?;
     let activity = &view.session.activity;
     let since = since_of(activity, view.pending.as_ref());
-    let name = session_name(ctx, view.title.as_ref(), id);
+    let name = session_name(ctx, &view.titles, id);
     // Only the turn the session waits on takes a reply: an older one was answered already.
     let waiting = waiting_turn(view);
     let delivery = Delivery::of(&Reach::of(view));
     Ok(html! {
-        h2 { (name.text()) }
+        h2 { (name.heading()) }
+        (session_about(ctx, &view.titles, &name, id))
         p {
             (badge(activity, since, ctx.now))
             @if let Some(detail) = activity_detail(activity) { " " span.muted { (detail) } }

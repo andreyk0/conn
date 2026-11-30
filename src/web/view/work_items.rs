@@ -240,7 +240,7 @@ fn owner_cell(ctx: &Ctx<'_>, row: &WorkItemRow) -> Markup {
 }
 
 /// The key, opening the item in Jira in a new tab; plain text for a key with no page to go to.
-fn key(row: &WorkItemRow) -> Markup {
+pub(super) fn key(row: &WorkItemRow) -> Markup {
     let text = redact(&row.key.to_string());
     if let Some(url) = &row.url {
         external_link(url, &html! { (text) })
@@ -249,7 +249,7 @@ fn key(row: &WorkItemRow) -> Markup {
     }
 }
 
-fn teaser_text(teaser: &Teaser) -> Redacted<String> {
+pub(super) fn teaser_text(teaser: &Teaser) -> Redacted<String> {
     let cut = if teaser.cut { "…" } else { "" };
     redact(&format!("{}{cut}", teaser.text.as_str()))
 }
@@ -262,7 +262,7 @@ fn session_chip(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
     let activity = &view.session.activity;
     html! {
         span.chip {
-            (session_name(ctx, view.title.as_ref(), id).link(id))
+            (session_name(ctx, &view.titles, id).link(id))
             " "
             (badge(activity, since_of(activity, view.pending.as_ref()), ctx.now))
             @if view.pending.is_some() { " " span.tag { "pending" } }

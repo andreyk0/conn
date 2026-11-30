@@ -212,7 +212,7 @@ pub fn build(sources: &Sources<'_>) -> WorkMap {
         .iter()
         .map(|&(view, motion)| SessionNode {
             id: view.session.id.clone(),
-            title: view.title.clone(),
+            title: view.titles.preferred().cloned(),
             gist: view.gist.clone(),
             motion,
         })
