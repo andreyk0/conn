@@ -21,6 +21,7 @@
   --pin: #e0a800;
   --epic: #6a3fb5;
   --epic-bg: #efe7fb;
+  --head-bg: #e4e4dc;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -46,6 +47,7 @@
     --pin: #f2c230;
     --epic: #c3a6f5;
     --epic-bg: #2c2440;
+    --head-bg: #363a42;
   }
 }
 
@@ -225,7 +227,14 @@ h2 { font-size: 15px; margin: 14px 0 6px; }
 .flag-by { font-size: 11px; color: var(--muted); text-transform: uppercase; }
 .card.seen:hover, .card.waiting:hover { opacity: 1; }
 
-.card-head { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+/* The title line is a band across the card's top edge, so each card's start stands out in a
+   long list: the negative margins undo the card's padding, the radius follows its corners. */
+.card-head {
+  display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline;
+  margin: -8px -10px 6px; padding: 6px 10px;
+  background: var(--head-bg); border-bottom: 1px solid var(--line);
+  border-radius: 5px 5px 0 0;
+}
 /* The pin in the top right corner of a card or a session row pins and unpins the session: a
    grey pin waiting to be pushed in, a yellow one holding it. The text keeps clear of it. */
 article.card, div.row { position: relative; }
