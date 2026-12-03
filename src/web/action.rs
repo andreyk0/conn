@@ -454,9 +454,12 @@ pub async fn perform(effects: &Effects<'_>, action: Action) -> Result<Done, Acti
             secs,
             justification,
         } => {
-            handle
-                .request_grant(&**effects.runner, &entitlement, secs, justification)
-                .await?;
+            handle.request_grant(
+                Arc::clone(effects.runner),
+                &entitlement,
+                secs,
+                justification,
+            )?;
         }
         Action::RefreshPam => handle.request_pam_inventory()?,
     }

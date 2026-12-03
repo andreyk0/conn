@@ -401,6 +401,7 @@ const fn pam_status(error: &crate::pam::RequestError) -> StatusCode {
     match error {
         RequestError::NotConfigured
         | RequestError::NotRequestable(_)
+        | RequestError::AlreadySending(_)
         | RequestError::AlreadyLive { .. } => StatusCode::CONFLICT,
         RequestError::Length { .. } | RequestError::JustificationRequired(_) => {
             StatusCode::UNPROCESSABLE_ENTITY

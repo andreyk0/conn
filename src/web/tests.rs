@@ -2653,26 +2653,31 @@ fn pam_config(break_glass: &[&str]) -> crate::pam::PamConfig {
 /// 06:48 for 4 h, so 2 h 48 min are left at the site's 08:00; the manual one is kept for
 /// emergencies, and its grant was denied an hour ago.
 async fn pam_page(label: &str, failure: Option<crate::pam::gcloud::PamError>) -> Reply {
-    let denied = r#"[{"state": "DENIED", "createTime": "2027-01-15T07:00:00Z",
-        "requestedDuration": "3600s"}]"#;
-    pam_page_with(label, failure, denied).await
+    pam_page_with(label, failure, PAM_ACTIVE, PAM_DENIED, &[]).await
 }
 
-/// [`pam_page`] with `manual` as the manual entitlement's grants.
+/// A grant activated at 06:48 for 4 h.
+const PAM_ACTIVE: &str = r#"[{"state": "ACTIVE", "createTime": "2027-01-15T06:45:00Z",
+    "requestedDuration": "14400s",
+    "timeline": {"events": [{"eventTime": "2027-01-15T06:48:00Z", "activated": {}}]}}]"#;
+/// A grant denied at 07:00.
+const PAM_DENIED: &str = r#"[{"state": "DENIED", "createTime": "2027-01-15T07:00:00Z",
+    "requestedDuration": "3600s"}]"#;
+
+/// [`pam_page`] with `auto` and `manual` as the two entitlements' grants, and `requests` as
+/// the requests made from the page.
 async fn pam_page_with(
     label: &str,
     failure: Option<crate::pam::gcloud::PamError>,
+    auto: &str,
     manual: &str,
+    requests: &[(&str, crate::pam::Request)],
 ) -> Reply {
-    let active = r#"[{"state": "ACTIVE", "createTime": "2027-01-15T06:45:00Z",
-        "requestedDuration": "14400s",
-        "timeline": {"events": [{"eventTime": "2027-01-15T06:48:00Z", "activated": {}}]}}]"#;
-    let mut model = fixture();
-    model.pam = Some(crate::pam::Reading::of_answers(
+    let mut reading = crate::pam::Reading::of_answers(
         pam_config(&[PAM_MANUAL]),
         include_str!("../../tests/fixtures/pam/entitlements.json"),
         at(600),
-        &[(PAM_AUTO, active), (PAM_MANUAL, manual)],
+        &[(PAM_AUTO, auto), (PAM_MANUAL, manual)],
         failure,
         crate::pam::Places::Read(
             [(
@@ -2681,7 +2686,18 @@ async fn pam_page_with(
             )]
             .into(),
         ),
-    ));
+    );
+    reading.requests = requests
+        .iter()
+        .map(|(name, request)| {
+            (
+                crate::pam::ids::EntitlementName::parse(name).unwrap(),
+                request.clone(),
+            )
+        })
+        .collect();
+    let mut model = fixture();
+    model.pam = Some(reading);
     let site = site(label, model, Vec::new()).await;
     let reply = page(&site, "/pam").await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -2781,22 +2797,103 @@ async fn the_pam_page_shows_time_left_and_requests_only_what_pam_accepts() {
     );
 }
 
-/// A grant awaiting approval offers a one-line Slack ask: what, where and for how long, linked
-/// to the approvals page.
-/// Mutation: drop the button from the pending arm (red), or give the length asked of the
-/// entitlement's maximum instead of the grant's (red: 8 h).
+/// A grant awaiting approval offers a one-line Slack ask beside the held grants' heading:
+/// what, where and for how long, linked to the approvals page.
+/// Mutation: drop the button (red), or give the length asked of the entitlement's maximum
+/// instead of the grant's (red: 8 h).
 #[tokio::test]
 async fn a_grant_awaiting_approval_offers_a_slack_ask() {
     let pending = r#"[{"state": "APPROVAL_AWAITED", "createTime": "2027-01-15T07:30:00Z",
         "requestedDuration": "21600s"}]"#;
-    let reply = pam_page_with("pam-ask", None, pending).await;
+    let reply = pam_page_with("pam-ask", None, PAM_ACTIVE, pending, &[]).await;
     assert_has(&reply, "approvals page");
     assert_has(
         &reply,
         concat!(
-            r#"<button class="copy-text" type="button" data-copy="🔐 PAM approval, please: *become-network-admin* on `example-project` for 6 h 👉 "#,
+            r#"<h2>Held now (2)</h2><button class="copy-text" type="button" data-copy="🔐 PAM approval, please: *become-network-admin* on `example-project` for 6 h 👉 "#,
             r#"[approve here](https://console.cloud.google.com/iam-admin/pam/grants/approvals?project=example-project&amp;supportedpurview=project) 🙏""#,
         ),
+    );
+}
+
+/// Several grants awaiting approval are asked for in one Slack message, one line each, and the
+/// page has one button for it; an active grant is not asked for.
+/// Mutation: keep the one-line form for many (red), or ask for the active grant too (red,
+/// with no grants awaiting approval there is still a button).
+#[tokio::test]
+async fn grants_awaiting_approval_are_asked_for_in_one_message() {
+    let pending = |secs: u32| {
+        format!(
+            r#"[{{"state": "APPROVAL_AWAITED", "createTime": "2027-01-15T07:30:00Z",
+            "requestedDuration": "{secs}s"}}]"#
+        )
+    };
+    let reply = pam_page_with("pam-asks", None, &pending(3600), &pending(21600), &[]).await;
+    assert_eq!(
+        reply.body.matches(r#"class="copy-text""#).count(),
+        1,
+        "one button"
+    );
+    assert_has(&reply, "Copy Slack ask (2)</button>");
+    assert_has(
+        &reply,
+        concat!(
+            "data-copy=\"🔐 PAM approvals, please 🙏\n",
+            "• *become-network-admin* on `example-project` for 6 h 👉 ",
+            "[approve here](https://console.cloud.google.com/iam-admin/pam/grants/approvals?project=example-project&amp;supportedpurview=project)\n",
+            "• *admin* on `platform / orchard` for 1 h 👉 [approve here](https://console.cloud.google.com/iam-admin/pam?folder=111)\"",
+        ),
+    );
+    let quiet = pam_page_with("pam-no-ask", None, PAM_ACTIVE, PAM_DENIED, &[]).await;
+    assert_lacks(&quiet, r#"class="copy-text""#);
+}
+
+/// A request being sent greys its form out and says so, across reloads; one that failed says
+/// why on its row and offers the form again.
+/// Mutation: leave the fieldset enabled while sending (red), or drop the failure line (red).
+#[tokio::test]
+async fn a_request_shows_while_it_is_sent_and_says_why_it_failed() {
+    use crate::pam::{Request, RequestError};
+    let sending = pam_page_with(
+        "pam-sending",
+        None,
+        PAM_ACTIVE,
+        PAM_DENIED,
+        &[(PAM_MANUAL, Request::Sending { since: at(570) })],
+    )
+    .await;
+    assert_has(&sending, "<strong>requesting…</strong>");
+    assert_has(&sending, r#"<fieldset class="pam-ask" disabled>"#);
+    assert_has(
+        &sending,
+        r#"<button type="submit" data-busy="Requesting…">Requesting…</button>"#,
+    );
+    let failed = pam_page_with(
+        "pam-failed",
+        None,
+        PAM_ACTIVE,
+        PAM_DENIED,
+        &[(
+            PAM_MANUAL,
+            Request::Failed {
+                at: at(570),
+                error: RequestError::Create {
+                    name: crate::pam::ids::EntitlementName::parse(PAM_MANUAL).unwrap(),
+                    error: crate::pam::gcloud::PamError::Malformed("no state".to_owned()),
+                },
+            },
+        )],
+    )
+    .await;
+    assert_has(
+        &failed,
+        r#"<div class="pam-request problem">The request failed "#,
+    );
+    assert_has(&failed, "PAM did not grant");
+    assert_has(&failed, r#"<fieldset class="pam-ask">"#);
+    assert_has(
+        &failed,
+        r#"<button type="submit" data-busy="Requesting…">Request</button>"#,
     );
 }
 

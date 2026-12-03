@@ -17,7 +17,7 @@ use crate::pam::entitlement::{Approval, Entitlement, Justification};
 use crate::pam::gcloud::{JUSTIFIED_CHARS_MAX, PamError};
 use crate::pam::grant::{Grant, GrantState};
 use crate::pam::ids::Parent;
-use crate::pam::{Group, Observed, Places, Read, Reading, Row, Status};
+use crate::pam::{Group, Observed, Places, Read, Reading, Request, Row, Status};
 use crate::types::{Instant, SafeUrl, secs_since};
 use crate::web::route::PostRoute;
 
@@ -54,7 +54,10 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
                     p.muted { "Folder and project names could not be read, so parents show by id: " (redact(reason)) }
                 }
                 section.pam-held {
-                    h2 { "Held now" @if !rows.held.is_empty() { " (" (rows.held.len()) ")" } }
+                    div.pam-held-head {
+                        h2 { "Held now" @if !rows.held.is_empty() { " (" (rows.held.len()) ")" } }
+                        (slack_ask_button(&rows.held, places))
+                    }
                     @if rows.held.is_empty() {
                         p.muted { "No grant is active or waiting for approval." }
                     } @else {
@@ -211,11 +214,16 @@ fn entitlement_row(ctx: &Ctx<'_>, row: &Row<'_>, table: Table, place: Option<&st
             @if table == Table::Grouped {
                 td.max { (span_text(entitlement.max.as_secs())) }
             }
-            td.grant { (status(ctx, entitlement, place, &row.status, row.grants)) }
+            td.grant {
+                (status(ctx, entitlement, &row.status, row.grants))
+                @if row.status.requestable() {
+                    @if let Some(request) = row.request { (request_line(ctx, request)) }
+                }
+            }
             @if table == Table::Grouped {
                 td.request {
                     @if row.status.requestable() {
-                        (request_form(entitlement))
+                        (request_form(entitlement, row.request))
                     }
                 }
             }
@@ -261,17 +269,33 @@ fn short_principal(principal: &str) -> String {
         .to_owned()
 }
 
+/// A request made from the page, on a row that does not hold a grant yet: being sent, or why
+/// it was not granted.
+fn request_line(ctx: &Ctx<'_>, request: &Request) -> Markup {
+    html! {
+        @match request {
+            Request::Sending { since } => {
+                div.pam-request { strong { "requesting…" } span.muted { " sent " (ago(*since, ctx.now)) } }
+            }
+            Request::Failed { at, error } => {
+                div.pam-request.problem {
+                    "The request failed " (ago(*at, ctx.now)) ": " (redact(&error.to_string()))
+                }
+            }
+        }
+    }
+}
+
 fn status(
     ctx: &Ctx<'_>,
     entitlement: &Entitlement,
-    place: Option<&str>,
     status: &Status<'_>,
     grants: Option<&Observed<Vec<Grant>>>,
 ) -> Markup {
     let failure = grants.and_then(|observed| observed.failure.as_ref());
     html! {
         @match status {
-            Status::Live(grant) => (live(ctx, entitlement, place, grant)),
+            Status::Live(grant) => (live(ctx, entitlement, grant)),
             Status::Unclear(grant) => {
                 span.badge { (grant.state.to_string()) }
                 span.muted { " requested " (ago(grant.created, ctx.now)) }
@@ -292,7 +316,7 @@ fn status(
     }
 }
 
-fn live(ctx: &Ctx<'_>, entitlement: &Entitlement, place: Option<&str>, grant: &Grant) -> Markup {
+fn live(ctx: &Ctx<'_>, entitlement: &Entitlement, grant: &Grant) -> Markup {
     let ends = grant.ends_at();
     html! {
         strong.pam-state { (grant.state.to_string()) }
@@ -308,12 +332,6 @@ fn live(ctx: &Ctx<'_>, entitlement: &Entitlement, place: Option<&str>, grant: &G
                     br;
                     (external_link(&url, &html! { "approvals page" }))
                 }
-                @if let Some(ask) = slack_ask(entitlement, place, grant) {
-                    br;
-                    button.copy-text type="button" data-copy=(redact(&ask))
-                        data-copied="Slack message copied: paste it where your approvers will see it."
-                        title=(redact(&ask)) { "Copy Slack ask" }
-                }
             }
             _ => {
                 span.muted { " requested " (ago(grant.created, ctx.now)) }
@@ -322,11 +340,56 @@ fn live(ctx: &Ctx<'_>, entitlement: &Entitlement, place: Option<&str>, grant: &G
     }
 }
 
-/// A one-line Slack message asking for `grant`'s approval, linking the page an approver acts
-/// on (the scope's PAM page where that is not known): what, where and for how long. Where is
-/// the project's id, or a folder's or an organization's path, since their numbers mean
-/// nothing to a reader. `None` when there is no link to give.
-fn slack_ask(entitlement: &Entitlement, place: Option<&str>, grant: &Grant) -> Option<String> {
+/// The button that copies one Slack message asking for every held grant awaiting approval;
+/// nothing when none is, or none has a link to give.
+fn slack_ask_button(rows: &[Row<'_>], places: &Places) -> Markup {
+    let asks: Vec<String> = rows
+        .iter()
+        .filter_map(|row| match &row.status {
+            Status::Live(grant) if grant.state == GrantState::ApprovalAwaited => slack_line(
+                row.entitlement,
+                places.of(&row.entitlement.name.parent),
+                grant,
+            ),
+            Status::Live(_)
+            | Status::Unclear(_)
+            | Status::Over(_)
+            | Status::Free
+            | Status::NotRead => None,
+        })
+        .collect();
+    let Some(ask) = slack_ask(&asks) else {
+        return html! {};
+    };
+    html! {
+        button.copy-text type="button" data-copy=(redact(&ask))
+            data-copied="Slack message copied: paste it where your approvers will see it."
+            title=(redact(&ask)) {
+            "Copy Slack ask" @if asks.len() > 1 { " (" (asks.len()) ")" }
+        }
+    }
+}
+
+/// A Slack message asking for approval of each of `asks`: one line for one, a list for more.
+fn slack_ask(asks: &[String]) -> Option<String> {
+    match asks {
+        [] => None,
+        [one] => Some(format!("🔐 PAM approval, please: {one} 🙏")),
+        many => Some(format!(
+            "🔐 PAM approvals, please 🙏\n{}",
+            many.iter()
+                .map(|ask| format!("• {ask}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+    }
+}
+
+/// What one grant awaiting approval asks for, linking the page an approver acts on (the
+/// scope's PAM page where that is not known): what, where and for how long. Where is the
+/// project's id, or a folder's or an organization's path, since their numbers mean nothing to
+/// a reader. `None` when there is no link to give.
+fn slack_line(entitlement: &Entitlement, place: Option<&str>, grant: &Grant) -> Option<String> {
     let parent = &entitlement.name.parent;
     let url = approvals_url(parent).or_else(|| console_url(parent))?;
     let target = match (parent, place) {
@@ -335,7 +398,7 @@ fn slack_ask(entitlement: &Entitlement, place: Option<&str>, grant: &Grant) -> O
         (Parent::Folder(_) | Parent::Organization(_), None) => parent.to_string(),
     };
     Some(format!(
-        "🔐 PAM approval, please: *{}* on `{target}` for {} 👉 [approve here]({}) 🙏",
+        "*{}* on `{target}` for {} 👉 [approve here]({})",
         entitlement.name.id.as_str(),
         span_text(grant.requested.as_secs()),
         url.as_str()
@@ -390,24 +453,30 @@ fn span_text(secs: u64) -> String {
     }
 }
 
-/// The length offered, the reason (marked required where PAM requires one) and the button.
-fn request_form(entitlement: &Entitlement) -> Markup {
+/// The length offered, the reason (marked required where PAM requires one) and the button;
+/// greyed out while a request on it is being sent.
+fn request_form(entitlement: &Entitlement, request: Option<&Request>) -> Markup {
     let name = entitlement.name.to_string();
     let default = entitlement.default_length();
     let required = matches!(entitlement.justification, Justification::Required);
+    let sending = matches!(request, Some(Request::Sending { .. }));
     let controls = html! {
-        select name="secs" aria-label="Length" {
-            @for length in entitlement.lengths() {
-                option value=(length.secs()) selected[Some(length) == default] {
-                    (span_text(length.secs()))
+        fieldset.pam-ask disabled[sending] {
+            select name="secs" aria-label="Length" {
+                @for length in entitlement.lengths() {
+                    option value=(length.secs()) selected[Some(length) == default] {
+                        (span_text(length.secs()))
+                    }
                 }
             }
+            input type="text" name="justification" maxlength=(JUSTIFIED_CHARS_MAX)
+                required[required]
+                placeholder=(if required { "why (required)" } else { "why (optional)" })
+                aria-label="Justification";
+            button type="submit" data-busy="Requesting…" {
+                @if sending { "Requesting…" } @else { "Request" }
+            }
         }
-        input type="text" name="justification" maxlength=(JUSTIFIED_CHARS_MAX)
-            required[required]
-            placeholder=(if required { "why (required)" } else { "why (optional)" })
-            aria-label="Justification";
-        button type="submit" { "Request" }
     };
     post_form(
         PostRoute::RequestGrant,

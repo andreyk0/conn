@@ -265,73 +265,81 @@ fn grants_answer(state: &str, created: &str) -> String {
     )
 }
 
-/// A request is refused before gcloud is asked when the length is not offered or a required
-/// reason is missing; refused after a fresh check when a grant is already live; and otherwise
-/// made, and shown at once.
+/// A request is refused before gcloud is asked when the length is not offered, a required
+/// reason is missing or one is already being sent; refused after a fresh check when a grant is
+/// already live, which the row keeps as its failure; and otherwise made, and shown at once.
 /// Mutation: skip the fresh check (the live row calls `create`), skip the justification check
-/// (the reasonless row calls gcloud), or forget to record the created grant (the row stays
-/// free).
+/// (the reasonless row is admitted), let `begin` admit a second request while one is sending,
+/// forget to record a failure (no `Failed`), or forget to record the created grant (the row
+/// stays free).
 #[tokio::test]
 async fn a_request_is_checked_before_it_is_made() {
     let scratch = Scratch::new("pam-request");
     let now = Instant::now();
     let pam = loaded(&scratch, &now.to_string(), &[]);
     let manual = name(MANUAL);
+    let why = || Justified::parse("why").unwrap();
 
-    let fake = FakeRunner::new([]);
     assert_eq!(
-        pam.request(&fake, &manual, 9 * 3600, Justified::parse("why").unwrap())
-            .await,
-        Err(RequestError::Length {
+        pam.begin(&manual, 9 * 3600, why(), now).unwrap_err(),
+        RequestError::Length {
             name: manual.clone(),
             secs: 9 * 3600
-        })
+        }
     );
     assert_eq!(
-        pam.request(&fake, &manual, 3600, None).await,
-        Err(RequestError::JustificationRequired(manual.clone()))
+        pam.begin(&manual, 3600, None, now).unwrap_err(),
+        RequestError::JustificationRequired(manual.clone())
     );
+    let elsewhere = name("folders/222/locations/global/entitlements/admin");
     assert_eq!(
-        pam.request(
-            &fake,
-            &name("folders/222/locations/global/entitlements/admin"),
-            3600,
-            None
-        )
-        .await,
-        Err(RequestError::NotRequestable(name(
-            "folders/222/locations/global/entitlements/admin"
-        )))
+        pam.begin(&elsewhere, 3600, None, now).unwrap_err(),
+        RequestError::NotRequestable(elsewhere.clone())
     );
-    assert_eq!(fake.calls(), []);
+    assert!(
+        pam.snapshot().requests.is_empty(),
+        "a refusal marks nothing"
+    );
 
+    let admitted = pam.begin(&manual, 3600, why(), now).unwrap();
+    assert_eq!(
+        pam.snapshot().requests.get(&manual),
+        Some(&Request::Sending { since: now })
+    );
+    assert_eq!(
+        pam.begin(&manual, 3600, why(), now).unwrap_err(),
+        RequestError::AlreadySending(manual.clone())
+    );
     let live = FakeRunner::new([printed(&grants_answer(
         "APPROVAL_AWAITED",
         &now.to_string(),
     ))]);
-    assert_eq!(
-        pam.request(&live, &manual, 3600, Justified::parse("why").unwrap())
-            .await,
-        Err(RequestError::AlreadyLive {
-            name: manual.clone(),
-            state: "Awaiting approval".to_owned()
-        })
-    );
+    let refused = RequestError::AlreadyLive {
+        name: manual.clone(),
+        state: "Awaiting approval".to_owned(),
+    };
+    assert_eq!(pam.send(&live, admitted).await.unwrap_err(), refused);
     assert_eq!(live.calls().len(), 1, "no create after a live grant");
+    let requests = pam.snapshot().requests;
+    assert!(
+        matches!(requests.get(&manual), Some(Request::Failed { error, .. }) if *error == refused),
+        "{requests:?}"
+    );
 
+    let admitted = pam
+        .begin(&manual, 7200, Justified::parse("deploy").unwrap(), now)
+        .unwrap();
     let free = FakeRunner::new([
         printed(&grants_answer("EXPIRED", "2026-01-01T00:00:00Z")),
         printed(&format!(
             r#"{{"state": "APPROVAL_AWAITED", "createTime": "{now}", "requestedDuration": "7200s"}}"#
         )),
     ]);
-    let created = pam
-        .request(&free, &manual, 7200, Justified::parse("deploy").unwrap())
-        .await
-        .unwrap();
+    let created = pam.send(&free, admitted).await.unwrap();
     assert_eq!(created.requested.as_secs(), 7200);
     assert!(free.lines()[1].contains("--requested-duration=7200s --justification=deploy"));
     let reading = pam.snapshot();
+    assert!(reading.requests.is_empty(), "{:?}", reading.requests);
     let rows = reading.rows(now);
     let row = rows
         .held

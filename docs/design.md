@@ -24,7 +24,9 @@ these subcommands.
   where configured, the follow-ups: what is due, who should act on it and the prompt to hand
   them; and, where configured, the GCP PAM entitlements the user may request, each with the
   grant held and its time left, requested in one click for a length PAM accepts (break-glass
-  ones listed apart).
+  ones listed apart). A click is recorded at once and sent to PAM in the background, so the row
+  shows "requesting…" with its form greyed out across reloads, then the grant or why it
+  failed; one Slack message asks for every grant awaiting approval.
   `--open` hands the sign-in URL to the default browser.
 - **`conn replay`** runs the same derivations over the historical transcripts and prints hit-rate
   tables, so a rule is judged on real history before it is trusted live.

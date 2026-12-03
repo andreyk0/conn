@@ -416,6 +416,8 @@ button, select, input[type="text"] {
 }
 
 button { cursor: pointer; }
+/* A change on its way, or a form that cannot be sent yet. */
+button:disabled, fieldset:disabled select, fieldset:disabled input { cursor: progress; opacity: 0.5; }
 button.primary { border-color: var(--accent); color: var(--accent); }
 
 /* The reply composer: a mode a card is switched into, outlined while it lasts. */
@@ -540,7 +542,10 @@ table.pam tr.pam-group td {
   border-bottom: 1px solid var(--line);
   background: var(--bg);
 }
-table.pam form.act { display: flex; flex-wrap: nowrap; gap: 4px; align-items: center; margin: 0; }
+table.pam form.act { margin: 0; }
+table.pam fieldset.pam-ask { display: flex; flex-wrap: nowrap; gap: 4px; align-items: center; margin: 0; padding: 0; border: 0; }
+.pam-request { margin-top: 2px; }
+.pam-held-head { display: flex; align-items: baseline; gap: 12px; }
 table.pam input[name="justification"] { width: 13em; }
 section.break-glass {
   margin-top: 24px;

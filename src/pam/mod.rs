@@ -11,6 +11,11 @@
 //! The inventory is read in two steps, because PAM answers "may I request this?" only per
 //! parent: an asset search of each configured organization finds every parent that holds an
 //! entitlement, then `pam entitlements search --caller-access-type=grant-requester` asks each.
+//!
+//! A request is made in two steps, so that the click is recorded at once and gcloud's answer
+//! does not depend on the page that asked staying open: [`Pam::begin`] checks what can be
+//! checked without gcloud and marks the entitlement [`Request::Sending`]; [`Pam::send`] checks
+//! its grants afresh and asks PAM, and leaves the row its outcome.
 
 pub mod entitlement;
 pub mod gcloud;
@@ -240,6 +245,9 @@ pub struct Reading {
     pub config: PamConfig,
     pub inventory: Observed<Inventory>,
     pub grants: BTreeMap<EntitlementName, Observed<Vec<Grant>>>,
+    /// The requests being sent, and those that failed since the last request made on their
+    /// entitlement; one that was granted is in `grants`.
+    pub requests: BTreeMap<EntitlementName, Request>,
     inventory_attempted: Option<Instant>,
     inventory_requested: bool,
     grants_attempted: Option<Instant>,
@@ -252,6 +260,7 @@ impl Reading {
             config,
             inventory: Observed::default(),
             grants: BTreeMap::new(),
+            requests: BTreeMap::new(),
             inventory_attempted: None,
             inventory_requested: false,
             grants_attempted: None,
@@ -279,6 +288,36 @@ impl Reading {
                 .is_none_or(|tried| now.duration_since(tried) >= INVENTORY_RETRY)
     }
 
+    /// The length a request for `secs` on `name` asks for, when the inventory offers it and
+    /// the reason PAM needs is there.
+    fn admissible(
+        &self,
+        name: &EntitlementName,
+        secs: u64,
+        justification: Option<&Justified>,
+    ) -> Result<GrantLength, RequestError> {
+        let entitlement = self
+            .inventory
+            .good
+            .as_ref()
+            .and_then(|good| good.value.get(name))
+            .ok_or_else(|| RequestError::NotRequestable(name.clone()))?;
+        let length = entitlement
+            .length(secs)
+            .ok_or_else(|| RequestError::Length {
+                name: name.clone(),
+                secs,
+            })?;
+        match (&entitlement.justification, justification) {
+            (Justification::Required, None) => {
+                Err(RequestError::JustificationRequired(name.clone()))
+            }
+            (Justification::Required | Justification::Optional | Justification::Other(_), _) => {
+                Ok(length)
+            }
+        }
+    }
+
     /// Due while watched, once there is an inventory, every [`GRANTS_EVERY`].
     fn grants_due(&self, now: Instant) -> bool {
         self.watched(now)
@@ -298,7 +337,14 @@ impl Reading {
             .value
             .entitlements
             .iter()
-            .map(|entitlement| Row::of(entitlement, self.grants.get(&entitlement.name), now))
+            .map(|entitlement| {
+                Row::of(
+                    entitlement,
+                    self.grants.get(&entitlement.name),
+                    self.requests.get(&entitlement.name),
+                    now,
+                )
+            })
             .partition(|row| matches!(row.status, Status::Live(_)));
         held.sort_by(Row::by_end);
         let (regular, break_glass): (Vec<Row<'_>>, Vec<Row<'_>>) = rest
@@ -369,6 +415,26 @@ pub struct Row<'a> {
     pub status: Status<'a>,
     /// Its grants' read: `None` before the first.
     pub grants: Option<&'a Observed<Vec<Grant>>>,
+    /// A request made from the page that is being sent or failed.
+    pub request: Option<&'a Request>,
+}
+
+/// A request made from the page, from the click until PAM grants it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// Being checked and sent to PAM.
+    Sending { since: Instant },
+    /// Refused or failed after the click; kept on the row until the next request on it.
+    Failed { at: Instant, error: RequestError },
+}
+
+/// A request [`Pam::begin`] admitted, which only [`Pam::send`] consumes: the entitlement is
+/// marked [`Request::Sending`] until it is sent.
+#[derive(Debug)]
+pub struct Admitted {
+    name: EntitlementName,
+    length: GrantLength,
+    justification: Option<Justified>,
 }
 
 /// What a row's grants come to.
@@ -400,6 +466,7 @@ impl<'a> Row<'a> {
     fn of(
         entitlement: &'a Entitlement,
         grants: Option<&'a Observed<Vec<Grant>>>,
+        request: Option<&'a Request>,
         now: Instant,
     ) -> Self {
         let status = match grants.and_then(|g| g.good.as_ref()) {
@@ -410,6 +477,7 @@ impl<'a> Row<'a> {
             entitlement,
             status,
             grants,
+            request,
         }
     }
 
@@ -464,6 +532,8 @@ pub enum RequestError {
     Length { name: EntitlementName, secs: u64 },
     #[error("{0} needs a justification")]
     JustificationRequired(EntitlementName),
+    #[error("{0} is already being requested")]
+    AlreadySending(EntitlementName),
     #[error("{name} already has a grant: {state}")]
     AlreadyLive {
         name: EntitlementName,
@@ -487,8 +557,6 @@ pub enum RequestError {
 pub struct Pam {
     reading: Mutex<Reading>,
     path: PathBuf,
-    /// Held across a request's check and create, so two clicks cannot make two grants.
-    requesting: tokio::sync::Mutex<()>,
 }
 
 impl Pam {
@@ -526,7 +594,6 @@ impl Pam {
         Self {
             reading: Mutex::new(reading),
             path,
-            requesting: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -637,18 +704,71 @@ impl Pam {
         }
     }
 
-    /// Asks PAM for a grant on `name` for `secs`, after checking, against the inventory and a
-    /// fresh read of its grants, that PAM would not refuse it and that it would not be a
-    /// second one.
-    pub async fn request(
+    /// Admits a request for a grant on `name` for `secs` when the inventory offers that length,
+    /// the reason PAM needs is there and no request on `name` is being sent, and marks it
+    /// [`Request::Sending`]. One check and mark under one lock, so two clicks cannot send two.
+    pub fn begin(
         &self,
-        runner: &dyn CommandRunner,
         name: &EntitlementName,
         secs: u64,
         justification: Option<Justified>,
+        now: Instant,
+    ) -> Result<Admitted, RequestError> {
+        let mut reading = self.lock();
+        if matches!(reading.requests.get(name), Some(Request::Sending { .. })) {
+            return Err(RequestError::AlreadySending(name.clone()));
+        }
+        let length = reading.admissible(name, secs, justification.as_ref())?;
+        reading
+            .requests
+            .insert(name.clone(), Request::Sending { since: now });
+        Ok(Admitted {
+            name: name.clone(),
+            length,
+            justification,
+        })
+    }
+
+    /// Sends an admitted request: checks its grants afresh, so it would not be a second one,
+    /// then asks PAM. A grant is recorded with the grants; a refusal or failure stays on the
+    /// row as [`Request::Failed`].
+    pub async fn send(
+        &self,
+        runner: &dyn CommandRunner,
+        admitted: Admitted,
     ) -> Result<Grant, RequestError> {
-        let _one_at_a_time = self.requesting.lock().await;
-        let length = self.admissible(name, secs, justification.as_ref())?;
+        let name = admitted.name.clone();
+        let outcome = self.check_and_create(runner, admitted).await;
+        let mut reading = self.lock();
+        match &outcome {
+            Ok(_) => {
+                reading.requests.remove(&name);
+            }
+            Err(error) => {
+                reading.requests.insert(
+                    name,
+                    Request::Failed {
+                        at: Instant::now(),
+                        error: error.clone(),
+                    },
+                );
+            }
+        }
+        outcome
+    }
+
+    async fn check_and_create(
+        &self,
+        runner: &dyn CommandRunner,
+        admitted: Admitted,
+    ) -> Result<Grant, RequestError> {
+        let Admitted {
+            name,
+            length,
+            justification,
+        } = admitted;
+        let name = &name;
+        let secs = length.secs();
         let check = gcloud::grants(runner, name).await;
         let at = Instant::now();
         let held = match &check {
@@ -687,37 +807,6 @@ impl Pam {
         grants.push(created.clone());
         observed.record(Ok(grants), Instant::now());
         Ok(created)
-    }
-
-    /// The length a request for `secs` on `name` asks for, when the inventory offers it and
-    /// the reason PAM needs is there.
-    fn admissible(
-        &self,
-        name: &EntitlementName,
-        secs: u64,
-        justification: Option<&Justified>,
-    ) -> Result<GrantLength, RequestError> {
-        let reading = self.lock();
-        let entitlement = reading
-            .inventory
-            .good
-            .as_ref()
-            .and_then(|good| good.value.get(name))
-            .ok_or_else(|| RequestError::NotRequestable(name.clone()))?;
-        let length = entitlement
-            .length(secs)
-            .ok_or_else(|| RequestError::Length {
-                name: name.clone(),
-                secs,
-            })?;
-        match (&entitlement.justification, justification) {
-            (Justification::Required, None) => {
-                Err(RequestError::JustificationRequired(name.clone()))
-            }
-            (Justification::Required | Justification::Optional | Justification::Other(_), _) => {
-                Ok(length)
-            }
-        }
     }
 
     fn record_grants(

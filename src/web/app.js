@@ -16,12 +16,16 @@
     flashBox.hidden = false;
   };
 
-  // A reload throws away what the person is in the middle of: a typed field, a body they
-  // expanded, a resume command they are about to copy, an open file, a map node being dragged,
-  // or a ticked "hold". The
-  // answer is why, or null when nothing would be lost.
+  // How many changes are on their way to the server; see the submit handler.
+  let sending = 0;
+
+  // A reload throws away what the person is in the middle of: a change being sent, a typed
+  // field, a body they expanded, a resume command they are about to copy, an open file, a map
+  // node being dragged, or a ticked "hold". The answer is why, or null when nothing would be
+  // lost.
   const reading = () => {
     if (hold && hold.checked) return 'hold';
+    if (sending > 0) return 'a change is being sent';
     const active = document.activeElement;
     const typing =
       active &&
@@ -260,10 +264,28 @@
     box.querySelector('.resume').hidden = result.outcome !== 'no_terminal';
   };
 
+  // A change on its way to the server: its button is greyed out (saying what is happening
+  // where it carries a `data-busy` text) and the page does not reload under it, so a click
+  // shows at once and is never cut off. A refusal gives the button back.
   document.addEventListener('submit', async (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || !form.classList.contains('act')) return;
     event.preventDefault();
+    // Read before the button is disabled: a disabled control is left out of the form's data.
+    const body = new URLSearchParams(new FormData(form));
+    const button = event.submitter instanceof HTMLButtonElement ? event.submitter : null;
+    const label = button ? button.textContent : '';
+    const release = () => {
+      sending -= 1;
+      if (!button) return;
+      button.disabled = false;
+      button.textContent = label;
+    };
+    sending += 1;
+    if (button) {
+      button.disabled = true;
+      if (button.dataset.busy) button.textContent = button.dataset.busy;
+    }
     try {
       const response = await fetch(form.action, {
         method: 'POST',
@@ -272,20 +294,24 @@
           'X-Conn-Token': writeToken,
           'Content-Type': 'application/x-www-form-urlencoded',
         },
-        body: new URLSearchParams(new FormData(form)),
+        body,
       });
       const text = await response.text();
       if (!response.ok) {
+        release();
         flash(text, true);
         return;
       }
       if (form.dataset.kind === 'focus') {
+        release();
         showFocus(form, JSON.parse(text));
       } else {
+        // The button stays greyed out until the reload draws the change.
         if (form.dataset.kind === 'done') looked.done(form.closest('article.card'));
         location.reload();
       }
     } catch (error) {
+      release();
       flash('The request failed: ' + error, true);
     }
   });

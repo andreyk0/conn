@@ -474,10 +474,12 @@ impl Handle {
         Ok(())
     }
 
-    /// Asks PAM for a grant on `name` for `secs`; see [`Pam::request`].
-    pub async fn request_grant(
+    /// Records a request for a grant on `name` for `secs` and returns once it is admitted
+    /// ([`Pam::begin`]); it is sent on a task of its own ([`Pam::send`]), so its outcome does
+    /// not depend on the page that asked staying open.
+    pub fn request_grant(
         &self,
-        runner: &dyn CommandRunner,
+        runner: Arc<dyn CommandRunner>,
         name: &EntitlementName,
         secs: u64,
         justification: Option<Justified>,
@@ -487,10 +489,19 @@ impl Handle {
             .pam
             .as_ref()
             .ok_or(RequestError::NotConfigured)?;
-        let outcome = pam.request(runner, name, secs, justification).await;
-        // A refusal after the fresh check changed what the page shows too.
+        let admitted = pam.begin(name, secs, justification, Instant::now())?;
         self.shared.wake.notify_one();
-        outcome.map(|_grant| ())
+        let shared = Arc::clone(&self.shared);
+        drop(tokio::spawn(async move {
+            let Some(pam) = shared.pam.as_ref() else {
+                return;
+            };
+            if let Err(error) = pam.send(&*runner, admitted).await {
+                tracing::warn!(%error, "a PAM grant request failed");
+            }
+            shared.wake.notify_one();
+        }));
+        Ok(())
     }
 
     /// Asks for the work items to be read again now, whatever the age of the last read. The
