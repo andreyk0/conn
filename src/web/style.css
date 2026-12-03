@@ -247,6 +247,7 @@ h2 { font-size: 15px; margin: 14px 0 6px; }
 .left { margin-top: 12px; }
 /* The card last clicked in this tab; an outline, so the layout does not move. */
 .card.active { outline: 2px solid var(--active); outline-offset: -1px; }
+.held-note { margin: 0 0 4px; font-size: 13px; }
 /* A review request: someone else's pull request, told apart from a session at a glance. */
 .card.review { border-left: 4px solid var(--review); }
 .badge.review { color: var(--review); border-color: var(--review); }

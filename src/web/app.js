@@ -69,7 +69,9 @@
   const looked = (() => {
     const KEY = 'conn.looked.' + location.pathname;
     const keyOf = (card) => card.id + '@' + card.dataset.since;
-    const cards = () => [...document.querySelectorAll('article.card[data-since]')];
+    // A card held for the human after it left the inbox is not one of the inbox's own.
+    const cards = () =>
+      [...document.querySelectorAll('article.card[data-since]')].filter((card) => !card.closest('[data-held]'));
     const read = () => {
       try {
         return JSON.parse(sessionStorage.getItem(KEY) ?? 'null');
@@ -349,12 +351,23 @@
   } catch (error) {
     // No storage: nothing is outlined.
   }
+  // The inbox card the human is on, the one they clicked last there, stays in the inbox where
+  // it was after it no longer needs them: the server draws such a card hidden in its place, and
+  // only this one is shown. A card clicked on another page was never in the inbox to keep.
+  const HELD_KEY = 'conn.inbox.held';
+  try {
+    const held = document.getElementById(sessionStorage.getItem(HELD_KEY) ?? '')?.closest('[data-held]');
+    if (held) held.hidden = false;
+  } catch (error) {
+    // No storage: a card that leaves the inbox leaves it.
+  }
   document.addEventListener('click', (event) => {
     const card = event.target instanceof Element ? event.target.closest('article.card') : null;
     if (!card || !card.id) return;
     markActive(card.id);
     try {
       sessionStorage.setItem(ACTIVE_KEY, card.id);
+      if (location.pathname === '/') sessionStorage.setItem(HELD_KEY, card.id);
     } catch (error) {
       // No storage: the outline lasts until the next reload.
     }

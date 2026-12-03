@@ -1399,9 +1399,12 @@ async fn a_session_page_opens_with_its_whole_card_then_its_earlier_turn_ends() {
 
 /// The inbox holds only what is on the human; the rest is counted under it, by why it left, in
 /// the order of `Left`, and drawn on the Sessions page, where only a card still in the inbox's
-/// queue has a Done button.
-/// Mutation, each ran red: keep an FYI card in the inbox; count the done card as FYI; swap the
-/// footer's order; give the Sessions page's FYI card a Done button.
+/// queue has a Done button. A card that left on its own is drawn hidden in its place in the
+/// queue, for the page script to keep showing while the human is on it; a card marked done is
+/// not drawn at all.
+/// Mutation, each ran red: keep an FYI card in the inbox; draw the FYI card unhidden, or out of
+/// its place; hold the done card too; count the done card as FYI; swap the footer's order; give
+/// the Sessions page's FYI card a Done button.
 #[tokio::test]
 async fn the_inbox_keeps_only_what_is_on_you_and_counts_the_rest() {
     let mut model = fixture();
@@ -1413,8 +1416,18 @@ async fn the_inbox_keeps_only_what_is_on_you_and_counts_the_rest() {
     fyi.ask = Some(Ask::Nothing);
     let site = site("footer", model, Vec::new()).await;
     let inbox = page(&site, "/").await;
-    assert_lacks(&inbox, r#"id="00000000-0000-4000-8000-000000000002""#);
     assert_has(&inbox, r#"id="00000000-0000-4000-8000-000000000001""#);
+    let held = inbox
+        .body
+        .find(r#"<div class="held" data-held hidden><p class="muted held-note">No longer needs you (FYI): kept here while you are on it.</p><article class="card" id="00000000-0000-4000-8000-000000000002""#)
+        .unwrap();
+    let card3 = inbox
+        .body
+        .find(r#"id="00000000-0000-4000-8000-000000000003""#)
+        .unwrap();
+    assert!(card3 < held, "the held card keeps its place in the queue");
+    assert_eq!(inbox.body.matches("data-held").count(), 1);
+    assert_lacks(&inbox, r#"id="00000000-0000-4000-8000-000000000004""#);
     assert_has(
         &inbox,
         r#"<p class="muted left">Also on the <a href="/sessions">Sessions page</a>: 1 FYI, 1 marked done.</p>"#,

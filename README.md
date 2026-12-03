@@ -103,7 +103,9 @@ is
 - whose latest turn **ended** with no later prompt typed by you, and asks your decision or your
   move (or has no gist yet, so it is shown until one says otherwise).
 
-A card leaves when you answer the session or press **Done**; nothing else moves it. The rest is
+A card leaves when you answer the session or press **Done**, or when its gist or its session's
+wait says it no longer needs you; the card you last clicked stays put, saying so, while you are
+on it. The rest is
 counted under the queue ("Also on the Sessions page: 1 waiting on others, 1 FYI"): finished turns
 that only report or wait on others, a session whose declared wait (see "Who owns what") has not
 come, and quota holds. A declared wait that is over puts the card back in the queue; a question

@@ -40,15 +40,36 @@ fn nothing_here(ctx: &Ctx<'_>, calm: &str) -> Markup {
 /// then the review requests; then what it leaves to the Sessions page, counted, so a card that
 /// is not here is never simply missing.
 pub(super) fn inbox(ctx: &Ctx<'_>) -> Markup {
-    let entries: Vec<&CardEntry> = ctx.model.inbox().collect();
+    let on_you = ctx.model.inbox().next().is_some();
     html! {
         (since_looked())
-        @if entries.is_empty() && ctx.model.reviews.cards().is_empty() {
+        @if !on_you && ctx.model.reviews.cards().is_empty() {
             (nothing_here(ctx, "Nothing needs you."))
         }
-        @for entry in entries { (inbox_card(ctx, entry)) }
+        @for entry in &ctx.model.cards {
+            @match entry.place() {
+                Place::Inbox => (inbox_card(ctx, entry)),
+                Place::Elsewhere(why) => (held_card(ctx, entry, why)),
+                Place::Done => {},
+            }
+        }
         (super::reviews::section(ctx))
         (left_to_sessions(&ctx.model.cards))
+    }
+}
+
+/// A card that left the inbox without the human doing anything, its gist or its session's wait
+/// having moved it: drawn hidden in its place in the queue, so that the page script can keep it
+/// showing while it is the card the human is on (the one they clicked last). Nothing they are
+/// reading is taken from under them; any other such card is simply gone.
+fn held_card(ctx: &Ctx<'_>, entry: &CardEntry, why: Elsewhere) -> Markup {
+    html! {
+        div.held data-held hidden {
+            p.muted.held-note {
+                "No longer needs you (" (Left::Elsewhere(why).words()) "): kept here while you are on it."
+            }
+            (inbox_card(ctx, entry))
+        }
     }
 }
 

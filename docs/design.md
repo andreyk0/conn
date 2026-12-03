@@ -125,8 +125,11 @@ The inbox is a queue of work for the human, emptied by doing it. A card is in it
   the human does ends and which raises no notification.
 
 Cards are oldest first, by when each began waiting, and nothing else moves them: a card does not
-jump because another arrived, and it leaves only because it was answered or the human pressed
-**Done**. Done holds until the session waits anew (a later turn end or a new wait), which brings the card
+jump because another arrived, and it leaves only because it was answered, the human pressed
+**Done**, or what places it changed (its gist arrived, its session's wait began or ended). A
+card that leaves on its own while it is the one the human last clicked in the inbox stays where
+it was, saying it no longer needs them, until the page loads with another card clicked; any
+other such card simply goes, and the page keeps the reader's place around it. Done holds until the session waits anew (a later turn end or a new wait), which brings the card
 back.
 
 The Sessions page, next to the inbox, draws the same card for every live session, waiting or
