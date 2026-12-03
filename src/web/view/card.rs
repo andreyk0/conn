@@ -1,4 +1,4 @@
-//! The pieces pages are built from: an inbox card, a session row, a link chip, and the forms
+//! The pieces pages are built from: a session card, a session row, a link chip, and the forms
 //! that ask for a change. The way to a session (its terminal or its resume command) is
 //! [`super::reach`]'s.
 
@@ -6,8 +6,8 @@ use jiff::tz::TimeZone;
 use maud::{Markup, html};
 
 use super::fmt::{
-    activity_detail, ago, badge, collapsible, date, dimmed, external_link, first_line, pr_age,
-    pr_badge, pr_glyphs, pr_reading_text, questions, redact, since_of, trigger_phrase, waiting_for,
+    activity_detail, ago, badge, collapsible, date, external_link, first_line, pr_age, pr_badge,
+    pr_glyphs, pr_reading_text, questions, redact, since_of, trigger_phrase, waiting_for,
 };
 use super::reach::{Reach, reach};
 use super::reply::{Answers, Delivery, answerable};
@@ -16,9 +16,9 @@ use crate::gh::{Answer, Reading};
 use crate::gist::{Ask, GistView};
 use crate::ledger::Subject;
 use crate::model::{
-    Band, InboxEntry, LinkView, Pin, ReleaseRun, SessionView, Titles, Waiting, WorkItemRow,
+    CardEntry, LinkView, Pin, Place, ReleaseRun, SessionView, Titles, Waiting, WorkItemRow,
 };
-use crate::types::{Instant, JiraKey, Link, PendingCard, SafeUrl, Session, SessionId};
+use crate::types::{Activity, Instant, JiraKey, Link, PendingCard, SafeUrl, Session, SessionId};
 use crate::util::redact::Redacted;
 use crate::web::route::{Page, PostRoute};
 
@@ -282,8 +282,9 @@ pub(super) fn post_form(route: PostRoute, fields: &[(&str, &str)], button: &Mark
 const fn kind_of(route: PostRoute) -> &'static str {
     match route {
         PostRoute::Focus => "focus",
-        PostRoute::Seen
-        | PostRoute::Pin
+        // The script leaves a card the human marked done out of what changed while they looked.
+        PostRoute::Seen => "done",
+        PostRoute::Pin
         | PostRoute::Unpin
         | PostRoute::RefreshLink
         | PostRoute::RefreshWorkItems
@@ -562,58 +563,199 @@ pub(super) fn link_chips(ctx: &Ctx<'_>, viewer: &SessionId, links: &[LinkView]) 
     }
 }
 
-// --- the inbox card ---
+// --- the session card ---
 
-/// One card of the inbox.
-pub(super) fn inbox_card(ctx: &Ctx<'_>, entry: &InboxEntry) -> Markup {
-    let view = ctx.model.session(&entry.session);
-    let name = session_name(ctx, &entry.titles, &entry.session);
-    let id = entry.session.as_str();
+/// How much of a card's text is drawn: a list folds a long text behind "more", a session's own
+/// page, where the reader came to read that one session, draws it whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fold {
+    Folded,
+    Whole,
+}
+
+/// The card of an inbox entry.
+pub(super) fn inbox_card(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
+    session_card(
+        ctx,
+        &entry.session,
+        &entry.titles,
+        ctx.model.session(&entry.session),
+        Some(entry),
+        Fold::Folded,
+    )
+}
+
+/// The card of a live session, with its pending card when it has one.
+pub(super) fn live_card(ctx: &Ctx<'_>, view: &SessionView, fold: Fold) -> Markup {
+    let id = &view.session.id;
+    session_card(ctx, id, &view.titles, Some(view), ctx.model.card(id), fold)
+}
+
+/// A session as a card, drawn the same wherever it is so it is recognised the same: its mark
+/// and name, what it is doing, where it works, the human's latest prompt to it, then its
+/// pending card's text or, with none, the start of its latest turn end. `view` is the session,
+/// which the model has for every card it builds; `entry` is its pending card.
+fn session_card(
+    ctx: &Ctx<'_>,
+    id: &SessionId,
+    titles: &Titles,
+    view: Option<&SessionView>,
+    entry: Option<&CardEntry>,
+    fold: Fold,
+) -> Markup {
+    let name = session_name(ctx, titles, id);
     let activity = view.map(|v| &v.session.activity);
-    let since = activity.and_then(|a| since_of(a, Some(&entry.card)));
-    let card_since_text = entry.card.since().to_string();
-    let ticket_marks = super::comments::seen_marks(ctx, &entry.session);
+    let since = activity.and_then(|a| since_of(a, entry.map(|e| &e.card)));
     let pin = view.map_or(Pin::Unpinned, |v| v.pin);
-    let pinned = matches!(pin, Pin::Pinned(_));
-    let reach = Reach::of_card(&entry.session, view);
-    let (text, withheld) = ctx.counting_withheld(|| {
-        html! {
-            div.body { (card_body(ctx, entry, Delivery::of(&reach))) }
-            @if let Some(line) = &entry.now_line {
-                details.earlier {
-                    summary { "earlier" }
-                    (ctx.markdown(line))
-                }
-            }
-        }
+    let reach = Reach::of_card(id, view);
+    let place = entry.map(CardEntry::place);
+    let (text, withheld) = ctx.counting_withheld(|| match entry {
+        Some(entry) => pending_text(ctx, entry, Delivery::of(&reach), fold),
+        None => view.map_or_else(|| html! {}, last_said),
     });
+    // The builder gives a card its session's links; the session's own are read first.
+    let links: &[LinkView] = match (view, entry) {
+        (Some(view), _) => &view.links,
+        (None, Some(entry)) => &entry.links,
+        (None, None) => &[],
+    };
     html! {
-        article class={ "card" @if dimmed(entry.seen) { " seen" } @if entry.standing.band() == Band::Waiting { " waiting" } @if pinned { " pinned" } } id=(id) {
-            (pin_toggle(id, pin))
+        article
+            class={
+                "card"
+                @if place == Some(Place::Done) { " done" }
+                @if entry.is_some_and(|e| e.standing.waiting().is_some()) { " waiting" }
+                @if matches!(pin, Pin::Pinned(_)) { " pinned" }
+            }
+            id=(id.as_str())
+            data-since=[entry.map(|e| e.card.since().as_millisecond())]
+            data-filter=(filter_text(&name, view)) {
+            (pin_toggle(id.as_str(), pin))
             div.card-head {
-                h2 { (name.link(&entry.session)) }
+                (super::mark::mark(id))
+                h2 { (name.link(id)) }
                 @if let Some(activity) = activity {
                     (badge(activity, since, ctx.now))
+                    // A blocked session's card says what it waits for in its own text.
+                    @if entry.is_none() || !matches!(activity, Activity::Blocked { .. }) {
+                        @if let Some(detail) = activity_detail(activity) { span.muted { (detail) } }
+                    }
                 } @else {
                     span.badge.unknown { "Unknown" }
                 }
-                span.muted { "since " (ago(entry.card.since(), ctx.now)) }
+                @match (entry, view.and_then(|v| v.last_activity)) {
+                    (Some(entry), _) => span.muted { "since " (ago(entry.card.since(), ctx.now)) },
+                    (None, Some(at)) => span.muted { "last activity " (ago(at, ctx.now)) },
+                    (None, None) => {},
+                }
             }
-            (gist_line(ask_badge(entry), &entry.gist))
-            (super::owners::session_line(ctx, &entry.session))
+            @if let Some(view) = view { (cwd_line(view)) }
+            @match entry {
+                Some(entry) => (gist_line(ask_badge(entry), &entry.gist)),
+                None => {
+                    @if let Some(gist) = view.and_then(|v| v.gist.as_ref()) {
+                        p.gist { span.text { (gist.as_str()) } }
+                    }
+                },
+            }
+            (super::owners::session_line(ctx, id))
+            (you_asked(ctx, id))
             (text)
-            (link_chips(ctx, &entry.session, &entry.links))
+            (link_chips(ctx, id, links))
             div.actions {
                 (reach.button())
-                (post_button(
-                    PostRoute::Seen,
-                    &[("session", id), ("since", &card_since_text), ("tickets", &ticket_marks)],
-                    "Seen",
-                    "",
-                ))
+                @if let (Some(entry), Some(Place::Inbox)) = (entry, place) { (done_button(ctx, entry)) }
             }
             (link_note(withheld))
             (reach.below())
+        }
+    }
+}
+
+/// What the Sessions page's filter matches a card on: its name, its directory and its gist.
+fn filter_text(name: &SessionName, view: Option<&SessionView>) -> String {
+    let mut filter = name.words();
+    if let Some(view) = view {
+        filter.push(' ');
+        filter.push_str(cwd_text(&view.session).as_str());
+        if let Some(gist) = &view.gist {
+            filter.push(' ');
+            filter.push_str(gist.as_str());
+        }
+    }
+    filter.to_lowercase()
+}
+
+/// The button that marks an inbox card done: it leaves the inbox until the session waits anew
+/// (a later turn end or a new wait). The mark also covers the comments of the tickets the card shows.
+fn done_button(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
+    let since = entry.card.since().to_string();
+    let tickets = super::comments::seen_marks(ctx, &entry.session);
+    post_button(
+        PostRoute::Seen,
+        &[
+            ("session", entry.session.as_str()),
+            ("since", &since),
+            ("tickets", &tickets),
+        ],
+        "Done",
+        "",
+    )
+}
+
+/// The pending card's text, and the turn end before it, folded away in a list.
+fn pending_text(
+    ctx: &Ctx<'_>,
+    entry: &CardEntry,
+    delivery: Option<Delivery>,
+    fold: Fold,
+) -> Markup {
+    html! {
+        div.body { (card_body(ctx, entry, delivery, fold)) }
+        @if let Some(line) = &entry.now_line {
+            details.earlier open[fold == Fold::Whole] {
+                summary { "earlier" }
+                (ctx.markdown(line))
+            }
+        }
+    }
+}
+
+/// How a session's latest turn end began: what a session with no pending card last said.
+fn last_said(view: &SessionView) -> Markup {
+    let last = view
+        .last_turn_ends
+        .first()
+        .map(|end| first_line(end.text.redacted(), FIRST_LINE_CHARS_MAX))
+        .filter(|line| !line.as_str().is_empty());
+    html! {
+        @if let Some(last) = last { div.first { (last) } }
+    }
+}
+
+/// Where the session works: the landmark that places a card or a row before its text is read.
+fn cwd_line(view: &SessionView) -> Markup {
+    html! {
+        @if view.session.cwd.is_some() { div.cwd { (cwd_text(&view.session)) } }
+    }
+}
+
+/// The latest prompt the human typed to the session that reads as words, and how long ago:
+/// what its latest turn answers, and the quickest reminder of what they were after.
+fn you_asked(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
+    let latest = ctx.model.prompts.get(id).and_then(|prompts| {
+        prompts
+            .iter()
+            .rev()
+            .find_map(|held| prompt_reading(held.text.as_str()).map(|text| (held.at, text)))
+    });
+    html! {
+        @if let Some((at, text)) = latest {
+            @let text = redact(&text);
+            p.asked title=(text) {
+                span.muted { "You, " (ago(at, ctx.now)) ": " }
+                (first_line(&text, NAME_CHARS_MAX))
+            }
         }
     }
 }
@@ -640,7 +782,7 @@ fn pin_toggle(session: &str, pin: Pin) -> Markup {
 /// What the card waits for. The wait the session declared in the ledger says it when it is
 /// what places the card, since the session said so itself; otherwise the gist's reading of
 /// the card does.
-fn ask_badge(entry: &InboxEntry) -> Option<Markup> {
+fn ask_badge(entry: &CardEntry) -> Option<Markup> {
     if let Some(waiting) = entry.standing.waiting() {
         return Some(match waiting {
             Waiting::Release {
@@ -713,7 +855,7 @@ const fn ask_class(ask: Ask) -> &'static str {
 
 /// What the card says; the text of a finished turn is answerable when `delivery` says how a
 /// reply reaches the session.
-fn card_body(ctx: &Ctx<'_>, entry: &InboxEntry, delivery: Option<Delivery>) -> Markup {
+fn card_body(ctx: &Ctx<'_>, entry: &CardEntry, delivery: Option<Delivery>, fold: Fold) -> Markup {
     match &entry.card {
         PendingCard::Asked { asked, since, .. } => answerable(
             &entry.session,
@@ -726,12 +868,15 @@ fn card_body(ctx: &Ctx<'_>, entry: &InboxEntry, delivery: Option<Delivery>) -> M
             p { "Waiting for " (waiting_for(on)) ": open the terminal." }
         },
         PendingCard::Turn { turn, .. } => {
-            let id = format!("more-{}", entry.session);
-            let text = collapsible(
-                &id,
-                turn.text.redacted(),
-                ctx.markdown(turn.text.redacted()),
-            );
+            let markup = ctx.markdown(turn.text.redacted());
+            let text = match fold {
+                Fold::Folded => collapsible(
+                    &format!("more-{}", entry.session),
+                    turn.text.redacted(),
+                    markup,
+                ),
+                Fold::Whole => markup,
+            };
             html! {
                 (answerable(&entry.session, turn.at, Answers::Turn, delivery, text))
                 @if let Some(asked) = &turn.asked { (questions(ctx, asked)) }
@@ -743,29 +888,18 @@ fn card_body(ctx: &Ctx<'_>, entry: &InboxEntry, delivery: Option<Delivery>) -> M
 
 // --- session rows ---
 
-/// One session as a row: title, working directory, age, the last turn end's first line and
-/// its resume command.
+/// One dormant session as a row: title, working directory, age, the last turn end's first
+/// line and its resume command.
 pub(super) fn session_row(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
     let session = &view.session;
     let name = session_name(ctx, &view.titles, &session.id);
-    let cwd = cwd_text(session);
-    let mut filter = format!("{} {}", name.words(), cwd.as_str());
-    if let Some(gist) = &view.gist {
-        filter.push(' ');
-        filter.push_str(gist.as_str());
-    }
-    let filter = filter.to_lowercase();
     let since = since_of(&session.activity, view.pending.as_ref());
-    let last = view
-        .last_turn_ends
-        .first()
-        .map(|end| first_line(end.text.redacted(), FIRST_LINE_CHARS_MAX))
-        .filter(|line| !line.as_str().is_empty());
     let pinned = matches!(view.pin, Pin::Pinned(_));
     html! {
-        div class={ "row" @if pinned { " pinned" } } data-filter=(filter) {
+        div class={ "row" @if pinned { " pinned" } } data-filter=(filter_text(&name, Some(view))) {
             (pin_toggle(session.id.as_str(), view.pin))
             div.session-head {
+                (super::mark::mark(&session.id))
                 strong { (name.link(&session.id)) }
                 " " (badge(&session.activity, since, ctx.now))
                 @if let Some(detail) = activity_detail(&session.activity) {
@@ -774,8 +908,8 @@ pub(super) fn session_row(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
             }
             @if let Some(gist) = &view.gist { p.gist { span.text { (gist.as_str()) } } }
             (super::owners::session_line(ctx, &session.id))
-            div.cwd { (cwd) }
-            @if let Some(last) = last { div.first { (last) } }
+            (cwd_line(view))
+            (last_said(view))
             @if let Some(at) = view.last_activity {
                 div.muted { "last activity " (ago(at, ctx.now)) }
             }

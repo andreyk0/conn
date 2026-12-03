@@ -2,15 +2,16 @@
 //!
 //! A card is identified by its session and its `since`, so a finished turn is a new card even
 //! when the session already has one waiting, and the same card seen again after a source blinked
-//! is not new. A quota hold never notifies: nothing the human does ends it. The notification
-//! carries a count and nothing else, so no session text reaches the notification daemon.
+//! is not new. Only an inbox card notifies: a quota hold, a report or a wait on others asks
+//! nothing of the human now. The notification carries a count and nothing else, so no session
+//! text reaches the notification daemon.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use jiff::SignedDuration;
 
-use crate::model::{Model, Notifications, Seen, Tier};
+use crate::model::{Model, Notifications};
 use crate::types::{Instant, SessionId};
 use crate::util::runner::{CommandRunner, Exit, RunError};
 
@@ -41,15 +42,13 @@ struct CardKey {
     since: Instant,
 }
 
-/// The cards the human has not seen and that a notification may announce.
+/// The cards a notification may announce: the inbox's.
 fn unseen(model: &Model) -> HashSet<CardKey> {
     model
-        .inbox
-        .iter()
-        .filter(|entry| entry.seen == Seen::Unseen && entry.rank.tier() != Tier::QuotaHold)
+        .inbox()
         .map(|entry| CardKey {
             session: entry.session.clone(),
-            since: entry.rank.since(),
+            since: entry.card.since(),
         })
         .collect()
 }
@@ -128,17 +127,18 @@ mod tests {
     //! observable effect, over hand-built models whose cards are (session, since, seen).
 
     use super::*;
-    use crate::model::InboxEntry;
+    use crate::gist::Ask;
+    use crate::model::{CardEntry, Seen};
     use crate::testutil::{secs as at, session_id};
     use crate::types::{PendingCard, WaitingFor};
     use crate::util::runner::{FakeRunner, Output};
 
     /// A card of session `n` that has waited since `since` seconds.
-    fn card(n: u8, since: i64, seen: Seen) -> InboxEntry {
+    fn card(n: u8, since: i64, seen: Seen) -> CardEntry {
         entry(n, crate::testutil::turn_card(n, at(since)), seen)
     }
 
-    fn quota_hold(n: u8, since: i64) -> InboxEntry {
+    fn quota_hold(n: u8, since: i64) -> CardEntry {
         let card = PendingCard::Blocked {
             session: session_id(n),
             on: WaitingFor::QuotaHold,
@@ -147,16 +147,24 @@ mod tests {
         entry(n, card, Seen::Unseen)
     }
 
-    fn entry(n: u8, card: PendingCard, seen: Seen) -> InboxEntry {
-        InboxEntry {
-            seen,
-            ..crate::testutil::inbox_entry(n, card)
+    /// A finished turn whose gist says it only reports.
+    fn report(n: u8, since: i64) -> CardEntry {
+        CardEntry {
+            ask: Some(Ask::Nothing),
+            ..card(n, since, Seen::Unseen)
         }
     }
 
-    fn model_with(cards: Vec<InboxEntry>) -> Model {
+    fn entry(n: u8, card: PendingCard, seen: Seen) -> CardEntry {
+        CardEntry {
+            seen,
+            ..crate::testutil::card_entry(n, card)
+        }
+    }
+
+    fn model_with(cards: Vec<CardEntry>) -> Model {
         let mut model = Model::unread(at(0));
-        model.inbox = cards;
+        model.cards = cards;
         model
     }
 
@@ -238,19 +246,29 @@ mod tests {
         assert_eq!(runner.lines().len(), 1);
     }
 
-    /// A quota hold is a card on the page and never a notification, alone or beside others.
-    /// Mutation: drop the tier filter in `unseen`.
+    /// A quota hold or a report is a card on the Sessions page and never a notification, alone
+    /// or beside others.
+    /// Mutation, each ran red: count every unseen card in `unseen` (the quota hold and the
+    /// report notify, and the count says 3).
     #[tokio::test]
-    async fn a_quota_hold_never_notifies() {
+    async fn a_card_not_on_the_human_never_notifies() {
         let runner = FakeRunner::new([Ok(ran_ok()), Ok(ran_ok())]);
         let mut notifier = Notifier::default();
         notifier
-            .observe(&model_with(vec![quota_hold(1, 0)]), &runner, at(10))
+            .observe(
+                &model_with(vec![quota_hold(1, 0), report(3, 5)]),
+                &runner,
+                at(10),
+            )
             .await;
         assert_eq!(runner.lines().len(), 0);
         notifier
             .observe(
-                &model_with(vec![quota_hold(1, 0), card(2, 20, Seen::Unseen)]),
+                &model_with(vec![
+                    quota_hold(1, 0),
+                    report(3, 5),
+                    card(2, 20, Seen::Unseen),
+                ]),
                 &runner,
                 at(100),
             )

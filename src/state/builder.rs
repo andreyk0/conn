@@ -21,10 +21,10 @@ use crate::links::{Extracted, extract};
 use crate::map;
 use crate::model::followups::{self, FollowUpsView};
 use crate::model::{
-    FollowFault, FollowFaults, GhHealth, Health, HeldPrompt, InboxEntry, LAST_TURN_ENDS, LinkView,
-    Model, NOW_LINE_CHARS, Notifications, Pin, Rank, ReleaseRun, ReviewsView, ScanProgress,
-    Scanned, Seen, SessionView, SourceState, Standing, Titles, WaitStanding, Waiting,
-    WorkItemsView, approvals, reviews_state, work_items_state,
+    CardEntry, FollowFault, FollowFaults, GhHealth, Health, HeldPrompt, LAST_TURN_ENDS, LinkView,
+    Model, NOW_LINE_CHARS, Notifications, Pin, ReleaseRun, ReviewsView, ScanProgress, Scanned,
+    Seen, SessionView, SourceState, Standing, Titles, WaitStanding, Waiting, WorkItemsView,
+    approvals, reviews_state, work_items_state,
 };
 use crate::pending::{
     Alive, Classified, Evidence, Listed, Listing, ListingOpinion, ProcessFacts, RegistryOpinion,
@@ -93,7 +93,7 @@ pub struct Inputs<'a> {
 struct Built {
     view: SessionView,
     prompts: Arc<[HeldPrompt]>,
-    entry: Option<InboxEntry>,
+    entry: Option<CardEntry>,
 }
 
 pub fn build(inputs: &Inputs<'_>) -> Model {
@@ -109,16 +109,16 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
         .memo
         .retain(&built.iter().map(|b| &b.view.session.id).collect());
 
-    let mut inbox: Vec<InboxEntry> = built.iter_mut().filter_map(|b| b.entry.take()).collect();
+    let mut cards: Vec<CardEntry> = built.iter_mut().filter_map(|b| b.entry.take()).collect();
     if let Some(loaded) = inputs.ledger.value() {
-        for entry in &mut inbox {
+        for entry in &mut cards {
             let wait = wait_standing(loaded.ledger.wait_of(&entry.session, inputs.now));
-            entry.standing = Standing::of(entry.rank, wait);
+            entry.standing = Standing::of(&entry.card, wait);
         }
     }
-    // By urgency alone: a pin orders the session lists, not the inbox. A stable sort: entries
-    // that tie keep the order of their session ids.
-    inbox.sort_by_key(|entry| (entry.seen, entry.standing.band(), entry.rank));
+    // A queue: the card waiting longest first, so a new card joins at the end and nothing
+    // already shown moves. A stable sort: cards that tie keep the order of their session ids.
+    cards.sort_by_key(|entry| entry.card.since());
 
     let prompts: HashMap<SessionId, Arc<[HeldPrompt]>> = built
         .iter()
@@ -132,13 +132,7 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
             ActivityKind::Dormant | ActivityKind::Gone
         )
     });
-    sessions.sort_by_key(|view| {
-        (
-            view.pin,
-            view.session.activity.kind(),
-            std::cmp::Reverse(view.last_activity),
-        )
-    });
+    sessions.sort_by_key(|view| (view.pin, Started::of(view.started_at)));
     dormant.sort_by_key(|view| (view.pin, std::cmp::Reverse(view.last_activity)));
 
     let unknown_sessions = u32::try_from(
@@ -148,7 +142,7 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
             .count(),
     )
     .unwrap_or(u32::MAX);
-    let prs = live_pull_requests(sessions.iter().flat_map(|v| &v.links), &inbox);
+    let prs = live_pull_requests(sessions.iter().flat_map(|v| &v.links), &cards);
     let gh = gh_health(&prs, inputs.gh, inputs.now);
     let coordination = coordination(inputs);
     let work_items = work_items(inputs, &sessions, &dormant, &coordination);
@@ -156,14 +150,14 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
         now: inputs.now,
         sessions: &sessions,
         dormant: &dormant,
-        inbox: &inbox,
+        cards: &cards,
         work_items: &work_items,
         home: inputs.home,
     });
     Model {
         generated_at: inputs.now,
         health: health(inputs, gh, unrenderable),
-        inbox,
+        cards,
         unknown_sessions,
         prompts,
         reviews: ReviewsView::of(inputs.reviews, inputs.links.targets),
@@ -179,6 +173,20 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
         dormant,
         work_items,
         coordination,
+    }
+}
+
+/// Where a session's start puts it in the session list: the earliest first, and one whose
+/// start no source gives after every one whose start is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Started {
+    At(Instant),
+    Unknown,
+}
+
+impl Started {
+    fn of(at: Option<Instant>) -> Self {
+        at.map_or(Self::Unknown, Self::At)
     }
 }
 
@@ -376,15 +384,15 @@ fn unidentified(listing: &Source<Vec<ListedSession>>) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// The pull requests the live sessions and the inbox mention, distinct: the ones whose state
-/// is kept fresh.
+/// The pull requests the live sessions and the pending cards mention, distinct: the ones whose
+/// state is kept fresh.
 pub fn live_pull_requests<'l>(
     sessions: impl Iterator<Item = &'l LinkView>,
-    inbox: &'l [InboxEntry],
+    cards: &'l [CardEntry],
 ) -> Vec<PullRequestRef> {
     let mut seen = HashSet::new();
     sessions
-        .chain(inbox.iter().flat_map(|entry| &entry.links))
+        .chain(cards.iter().flat_map(|entry| &entry.links))
         .filter_map(|view| pull_request_of(&view.link))
         .filter(|pr| seen.insert(pr.clone()))
         .collect()
@@ -705,10 +713,9 @@ fn build_session(
     };
     let entry = classified.card.as_ref().map(|card| {
         let gist = GistView::of(inputs.gists.get(id), card.since());
-        InboxEntry {
+        CardEntry {
             session: id.clone(),
             titles: titles.clone(),
-            rank: Rank::of(card),
             standing: Standing::Normal,
             seen: seen_state(inputs.seen.value(), id, card),
             now_line: now_line(card, &facts.ends),
@@ -726,6 +733,7 @@ fn build_session(
             pending: classified.card,
             links,
             last_activity: last_activity(facts.summary, facts.events),
+            started_at: facts.process.started_at,
             pin: pin_state(inputs.seen.value(), id),
             gist: inputs
                 .gists
@@ -1056,7 +1064,7 @@ fn resume_for(
 
 #[cfg(test)]
 mod tests {
-    //! The builder on hand-built sources: a world of five sessions whose activity, card, rank
+    //! The builder on hand-built sources: a world of five sessions whose activity, card, place
     //! and links are written out from the rules, and the failures the model must show rather
     //! than hide. Transcripts are folded from synthetic records, the other sources are built
     //! as the poller would hold them.
@@ -1066,7 +1074,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::links::Extractor;
-    use crate::model::Tier;
+    use crate::model::{Claim, Elsewhere, Place};
     use crate::sessions::facts::ProcessStatus;
     use crate::sessions::listing::{ListedCommon, ListedInteractive};
     use crate::sessions::registry::GoneReason;
@@ -1335,8 +1343,20 @@ mod tests {
         }
     }
 
+    fn card_order(model: &Model) -> Vec<SessionId> {
+        model.cards.iter().map(|e| e.session.clone()).collect()
+    }
+
     fn inbox_order(model: &Model) -> Vec<SessionId> {
-        model.inbox.iter().map(|e| e.session.clone()).collect()
+        model.inbox().map(|e| e.session.clone()).collect()
+    }
+
+    fn session_order(model: &Model) -> Vec<SessionId> {
+        model
+            .sessions
+            .iter()
+            .map(|v| v.session.id.clone())
+            .collect()
     }
 
     /// Session 1 asks a question; 2 finished a turn the human started; 3 finished one a task
@@ -1389,18 +1409,28 @@ mod tests {
             .live(4, Some(ProcessStatus::Busy))
     }
 
-    /// Mutation: sort the inbox by `since` alone, or by `rank` descending, or leave `Unseen`
-    /// out of the key.
+    /// The cards are a queue, the one waiting longest first, whatever started each turn or
+    /// whether it is blocked; a card marked done leaves the inbox and keeps its place among
+    /// the cards; a later turn end is a new card the mark does not cover.
+    /// Mutation, each ran red: sort blocked cards first (6 falls behind 1); sort newest first;
+    /// let a seen card stay in the inbox; let the mark cover the later card of session 3.
     #[test]
-    fn the_inbox_is_ordered_blocked_then_trigger_then_oldest_and_seen_cards_sink() {
-        let mut world = world();
-        assert_eq!(
-            inbox_order(&world.model()),
-            [sid(1), sid(2), sid(3)],
-            "blocked, then the human's turn, then the notification's"
-        );
+    fn cards_queue_oldest_first_and_a_card_marked_done_leaves_the_inbox() {
+        // Session 6: a turn the human started, which ended before session 1 asked its question.
+        let mut world = world()
+            .with(
+                6,
+                &[
+                    prompt("2026-10-28T09:40:00Z", "human", "early"),
+                    ended("2026-10-28T09:41:00Z"),
+                ],
+            )
+            .live(6, Some(ProcessStatus::Idle));
+        let oldest_first = [sid(6), sid(1), sid(2), sid(3)];
+        assert_eq!(card_order(&world.model()), oldest_first);
+        assert_eq!(inbox_order(&world.model()), oldest_first);
         let mut seen = SeenStore::default();
-        // At or after session 2's card (10:02:01): seen. Before session 3's card (10:11:01): not.
+        // At or after session 2's card (10:02:01): done. Before session 3's card (10:11:01): not.
         seen.mark_seen(sid(2), at("2026-10-28T10:02:01Z"));
         seen.mark_seen(sid(3), at("2026-10-28T10:11:00Z"));
         world.seen = Source::Read {
@@ -1408,45 +1438,77 @@ mod tests {
             value: seen,
         };
         let model = world.model();
-        assert_eq!(inbox_order(&model), [sid(1), sid(3), sid(2)]);
-        let seen_flags: Vec<Seen> = model.inbox.iter().map(|e| e.seen).collect();
-        assert_eq!(seen_flags, [Seen::Unseen, Seen::Unseen, Seen::Seen]);
-        let tiers: Vec<Tier> = model.inbox.iter().map(|e| e.rank.tier()).collect();
-        assert_eq!(tiers, [Tier::Blocked, Tier::TaskNotification, Tier::Human]);
+        assert_eq!(card_order(&model), oldest_first);
+        assert_eq!(inbox_order(&model), [sid(6), sid(1), sid(3)]);
+        assert_eq!(model.card(&sid(2)).map(CardEntry::place), Some(Place::Done));
     }
 
-    /// A pin leaves the inbox in urgency order (the blocked card first, the seen one last), and
-    /// the sessions list leads with the pinned sessions in the order they were pinned.
-    /// Mutation: put the pin in the inbox's sort key, or rank pins by session id.
+    /// The sessions list is fixed: pinned sessions first, in the order they were pinned, then
+    /// the rest in the order their processes started, whatever each is doing; a session whose
+    /// start nothing gives comes last.
+    /// Mutation, each ran red: order by activity again; order the newest start first; put an
+    /// unknown start first; rank pins by session id.
     #[test]
-    fn pins_order_the_sessions_list_and_leave_the_inbox_alone() {
+    fn the_sessions_list_is_pinned_then_in_start_order() {
         let mut world = world();
+        // Session 4 (running) started first, then 1 (blocked), 3 (idle), 2 (idle).
+        let starts = [
+            (4, "2026-10-28T06:00:00Z"),
+            (1, "2026-10-28T06:10:00Z"),
+            (3, "2026-10-28T06:20:00Z"),
+            (2, "2026-10-28T06:30:00Z"),
+        ];
+        if let Source::Read { value, .. } = &mut world.listing {
+            for entry in value.iter_mut() {
+                if let ListedSession::Interactive(listed) = entry {
+                    let start = starts
+                        .iter()
+                        .find(|(n, _)| listed.common.session_id == Some(sid(*n)))
+                        .map(|(_, start)| at(start));
+                    if let Some(start) = start {
+                        listed.common.started_at = start;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            session_order(&world.model()),
+            [sid(4), sid(1), sid(3), sid(2)]
+        );
+
         let mut seen = SeenStore::default();
-        seen.pin(sid(3));
         seen.pin(sid(2));
-        seen.mark_seen(sid(2), at("2026-10-28T10:02:01Z"));
+        seen.pin(sid(3));
         world.seen = Source::Read {
             at: at(NOW),
             value: seen,
         };
         let model = world.model();
-        assert_eq!(inbox_order(&model), [sid(1), sid(3), sid(2)]);
-        let leading: Vec<&SessionId> = model
-            .sessions
-            .iter()
-            .take(2)
-            .map(|view| &view.session.id)
-            .collect();
-        assert_eq!(leading, [&sid(3), &sid(2)]);
+        assert_eq!(session_order(&model), [sid(2), sid(3), sid(4), sid(1)]);
+        assert_eq!(
+            card_order(&model),
+            [sid(1), sid(2), sid(3)],
+            "a pin leaves the cards alone"
+        );
     }
 
-    /// A finished turn whose session still waits on something sinks below the other finished
-    /// turns; one whose wait is over rises to just after the blocked cards; a blocked card
-    /// stays first whatever its session waits on.
-    /// Mutation: leave the band out of the sort key, park a blocked card, or treat an ended
-    /// wait as still waiting.
+    /// A session whose start no source gives sorts after every session whose start is known.
     #[test]
-    fn a_waiting_session_sinks_and_one_whose_wait_is_over_rises() {
+    fn an_unknown_start_sorts_last() {
+        assert!(Started::of(Some(at("2026-10-28T23:00:00Z"))) < Started::of(None));
+        assert!(
+            Started::of(Some(at("2026-10-28T06:00:00Z")))
+                < Started::of(Some(at("2026-10-28T07:00:00Z")))
+        );
+    }
+
+    /// A finished turn whose session still waits on something leaves the inbox; one whose
+    /// wait is over stays in it; a blocked card stays whatever its session waits on. None of
+    /// it moves a card in the queue.
+    /// Mutation, each ran red: let a wait place a blocked card; treat an ended wait as still
+    /// waiting; keep a waiting card in the inbox.
+    #[test]
+    fn a_waiting_session_leaves_the_inbox_and_one_whose_wait_is_over_stays() {
         use crate::ledger::store::Loaded;
         use crate::ledger::{Act, Entry, Ledger, Note, Outcome, Slug, WaitOn};
         let mut world = world();
@@ -1463,7 +1525,7 @@ mod tests {
         let ledger = Ledger::fold([
             // Session 2 (the human's turn) waits on checkout, which never finishes.
             entry(2, "2026-10-28T09:00:00Z", wait("checkout")),
-            // Session 1 (blocked on a question) waits too: it stays first.
+            // Session 1 (blocked on a question) waits too: it stays in the inbox.
             entry(1, "2026-10-28T09:00:00Z", wait("checkout")),
             // Session 3 (the notification's turn) waited on portal, which has finished.
             entry(3, "2026-10-28T09:00:00Z", wait("portal")),
@@ -1485,17 +1547,27 @@ mod tests {
             },
         };
         let model = world.model();
-        assert_eq!(inbox_order(&model), [sid(1), sid(3), sid(2)]);
-        let standings: Vec<&Standing> = model.inbox.iter().map(|e| &e.standing).collect();
+        assert_eq!(card_order(&model), [sid(1), sid(2), sid(3)]);
+        assert_eq!(inbox_order(&model), [sid(1), sid(3)]);
+        let standings: Vec<&Standing> = model.cards.iter().map(|e| &e.standing).collect();
         assert_eq!(
             standings,
             [
-                &Standing::Now,
-                &Standing::Now,
+                &Standing::Normal,
                 &Standing::Waiting(Waiting::Release {
                     rollout: Slug::parse("checkout").unwrap(),
                     run: ReleaseRun::NotStarted,
                 }),
+                &Standing::Over,
+            ]
+        );
+        let claims: Vec<Claim> = model.cards.iter().map(CardEntry::claim).collect();
+        assert_eq!(
+            claims,
+            [
+                Claim::OnYou,
+                Claim::Elsewhere(Elsewhere::Release),
+                Claim::OnYou
             ]
         );
     }
@@ -1576,10 +1648,10 @@ mod tests {
         );
     }
 
-    /// A live session the listing says is waiting on a permission prompt is a `Blocked` card:
-    /// ranked with the questions, oldest first, carrying its latest turn end as context.
-    /// Mutation: drop `Blocked` from `Rank::of`'s blocked tier (it sorts last), or take the
-    /// context from the turn end before the latest.
+    /// A live session the listing says is waiting on a permission prompt is a `Blocked` card,
+    /// on the human, carrying its latest turn end as context.
+    /// Mutation: let a permission wait fall to `Report`, or take the context from the turn end
+    /// before the latest.
     #[test]
     fn a_permission_wait_is_a_blocked_card_with_the_latest_turn_end_as_context() {
         let mut world = world().with(
@@ -1602,7 +1674,7 @@ mod tests {
         }
         let model = world.model();
         assert_eq!(inbox_order(&model), [sid(6), sid(1), sid(2), sid(3)]);
-        let entry = model.inbox.first().unwrap();
+        let entry = model.cards.first().unwrap();
         assert_eq!(
             entry.card,
             PendingCard::Blocked {
@@ -1611,7 +1683,7 @@ mod tests {
                 since: at("2026-10-28T09:01:01Z"),
             }
         );
-        assert_eq!(entry.rank.tier(), Tier::Blocked);
+        assert_eq!(entry.claim(), Claim::OnYou);
         assert_eq!(
             entry.now_line.as_ref().map(Redacted::as_str),
             Some("the context line")
@@ -1658,8 +1730,8 @@ mod tests {
             .iter()
             .map(|v| v.session.id.clone())
             .collect();
-        // Blocked first; of the two idle ones the more recent; then the running one.
-        assert_eq!(live, [sid(1), sid(3), sid(2), sid(4)]);
+        // Every live session started at the same instant: they keep the order of their ids.
+        assert_eq!(live, [sid(1), sid(2), sid(3), sid(4)]);
         let dormant: Vec<_> = model.dormant.iter().map(|v| v.session.id.clone()).collect();
         assert_eq!(dormant, [sid(5)]);
         // Running and dormant sessions have no card.
@@ -1679,7 +1751,7 @@ mod tests {
     #[test]
     fn a_card_carries_the_turn_end_before_it_and_the_links_of_its_session() {
         let model = world().model();
-        let entry = |n: u8| model.inbox.iter().find(|e| e.session == sid(n)).unwrap();
+        let entry = |n: u8| model.cards.iter().find(|e| e.session == sid(n)).unwrap();
         // A finished turn: the one before. A question: the latest turn end (none yet for 1).
         assert_eq!(
             entry(2).now_line.as_ref().map(Redacted::as_str),
@@ -1718,7 +1790,7 @@ mod tests {
             .live(2, Some(ProcessStatus::Idle));
         let model = world.model();
         let line = model
-            .inbox
+            .cards
             .first()
             .and_then(|e| e.now_line.as_ref())
             .unwrap();
@@ -1820,7 +1892,7 @@ mod tests {
         ));
         assert_eq!(model.unknown_sessions, 1);
         assert_eq!(model.health.follow_faults.transcripts, 0);
-        assert!(model.inbox.is_empty());
+        assert!(model.cards.is_empty());
     }
 
     /// A seen mark belongs to the card it was made on: a later turn end of the same session is
@@ -1845,7 +1917,7 @@ mod tests {
             at: at(NOW),
             value: seen,
         };
-        assert_eq!(world.model().inbox[0].seen, Seen::Seen);
+        assert_eq!(world.model().cards[0].seen, Seen::Seen);
 
         // A second turn ends at 10:30:01, before NOW and after the mark.
         world = world.with(
@@ -1858,8 +1930,8 @@ mod tests {
             ],
         );
         let model = world.model();
-        assert_eq!(model.inbox.len(), 1);
-        assert_eq!(model.inbox[0].seen, Seen::Unseen);
+        assert_eq!(model.cards.len(), 1);
+        assert_eq!(model.cards[0].seen, Seen::Unseen);
     }
 
     /// Third-party text is redacted where the model is built: a title carries no token, and the
@@ -1883,7 +1955,7 @@ mod tests {
             .with(2, &records)
             .live(2, Some(ProcessStatus::Idle))
             .model();
-        let entry = &model.inbox[0];
+        let entry = &model.cards[0];
         assert_eq!(
             entry.now_line.as_ref().unwrap().as_str(),
             format!("{} [redacted] tail", "x".repeat(174))

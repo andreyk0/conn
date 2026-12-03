@@ -62,9 +62,9 @@ impl Answers {
     }
 }
 
-/// The instant the turn `view`'s session waits on ended: the one turn a reply can answer on
-/// the session's page. An open question is answered from its card; a harness prompt (a
-/// permission, a sandbox request) only in the terminal.
+/// The instant the turn `view`'s session waits on ended, when its card is a finished turn: the
+/// session's page draws that turn on the card, where a reply answers it, and lists the rest
+/// below.
 pub(super) const fn waiting_turn(view: &SessionView) -> Option<Instant> {
     match &view.pending {
         Some(PendingCard::Turn { turn, .. }) => Some(turn.at),

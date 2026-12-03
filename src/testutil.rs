@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::gist::GistView;
-use crate::model::{InboxEntry, Pin, Rank, Seen, SessionView, Standing, Titles};
+use crate::model::{CardEntry, Pin, Seen, SessionView, Standing, Titles};
 use crate::types::{
     Activity, AskUserQuestion, AssistantText, BackgroundTasks, Host, Instant, LinkTargets,
     MultiSelect, PendingCard, Question, ResumeCommand, Session, SessionId, SessionKind, TurnEnd,
@@ -99,13 +99,12 @@ pub(crate) fn link_targets() -> LinkTargets {
     }
 }
 
-/// The inbox entry of `card` for the `n`th test session, as the builder makes it before the
-/// ledger places it: no title, links or gist, unseen, [`Standing::Normal`].
-pub(crate) fn inbox_entry(n: u8, card: PendingCard) -> InboxEntry {
-    InboxEntry {
+/// The entry of `card` for the `n`th test session, as the builder makes it before the ledger
+/// places it: no title, links or gist, unseen, [`Standing::Normal`].
+pub(crate) fn card_entry(n: u8, card: PendingCard) -> CardEntry {
+    CardEntry {
         session: session_id(n),
         titles: Titles::default(),
-        rank: Rank::of(&card),
         standing: Standing::Normal,
         seen: Seen::Unseen,
         now_line: None,
@@ -132,7 +131,8 @@ pub(crate) fn turn_card(n: u8, since: Instant) -> PendingCard {
 }
 
 /// The `n`th test session as a view: working in `/home/dev/proj-<n>`, titled `title`, with no
-/// links, turn ends or card, last active 30 s before [`secs`]`(0)`.
+/// links, turn ends or card, started `n` hours before and last active 30 s before
+/// [`secs`]`(0)`.
 pub(crate) fn session_view(n: u8, title: Option<&str>, activity: Activity) -> SessionView {
     let cwd = std::path::PathBuf::from(format!("/home/dev/proj-{n}"));
     SessionView {
@@ -145,6 +145,7 @@ pub(crate) fn session_view(n: u8, title: Option<&str>, activity: Activity) -> Se
         links: Vec::new(),
         last_turn_ends: Vec::new(),
         last_activity: Some(ago(30)),
+        started_at: Some(ago(i64::from(n) * 3600)),
         pin: Pin::Unpinned,
         gist: None,
         session: Session {

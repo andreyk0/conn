@@ -230,8 +230,21 @@ h2 { font-size: 15px; margin: 14px 0 6px; }
   margin-bottom: 8px;
 }
 
-.card.seen { opacity: 0.55; }
+/* A card marked done, or one whose session waits on something else: on the Sessions page,
+   receding behind the ones that move. */
+.card.done { opacity: 0.55; }
 .card.waiting { opacity: 0.8; }
+/* A card that came or changed since the human last looked away from the page (the script
+   marks it): an edge, so the layout does not move. */
+.card.new { box-shadow: inset 4px 0 0 var(--active); }
+.card.new .card-head::after {
+  content: "new"; order: 99; margin-left: auto; font-size: 11px; font-weight: 600;
+  color: var(--active); text-transform: uppercase;
+}
+/* What changed since the human last looked away, said once at the top. */
+.since-looked { margin: 0 0 8px; padding: 4px 8px; border-left: 3px solid var(--active); font-size: 13px; }
+/* What the inbox leaves to the Sessions page, counted under the queue. */
+.left { margin-top: 12px; }
 /* The card last clicked in this tab; an outline, so the layout does not move. */
 .card.active { outline: 2px solid var(--active); outline-offset: -1px; }
 /* A review request: someone else's pull request, told apart from a session at a glance. */
@@ -243,7 +256,7 @@ h2 { font-size: 15px; margin: 14px 0 6px; }
 .verdict.look ul { margin: 2px 0 0; padding-left: 18px; }
 .verdict.unclassified { color: var(--watching); }
 .flag-by { font-size: 11px; color: var(--muted); text-transform: uppercase; }
-.card.seen:hover, .card.waiting:hover { opacity: 1; }
+.card.done:hover, .card.waiting:hover { opacity: 1; }
 
 /* The title line is a band across the card's top edge, so each card's start stands out in a
    long list: the negative margins undo the card's padding, the radius follows its corners. */
@@ -288,6 +301,33 @@ div.row { padding-right: 30px; }
   background: var(--gist-bg); font-size: 14px;
 }
 .gist .note { font-size: 12px; color: var(--muted); }
+/* The human's latest prompt to the session, on one line: what the card's text answers. */
+.asked {
+  margin: 4px 0 2px; font-size: 13px; font-style: italic;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.asked .muted { font-style: normal; }
+
+/* A session's mark: a coloured shape from its id, the same wherever the session is shown. */
+svg.mark { width: 12px; height: 12px; flex-shrink: 0; align-self: center; }
+.mark.hue-0 { fill: #c62828; }
+.mark.hue-1 { fill: #e08e0b; }
+.mark.hue-2 { fill: #2e7d32; }
+.mark.hue-3 { fill: #00838f; }
+.mark.hue-4 { fill: #1565c0; }
+.mark.hue-5 { fill: #6a1b9a; }
+.mark.hue-6 { fill: #ad1457; }
+.mark.hue-7 { fill: #6d4c41; }
+@media (prefers-color-scheme: dark) {
+  .mark.hue-0 { fill: #ef6c6c; }
+  .mark.hue-1 { fill: #ffb74d; }
+  .mark.hue-2 { fill: #81c784; }
+  .mark.hue-3 { fill: #4dd0e1; }
+  .mark.hue-4 { fill: #64b5f6; }
+  .mark.hue-5 { fill: #ba68c8; }
+  .mark.hue-6 { fill: #f06292; }
+  .mark.hue-7 { fill: #bcaaa4; }
+}
 .badge.ask-decide, .badge.ask-act { color: var(--blocked); font-weight: 600; }
 .badge.ask-others { color: var(--watching); }
 .badge.ask-release { color: var(--active); font-weight: 600; }
@@ -510,12 +550,16 @@ section.break-glass {
 }
 section.break-glass:hover, section.break-glass:focus-within { opacity: 1; }
 section.break-glass h2 { margin: 6px 0; font-size: 15px; color: var(--blocked); }
-/* Saved sets of sessions: a compact list above the sessions, and one save's page. */
+/* Saved sets of sessions: a few lines above the sessions, the saves flowing across the width
+   as chips so the cards start near the top; and one save's page. */
 .saves { margin-bottom: 14px; }
 .saves-head { display: flex; align-items: center; gap: 12px; }
 .saves-head h2 { margin: 0; }
-.saves-list { list-style: none; padding: 0; margin: 6px 0; }
-.saves-list li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.saves-list { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.saves-list li {
+  display: flex; align-items: center; gap: 6px; padding: 1px 4px 1px 8px; font-size: 13px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+}
 .saves-list form.act { display: inline; }
 button.trash { padding: 0 6px; background: none; border: none; cursor: pointer; opacity: 0.6; }
 button.trash:hover { opacity: 1; }

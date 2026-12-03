@@ -58,6 +58,132 @@
     dot.setAttribute('aria-label', text);
   };
 
+  // --- what changed since the human last looked away ---
+  //
+  // Each pending card is `id@since`. When the window loses focus or is hidden, the cards then
+  // on the page are what the human last saw; on every load after that, a card not among them
+  // is marked new, and a line says how many came and went and since when. The record moves
+  // only when they look away again, so the marks stay while they read. A card they mark done
+  // is noted in the record: it does not count as gone where it leaves the page, and where it
+  // stays (the Sessions page) it is still the card they saw, not a new one.
+  const looked = (() => {
+    const KEY = 'conn.looked.' + location.pathname;
+    const keyOf = (card) => card.id + '@' + card.dataset.since;
+    const cards = () => [...document.querySelectorAll('article.card[data-since]')];
+    const read = () => {
+      try {
+        return JSON.parse(sessionStorage.getItem(KEY) ?? 'null');
+      } catch (error) {
+        return null;
+      }
+    };
+    const write = (record) => {
+      try {
+        sessionStorage.setItem(KEY, JSON.stringify(record));
+      } catch (error) {
+        // No storage: nothing is marked new.
+      }
+    };
+    const away = () => write({ at: Date.now(), keys: cards().map(keyOf) });
+    const show = () => {
+      const record = read();
+      if (!record || !Array.isArray(record.keys)) {
+        // The first look, or a record this script did not write: what is here now is what
+        // was seen.
+        away();
+        return;
+      }
+      const before = new Set(record.keys);
+      const handled = new Set(record.done ?? []);
+      const now = new Set(cards().map(keyOf));
+      let came = 0;
+      for (const card of cards()) {
+        const key = keyOf(card);
+        if (!before.has(key) && !handled.has(key)) {
+          card.classList.add('new');
+          came += 1;
+        }
+      }
+      const went = record.keys.filter((key) => !now.has(key) && !handled.has(key)).length;
+      const line = document.getElementById('since-looked');
+      if (line && (came > 0 || went > 0)) {
+        const when = new Date(record.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const parts = [];
+        if (came > 0) parts.push(came + ' new');
+        if (went > 0) parts.push(went + ' gone');
+        line.textContent = 'Since you looked away at ' + when + ': ' + parts.join(', ') + '.';
+        line.hidden = false;
+      }
+    };
+    const done = (card) => {
+      const record = read();
+      if (!record || !card || !card.dataset.since) return;
+      write({ ...record, done: [...(record.done ?? []), keyOf(card)] });
+    };
+    // A page going away, the reload every few seconds above all, turns hidden as it unloads:
+    // that is not the human looking away, and recording it would clear the marks at once.
+    let unloading = false;
+    window.addEventListener('beforeunload', () => {
+      unloading = true;
+    });
+    window.addEventListener('pagehide', () => {
+      unloading = true;
+    });
+    window.addEventListener('pageshow', () => {
+      unloading = false;
+    });
+    window.addEventListener('blur', () => {
+      if (!unloading) away();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && !unloading) away();
+    });
+    show();
+    return { done };
+  })();
+
+  // --- the reader's place ---
+  //
+  // The page reloads itself, and a card that leaves or arrives above what is being read would
+  // move it. When the page goes away, the cards at the top of the window are remembered with
+  // their offsets; when it comes back from a reload or the history, the window is scrolled so
+  // the first of them still on the page sits where it was. Kept per tab and per page. A page
+  // left at its top stays at its top, so what arrives above the first card is seen. Restored
+  // at the end of this script, after everything that changes the layout above the anchor: the
+  // marks of what changed, a restored reply draft, the filter.
+  const PLACE_KEY = 'conn.place.' + location.pathname;
+  const PLACE_CARDS = 5;
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  window.addEventListener('pagehide', () => {
+    const cards = [...document.querySelectorAll('article.card[id]')]
+      .filter((card) => card.getBoundingClientRect().bottom > 0)
+      .slice(0, PLACE_CARDS)
+      .map((card) => ({ id: card.id, top: card.getBoundingClientRect().top }));
+    try {
+      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ cards, y: window.scrollY }));
+    } catch (error) {
+      // No storage: a reload starts at the top.
+    }
+  });
+  const returning = performance.getEntriesByType('navigation').some((entry) =>
+    ['reload', 'back_forward'].includes(entry.type),
+  );
+  const restorePlace = () => {
+    if (!returning) return;
+    try {
+      const place = JSON.parse(sessionStorage.getItem(PLACE_KEY) ?? 'null');
+      const anchor =
+        place && place.y > 0 && place.cards.find(({ id }) => document.getElementById(id)?.getClientRects().length);
+      if (anchor) {
+        window.scrollBy(0, document.getElementById(anchor.id).getBoundingClientRect().top - anchor.top);
+      } else if (place) {
+        window.scrollTo(0, place.y);
+      }
+    } catch (error) {
+      // No storage, or a place this script did not write: the page starts at the top.
+    }
+  };
+
   // A file's own page is read at length and does not reload.
   if ('reload' in document.body.dataset) {
     setInterval(() => {
@@ -154,6 +280,7 @@
       if (form.dataset.kind === 'focus') {
         showFocus(form, JSON.parse(text));
       } else {
+        if (form.dataset.kind === 'done') looked.done(form.closest('article.card'));
         location.reload();
       }
     } catch (error) {
@@ -527,4 +654,6 @@
       history.replaceState(null, '', url);
     });
   }
+
+  restorePlace();
 })();

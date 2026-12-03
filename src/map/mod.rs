@@ -14,9 +14,8 @@ use std::path::{Path, PathBuf};
 use jiff::SignedDuration;
 
 use crate::gh::{Answer, Checks, PrLifecycle, PrState, Readiness, Reading, ReviewDecision};
-use crate::gist::Ask;
 use crate::jira::WorkItemKey;
-use crate::model::{InboxEntry, LinkView, Pin, ReleaseRun, SessionView, Waiting, WorkItemsView};
+use crate::model::{CardEntry, Claim, Elsewhere, LinkView, Pin, SessionView, WorkItemsView};
 use crate::types::{Activity, Identifier, Instant, Link, SafeUrl, SessionId};
 use crate::util::redact::Redacted;
 
@@ -143,54 +142,20 @@ pub struct Sources<'a> {
     /// Live and unclassifiable sessions, then the dormant ones.
     pub sessions: &'a [SessionView],
     pub dormant: &'a [SessionView],
-    pub inbox: &'a [InboxEntry],
+    /// The pending cards, whatever the inbox shows of them.
+    pub cards: &'a [CardEntry],
     pub work_items: &'a WorkItemsView,
     /// Never a directory anchor.
     pub home: Option<&'a Path>,
 }
 
-/// Whether a session has a card in the inbox, and what the card asks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Card {
-    /// `ask` is `None` until the card or its gist says.
-    Pending {
-        ask: Option<Ask>,
-    },
-    /// The card's session waits on a release nobody runs: the user's to run, but not now.
-    ForRelease,
-    None,
-}
-
-impl Card {
-    /// The card of `entry`. The wait its session declared in the ledger says what it waits
-    /// for when that wait places the card, as on the card itself; otherwise the gist does.
-    fn of(entry: &InboxEntry) -> Self {
-        match entry.standing.waiting() {
-            Some(Waiting::Release {
-                run: ReleaseRun::NotStarted,
-                ..
-            }) => Self::ForRelease,
-            Some(
-                Waiting::Release {
-                    run: ReleaseRun::Running,
-                    ..
-                }
-                | Waiting::Other { .. },
-            ) => Self::Pending {
-                ask: Some(Ask::Others),
-            },
-            None => Self::Pending { ask: entry.ask },
-        }
-    }
-}
-
 pub fn build(sources: &Sources<'_>) -> WorkMap {
-    let cards: HashMap<&SessionId, Card> = sources
-        .inbox
+    let claims: HashMap<&SessionId, Claim> = sources
+        .cards
         .iter()
-        .map(|entry| (&entry.session, Card::of(entry)))
+        .map(|entry| (&entry.session, entry.claim()))
         .collect();
-    let card_of = |id: &SessionId| cards.get(id).copied().unwrap_or(Card::None);
+    let card_of = |id: &SessionId| claims.get(id).copied();
     let mut chosen: Vec<(&SessionView, Motion)> = sources
         .sessions
         .iter()
@@ -224,8 +189,9 @@ pub fn build(sources: &Sources<'_>) -> WorkMap {
 }
 
 /// What the session is doing. A wait on the user outranks the card, the card outranks what
-/// the process is doing, since a card that asks something is the reason to look at it.
-fn motion_of(activity: &Activity, card: Card) -> Motion {
+/// the process is doing, since a card that asks something is the reason to look at it. `card`
+/// is what the session's pending card claims, `None` when it has none.
+fn motion_of(activity: &Activity, card: Option<Claim>) -> Motion {
     let process = match activity {
         Activity::Blocked { .. } => return Motion::Blocked,
         Activity::Running { .. } | Activity::Watching { .. } => Motion::Moving,
@@ -234,17 +200,11 @@ fn motion_of(activity: &Activity, card: Card) -> Motion {
         Activity::Dormant { .. } | Activity::Gone { .. } => Motion::Dormant,
     };
     match card {
-        Card::Pending {
-            ask: Some(Ask::Decide | Ask::Act) | None,
-        } => Motion::Blocked,
-        Card::Pending {
-            ask: Some(Ask::Others),
-        } => Motion::WaitingOnOthers,
-        Card::ForRelease => Motion::AwaitingRelease,
-        // A card that only reports still sits in the inbox, so its session is not dormant.
-        Card::Pending {
-            ask: Some(Ask::Nothing),
-        } => match process {
+        Some(Claim::OnYou) => Motion::Blocked,
+        Some(Claim::Elsewhere(Elsewhere::Others)) => Motion::WaitingOnOthers,
+        Some(Claim::Elsewhere(Elsewhere::Release)) => Motion::AwaitingRelease,
+        // A card that only reports still waits for a look, so its session is not dormant.
+        Some(Claim::Elsewhere(Elsewhere::Report | Elsewhere::QuotaHold)) => match process {
             Motion::Unknown | Motion::Dormant => Motion::Idle,
             Motion::Moving
             | Motion::Blocked
@@ -252,7 +212,7 @@ fn motion_of(activity: &Activity, card: Card) -> Motion {
             | Motion::AwaitingRelease
             | Motion::Idle => process,
         },
-        Card::None => process,
+        None => process,
     }
 }
 

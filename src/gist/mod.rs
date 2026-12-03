@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{HeldPrompt, InboxEntry, Model};
+use crate::model::{CardEntry, HeldPrompt, Model};
 use crate::types::{Instant, PendingCard, SessionId, WaitingFor};
 use crate::util::oneshot::{self, OneshotError};
 use crate::util::redact::Redacted;
@@ -200,7 +200,7 @@ pub struct Input {
 impl Input {
     /// The input for `entry`'s card, from the prompts its session holds (oldest first) and the
     /// session's previous gist.
-    pub fn of(entry: &InboxEntry, prompts: &[HeldPrompt], previous: Option<&Gist>) -> Self {
+    pub fn of(entry: &CardEntry, prompts: &[HeldPrompt], previous: Option<&Gist>) -> Self {
         let skipped = prompts.len().saturating_sub(PROMPTS_SHOWN);
         Self {
             session: entry.session.clone(),
@@ -216,10 +216,11 @@ impl Input {
     }
 }
 
-/// The inputs of the inbox's cards whose run is due at `now`, in inbox order.
+/// The inputs of the pending cards whose run is due at `now`, the one waiting longest first.
+/// Every card gets one, in the inbox or not: the gist is what decides whether it is.
 pub fn due(model: &Model, store: &Store, now: Instant) -> Vec<Input> {
     model
-        .inbox
+        .cards
         .iter()
         .filter(|entry| store.is_due(&entry.session, entry.card.since(), now))
         .map(|entry| {
@@ -238,7 +239,7 @@ pub fn due(model: &Model, store: &Store, now: Instant) -> Vec<Input> {
 
 /// What the card says: the turn's text, the question with its options, or for a harness wait
 /// the turn end before it.
-fn card_text(entry: &InboxEntry) -> Redacted<String> {
+fn card_text(entry: &CardEntry) -> Redacted<String> {
     match &entry.card {
         PendingCard::Turn { turn, .. } => turn.text.redacted().clone(),
         PendingCard::Asked { asked, .. } => {
@@ -373,8 +374,8 @@ mod tests {
         }
     }
 
-    fn entry(card: PendingCard) -> InboxEntry {
-        crate::testutil::inbox_entry(1, card)
+    fn entry(card: PendingCard) -> CardEntry {
+        crate::testutil::card_entry(1, card)
     }
 
     fn gist(text: &str, ask: Ask) -> Gist {

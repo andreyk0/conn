@@ -1393,7 +1393,7 @@ async fn refresh_pull_requests(
         ticker.tick().await;
         let wanted: Vec<PullRequestRef> = {
             let model = model.read().await;
-            live_pull_requests(model.sessions.iter().flat_map(|v| &v.links), &model.inbox)
+            live_pull_requests(model.sessions.iter().flat_map(|v| &v.links), &model.cards)
         };
         let now = Instant::now();
         let requested: HashSet<PullRequestRef> = {
@@ -2184,7 +2184,7 @@ mod tests {
             model.health.transcripts
         );
         assert_eq!(
-            model.inbox.len(),
+            model.cards.len(),
             0,
             "an empty inbox while scanning is not calm"
         );
@@ -2215,7 +2215,7 @@ mod tests {
                 listing: ListingStatus::Seen
             }
         );
-        assert_eq!(model.inbox.len(), 1);
+        assert_eq!(model.cards.len(), 1);
         assert_eq!(
             view.links.first().map(|l| l.link.to_string()),
             Some("ABC-5".to_owned())
@@ -2233,7 +2233,7 @@ mod tests {
                 since: at("2026-10-28T11:00:00Z")
             }
         );
-        assert_eq!(model.inbox.len(), 0);
+        assert_eq!(model.cards.len(), 0);
 
         // A Stop hook arrives before the transcript has the turn end: the card is back, from
         // the hook's own text, and the log is read from its offset afterwards, not again.
@@ -2249,7 +2249,7 @@ mod tests {
         let model = poller.poll(Due::ONLY_FAST, now).await;
         assert!(matches!(model.health.event_log, SourceState::Ok { .. }));
         assert!(matches!(
-            model.inbox.first().map(|e| &e.card),
+            model.cards.first().map(|e| &e.card),
             Some(PendingCard::Turn { turn, .. }) if turn.text.as_str() == "from the hook"
         ));
         let size = std::fs::metadata(scratch.events()).unwrap().len();
@@ -2294,7 +2294,7 @@ mod tests {
         let read = at("2026-10-28T12:00:00Z");
         poller.poll(Due::EVERYTHING, read).await;
         let model = settle(&mut poller, read).await;
-        assert_eq!(model.inbox.len(), 1);
+        assert_eq!(model.cards.len(), 1);
 
         // 59 s later the script is empty, so the listing fails.
         let covered = at("2026-10-28T12:00:59Z");
@@ -2312,7 +2312,7 @@ mod tests {
                 listing: ListingStatus::Seen
             }
         );
-        assert_eq!(model.inbox.len(), 1);
+        assert_eq!(model.cards.len(), 1);
 
         let past = at("2026-10-28T12:01:01Z");
         let model = poller.poll(Due::EVERYTHING, past).await;
@@ -2321,7 +2321,7 @@ mod tests {
             model.session(&id).unwrap().session.activity,
             Activity::Unknown { .. }
         ));
-        assert_eq!(model.inbox.len(), 0);
+        assert_eq!(model.cards.len(), 0);
     }
 
     /// A pull request whose entry is fresh is left alone unless the human asked for it again;
@@ -2743,7 +2743,11 @@ mod tests {
         let mut counts: Vec<_> = model.activity_counts().into_iter().collect();
         counts.sort_unstable();
         println!("sessions by activity: {counts:?}");
-        println!("inbox: {}", model.inbox.len());
+        println!(
+            "cards: {}, in the inbox: {}",
+            model.cards.len(),
+            model.inbox().count()
+        );
         println!("health: {:?}", model.health);
         match saves::observation(&model) {
             Some(seen) => println!(

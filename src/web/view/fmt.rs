@@ -13,7 +13,6 @@ use jiff::tz::TimeZone;
 use maud::{Markup, Render, html};
 
 use crate::gh::{Answer, Checks, Observed, PrLifecycle, Readiness, Reading, ReviewDecision};
-use crate::model::Seen;
 use crate::types::{
     Activity, ActivityKind, Age, AskUserQuestion, Instant, LocalFile, MultiSelect, PendingCard,
     SafeUrl, TurnTrigger, WaitingFor, secs_since,
@@ -107,7 +106,8 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    /// The groups of the sessions page, most urgent first.
+    /// What a live session can be doing, most urgent first: the order the sessions page
+    /// counts them in.
     pub(super) const LIVE: [Self; 5] = [
         Self::Blocked,
         Self::Watching,
@@ -444,14 +444,6 @@ fn checks_text(checks: Checks) -> String {
         Checks::Pending { count } => format!("{count} checks pending"),
         Checks::NoChecks => "no checks".to_owned(),
         Checks::Unknown => "checks unknown".to_owned(),
-    }
-}
-
-/// Whether the card is dimmed.
-pub(super) const fn dimmed(seen: Seen) -> bool {
-    match seen {
-        Seen::Seen => true,
-        Seen::Unseen => false,
     }
 }
 

@@ -9,8 +9,9 @@ these subcommands.
   event log, and answers a start or a prompt with the session's title (its gist's headline, then
   ` · ` and the first block of its id, which "Open terminal" matches the window by) and its place
   in the coordination ledger. It is fast and never fails the agent that runs it.
-- **`conn serve`** serves a small server-rendered HTML site on 127.0.0.1. It shows one pending card
-  per session that is waiting on the human, opening with the session's gist and whom the card
+- **`conn serve`** serves a small server-rendered HTML site on 127.0.0.1. Its inbox is a queue of
+  what needs the human: one card per session waiting on them, oldest first, gone once answered or
+  marked done; the Sessions page draws the same card for every live session. A card opens with the session's gist and whom the card
   waits on, with the links in the card's text resolved (Jira keys, Slack permalinks, GitHub pull
   requests, document URLs) and pull-request state from the `gh` CLI. Each card offers an "open
   terminal" action (window title match under the niri compositor) or a resume command. Dormant
@@ -88,9 +89,9 @@ prose), so the sessions declare it, in `ledger.jsonl`:
   that did not own it at the time, is a collision: the Owners page lists each with its writes,
   and a session's line warns of one it took part in within the last day. Posts to a channel
   outside a thread are left out.
-- **On the pages.** Wherever a session is shown (an inbox card, a session row on the sessions and
-  dormant pages, a search result, the map's list), a highlighted line says what it owns and what
-  it waits on; the session's own page adds what it declared, newest first. Wherever a ticket is
+- **On the pages.** Wherever a session is shown (a card on the inbox or the Sessions page, a
+  session row on the dormant page, a search result, the map's list), a highlighted line says what
+  it owns and what it waits on; the session's own page adds what it declared, newest first. Wherever a ticket is
   shown (the work items, the map's anchors and their tips), its owner is named. The Owners page
   holds the whole ledger.
 
@@ -107,20 +108,50 @@ transcript's last assistant turn end; the prompt is the later of the event log's
 transcript's last human-typed prompt. A turn end at the prompt's own instant is not after it.
 
 A turn started by a scheduled wake-up, a peer session or a coordinator is still waiting on the
-human once it ends. The trigger therefore ranks and never filters. Cards sort by tier, then oldest
-first:
+human once it ends, so the trigger never filters a card out; nor does it order one.
 
-1. **Blocked**: a question the session asked, or a wait only the human ends (a permission prompt,
-   a sandbox request, an open dialog).
-2. **Quota hold**: blocked until the usage quota resets; nothing the human does ends it, so it
-   comes after every other blocked card and raises no notification.
-3. **Human**: the turn the human started.
-4. **Task notification**: the turn a background task's completion started.
-5. **Other**: every remaining trigger, including ones this code does not recognise.
+## The inbox and the Sessions page
 
-A card the human marked seen sorts after every unseen card and is dimmed, not removed. A pin
-does not move a card; the sessions and dormant lists lead with pinned sessions, the earliest pin
-first.
+The inbox is a queue of work for the human, emptied by doing it. A card is in it while it is
+**on the human** and not marked done:
+
+- **On the human**: a question the session asked, open or ending its turn, or a wait only the
+  human ends (a permission prompt, a sandbox request, an open dialog), whatever wait the session
+  declared; a finished turn whose declared wait is over; or a finished turn with no wait whose
+  gist asks a **decision** or a **move**, or has no gist yet: an unread card fails open.
+- **Elsewhere**, counted under the inbox by why ("Also on the Sessions page: 1 waiting on others,
+  1 FYI."): a wait on the human's release of a rollout not yet started, a wait on others or a
+  card whose gist says so, a card that only reports (**FYI**), and a quota hold, which nothing
+  the human does ends and which raises no notification.
+
+Cards are oldest first, by when each began waiting, and nothing else moves them: a card does not
+jump because another arrived, and it leaves only because it was answered or the human pressed
+**Done**. Done holds until the session waits anew (a later turn end or a new wait), which brings the card
+back.
+
+The Sessions page, next to the inbox, draws the same card for every live session, waiting or
+not, in a fixed order: pinned sessions first, the earliest pin first, then by when the process
+started. A session's card does not move as its state changes; its badge says the state. A count
+of what the sessions are doing heads the list ("2 blocked · 1 idle · 3 running"). A session's own
+page opens with its card, its text whole rather than folded, followed by what it owns, its
+declarations and the turn ends before the one on the card.
+
+Cues that let the human pick the work back up after looking away, and that never move what they
+mark:
+
+- **A mark per session**: a coloured shape (8 colours, 6 shapes) drawn from the session id, the
+  same on every card, so a session is recognised before its name is read. Two sessions can share
+  a mark; it is a landmark, not an identifier.
+- **Where it works and what you last said**: the working directory, and the human's latest
+  prompt to the session with its age ("You, 12 min ago: …").
+- **Since you looked away**: when the window loses focus or the tab is hidden (never when the page
+  reloads itself), the page notes the time and the cards on it; until the next time, a card not
+  among them is outlined, and a line counts the cards that came and went. A card marked done
+  does not count as gone, nor, where it stays on the page, as new.
+- **No movement the human did not cause**: the page reloads in place, keeping the scroll
+  position anchored to the card at the top of the window; a page read from its top stays at its
+  top, so a card arriving above is seen.
+- **An empty inbox says so**: "Nothing needs you.", under the same calm rule as every page.
 
 ## What a session is doing
 
@@ -148,7 +179,7 @@ liveness cannot be told is `Unknown` before any line is read.
    followed, a state this code does not know. An Unknown session has no card and is counted
    wherever the page speaks of calm.
 
-Every session row and inbox card has a pushpin in its top right corner that pins and unpins the
+Every session row and card has a pushpin in its top right corner that pins and unpins the
 session: grey while it is not, yellow while it is. Pinned sessions head the session lists in pin order,
 and the Dormant page lists its pinned sessions under their own heading, all of them, so a session
 pinned and closed on Friday is first on that page on Monday, with its resume command. The map
@@ -160,8 +191,8 @@ Each card opens with a line or two saying what its session is building, fixing o
 and what the card waits for: **your decision**, **your move**, **waiting on others**, or **FYI**
 (it only reports). Where the card itself says, a rule decides the wait: a question is a decision,
 a permission prompt or another harness wait is a move, a quota hold asks nothing. For a finished
-turn the model's reading is used, and only for the card it was written for. The sessions page
-shows each session's latest gist on its row, and its filter finds a session by it.
+turn the model's reading is used, and only for the card it was written for. The Sessions page
+shows each session's latest gist on its card, and its filter finds a session by it.
 
 A tool-less Haiku run (`claude -p --tools "" --strict-mcp-config`, no hooks, no transcript)
 writes the gist once per card, from the session's latest eight prompts, the card's text and the
@@ -290,7 +321,7 @@ ready; the health page says how the reads stand.
 A listed item wears a badge counting the comments the user has not seen, wherever a page shows
 its key (the work items table, link chips, the owners page and "owns" lines, the map). A comment
 is unseen when someone else wrote it after the later of the user's own latest comment on the
-item, since replying means they read the thread, and the item's "seen" mark. Marking a card seen
+item, since replying means they read the thread, and the item's "seen" mark. Marking a card done
 marks the unseen comments the card showed on the tickets its session owns, up to the newest
 one's time as the page showed it, so a comment that arrived since stays unseen. An item no
 session owns is cleared only by a reply. A thread Jira returns only part of shows "?", since its
@@ -336,7 +367,7 @@ let it leave at once; it is not read.
 
 With a `[reviews]` section naming Slack channels, pull requests linked in those channels' top-level
 messages of the last two days that still wait on the user (open, written by someone else, not yet
-approved by the user at their current commit) are inbox cards, after the blocked sessions. Review
+approved by the user at their current commit) are inbox cards, after the sessions' cards. Review
 requests are immediate: an older one has been answered, given to someone else or asked again, and
 the new ask is a new message. A channel is read through the claude.ai Slack connector in a
 headless `claude -p` run that may call only the read tool, with the sending tools denied; what the
@@ -390,7 +421,7 @@ on, so the header's health line does not list them; the health page does. The us
 the header keep the last numbers read when a later read fails, dimmed, with the failure as their
 title.
 
-**Calm is never shown by default.** An empty inbox says "Nothing is waiting on you" only when no
+**Calm is never shown by default.** An empty inbox says "Nothing needs you." only when no
 source failed or was never read, the transcript scan is complete, no transcript tail is at fault,
 no gh reading failed outright, the notification daemon works, and no session is `Unknown`.
 GitHub answering that a pull request does not exist (or is not visible to the account) is an
@@ -466,8 +497,8 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
   rewritten as sessions start and stop, kept ones only from the human's clicks and on a new
   boot); the snapshot file named by `--out`.
   The state directory is created private. The map's node positions are kept in the browser's
-  local storage, and the inbox card last clicked and reply drafts in the tab's session storage,
-  not by the server.
+  local storage, and the inbox card last clicked, reply drafts, the scroll place and when the tab
+  last lost focus in the tab's session storage, not by the server.
   Transcripts and the registry are Claude Code's and are only read.
 - **Processes it runs.**
   - `claude agents --json --all` for the listing, every ten seconds.

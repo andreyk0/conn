@@ -350,6 +350,7 @@ mod tests {
                 resume: Ok(resume),
                 last_turn_ends: Vec::new(),
                 last_activity: Some(at("2026-10-28T09:30:00Z")),
+                started_at: None,
                 pin: Pin::Unpinned,
                 gist: None,
             }

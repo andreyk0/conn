@@ -10,6 +10,7 @@ mod comments;
 mod fmt;
 mod followups;
 mod map;
+mod mark;
 mod markdown;
 mod owners;
 mod pages;
@@ -30,7 +31,7 @@ use maud::{DOCTYPE, Markup, html};
 use super::auth::{Token, Write};
 use super::route::{Asset, Page};
 use crate::links::Extractor;
-use crate::model::{Model, Notifications, ScanProgress, Seen, SourceState};
+use crate::model::{Model, Notifications, ScanProgress, SourceState};
 use crate::types::secs_since;
 use crate::types::{Instant, LinkTargets, LocalFile, SessionId};
 use crate::util::redact::Redacted;
@@ -145,9 +146,9 @@ pub(super) fn render(ctx: &Ctx<'_>, page: &Page) -> Result<Markup, NotFound> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Nav {
     Inbox,
+    Sessions,
     FollowUps,
     Owners,
-    Sessions,
     Dormant,
     Map,
     WorkItems,
@@ -158,11 +159,13 @@ enum Nav {
 }
 
 impl Nav {
+    /// The header's order: the queue of what is on the human, then every live session, which
+    /// is where the human looks once the queue is empty.
     const ALL: [Self; 11] = [
         Self::Inbox,
+        Self::Sessions,
         Self::FollowUps,
         Self::Owners,
-        Self::Sessions,
         Self::Dormant,
         Self::Map,
         Self::WorkItems,
@@ -306,12 +309,7 @@ fn header(ctx: &Ctx<'_>, current: Nav) -> Markup {
     let model = ctx.model;
     let age = secs_since(model.generated_at, ctx.now);
     let problems = problems(model);
-    let unseen = model
-        .inbox
-        .iter()
-        .filter(|entry| entry.seen == Seen::Unseen)
-        .count()
-        + model.reviews.cards().len();
+    let unseen = model.inbox().count() + model.reviews.cards().len();
     let due = match &model.followups {
         crate::model::followups::FollowUpsView::On { due, .. } => due.len(),
         crate::model::followups::FollowUpsView::Off => 0,

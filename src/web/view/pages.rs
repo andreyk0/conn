@@ -1,19 +1,19 @@
 //! The pages that are not a page of their own: the inbox, the session lists, one session
 //! and health.
 
+use std::collections::BTreeMap;
+
 use maud::{Markup, html};
 
-use super::card::{cwd_text, inbox_card, link_chips, session_about, session_name, session_row};
-use super::fmt::{
-    activity_detail, ago, badge, clock, collapsible, questions, redact, since_of, trigger_phrase,
-};
-use super::reach::{Reach, reach};
-use super::reply::{Answers, Delivery, answerable, waiting_turn};
+use super::card::{Fold, inbox_card, live_card, session_about, session_name, session_row};
+use super::fmt::{Kind, ago, clock, collapsible, questions, redact, trigger_phrase};
+use super::reply::waiting_turn;
 use super::{Ctx, NO_HOOK_YET, NotFound, everything_read, link_note, problem_list, problems};
 use crate::model::{
-    FollowFaults, InboxEntry, Notifications, ScanProgress, Seen, SessionView, SourceState, Tier,
+    CardEntry, Elsewhere, FollowFaults, Notifications, Place, ScanProgress, SessionView,
+    SourceState,
 };
-use crate::types::SessionId;
+use crate::types::{SessionId, TurnEnd};
 use crate::web::route::Page;
 
 /// The most dormant sessions the page lists; the rest are counted, not drawn.
@@ -36,25 +36,68 @@ fn nothing_here(ctx: &Ctx<'_>, calm: &str) -> Markup {
 
 // --- the inbox ---
 
-/// The cards in order: unseen blocked sessions, then review requests, then the rest of the
-/// session cards. A colleague's review is a click, and waits on nothing but the user.
+/// The queue of what waits on the human: the cards on them, the one waiting longest first,
+/// then the review requests; then what it leaves to the Sessions page, counted, so a card that
+/// is not here is never simply missing.
 pub(super) fn inbox(ctx: &Ctx<'_>) -> Markup {
-    let entries: &[InboxEntry] = &ctx.model.inbox;
-    let blocked = entries
-        .iter()
-        .take_while(|entry| {
-            entry.seen == Seen::Unseen
-                && matches!(entry.rank.tier(), Tier::Blocked | Tier::QuotaHold)
-        })
-        .count();
-    let (first, rest) = entries.split_at_checked(blocked).unwrap_or((entries, &[]));
+    let entries: Vec<&CardEntry> = ctx.model.inbox().collect();
     html! {
+        (since_looked())
         @if entries.is_empty() && ctx.model.reviews.cards().is_empty() {
-            (nothing_here(ctx, "Nothing is waiting on you."))
+            (nothing_here(ctx, "Nothing needs you."))
         }
-        @for entry in first { (inbox_card(ctx, entry)) }
+        @for entry in entries { (inbox_card(ctx, entry)) }
         (super::reviews::section(ctx))
-        @for entry in rest { (inbox_card(ctx, entry)) }
+        (left_to_sessions(&ctx.model.cards))
+    }
+}
+
+/// The line the page script fills in with what changed since the human last looked away.
+fn since_looked() -> Markup {
+    html! { p #since-looked.since-looked hidden {} }
+}
+
+/// How many cards are on the Sessions page and not in the inbox, by why; nothing when none.
+fn left_to_sessions(cards: &[CardEntry]) -> Markup {
+    let mut counts: BTreeMap<Left, usize> = BTreeMap::new();
+    for entry in cards {
+        let left = match entry.place() {
+            Place::Inbox => continue,
+            Place::Elsewhere(why) => Left::Elsewhere(why),
+            Place::Done => Left::Done,
+        };
+        *counts.entry(left).or_insert(0) += 1;
+    }
+    let parts: Vec<String> = counts
+        .into_iter()
+        .map(|(left, count)| format!("{count} {}", left.words()))
+        .collect();
+    html! {
+        @if !parts.is_empty() {
+            p.muted.left {
+                "Also on the " a href=(Page::Sessions.to_string()) { "Sessions page" } ": "
+                (parts.join(", ")) "."
+            }
+        }
+    }
+}
+
+/// Why a card is on the Sessions page and not in the inbox, in the order the inbox counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Left {
+    Elsewhere(Elsewhere),
+    Done,
+}
+
+impl Left {
+    const fn words(self) -> &'static str {
+        match self {
+            Self::Elsewhere(Elsewhere::Release) => "waiting for your release",
+            Self::Elsewhere(Elsewhere::Others) => "waiting on others",
+            Self::Elsewhere(Elsewhere::Report) => "FYI",
+            Self::Elsewhere(Elsewhere::QuotaHold) => "on a quota hold",
+            Self::Done => "marked done",
+        }
     }
 }
 
@@ -73,26 +116,30 @@ pub(super) fn filter_box(placeholder: &str) -> Markup {
 
 const SESSION_FILTER: &str = "filter by title, directory or gist";
 
+/// Every live session as a card, in the model's fixed order, so a session is where it was
+/// last time; what each is doing is on its card, and counted above them.
 pub(super) fn sessions(ctx: &Ctx<'_>) -> Markup {
+    let sessions = &ctx.model.sessions;
+    let counts: Vec<String> = Kind::LIVE
+        .into_iter()
+        .filter_map(|kind| {
+            let count = sessions
+                .iter()
+                .filter(|view| Kind::of(&view.session.activity) == kind)
+                .count();
+            (count > 0).then(|| format!("{count} {}", kind.label().to_lowercase()))
+        })
+        .collect();
     html! {
         (super::saves::panel(ctx))
-        @if ctx.model.sessions.is_empty() {
+        @if sessions.is_empty() {
             (nothing_here(ctx, "No live sessions."))
         } @else {
             (filter_box(SESSION_FILTER))
+            p.muted { (counts.join(" · ")) }
         }
-        @for kind in super::fmt::Kind::LIVE {
-            @let group: Vec<&SessionView> = ctx
-                .model
-                .sessions
-                .iter()
-                .filter(|view| super::fmt::Kind::of(&view.session.activity) == kind)
-                .collect();
-            @if !group.is_empty() {
-                h2 { (kind.label()) " (" (group.len()) ")" }
-                @for view in group { (session_row(ctx, view)) }
-            }
-        }
+        (since_looked())
+        @for view in sessions { (live_card(ctx, view, Fold::Folded)) }
     }
 }
 
@@ -131,30 +178,29 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound>
         .model
         .session(id)
         .ok_or_else(|| NotFound::Session(id.clone()))?;
-    let activity = &view.session.activity;
-    let since = since_of(activity, view.pending.as_ref());
     let name = session_name(ctx, &view.titles, id);
-    // Only the turn the session waits on takes a reply: an older one was answered already.
-    let waiting = waiting_turn(view);
-    let delivery = Delivery::of(&Reach::of(view));
+    // The card draws the turn the session waits on, the one a reply answers; the list below
+    // holds the turn ends before it.
+    let on_card = waiting_turn(view);
+    let earlier: Vec<(usize, &TurnEnd)> = view
+        .last_turn_ends
+        .iter()
+        .enumerate()
+        .filter(|(_, end)| Some(end.at) != on_card)
+        .collect();
     Ok(html! {
+        // The name uncut, with what tells it apart; the card under it carries the mark.
         h2 { (name.heading()) }
+        (live_card(ctx, view, Fold::Whole))
         (session_about(ctx, &view.titles, &name, id))
-        p {
-            (badge(activity, since, ctx.now))
-            @if let Some(detail) = activity_detail(activity) { " " span.muted { (detail) } }
-        }
-        p.cwd { (cwd_text(&view.session)) }
-        (reach(view))
-        (link_chips(ctx, id, &view.links))
         (super::owners::session_section(ctx, id))
-        h2 { "Last turn ends" }
-        @if view.last_turn_ends.is_empty() { p.empty { "No turn has ended." } }
-        @for (at, end) in view.last_turn_ends.iter().enumerate() {
+        h2 { "Earlier turn ends" }
+        @if earlier.is_empty() { p.empty { "No earlier turn has ended." } }
+        @for (at, end) in earlier {
             @let (text, withheld) = ctx.counting_withheld(|| {
                 let body = collapsible(&format!("more-{id}-{at}"), end.text.redacted(), ctx.markdown(end.text.redacted()));
                 html! {
-                    (answerable(id, end.at, Answers::Turn, delivery.filter(|_| waiting == Some(end.at)), body))
+                    (body)
                     @if let Some(asked) = &end.asked { (questions(ctx, asked)) }
                 }
             });

@@ -96,29 +96,38 @@ mistake exits at once, naming the process id of the one already running.
 
 ### What the inbox shows
 
-One card per session that is waiting on you:
+A queue of what needs you, oldest first, which you empty by doing it: one card per session that
+is
 
-- a session **blocked** on a question, a permission prompt or another wait only you can end, shown
-  first;
-- a session whose latest turn **ended** with no later prompt typed by you, ranked by who started
-  that turn (you, then a background task's notification, then the rest), oldest first.
+- **blocked** on a question, a permission prompt or another wait only you can end; or
+- whose latest turn **ended** with no later prompt typed by you, and asks your decision or your
+  move (or has no gist yet, so it is shown until one says otherwise).
 
-A session's declared wait (see "Who owns what") moves a finished turn's card: up to just after
-the blocked ones once what it waited on has come, and down, dimmed and marked "waiting", while it
-still waits on something other than you. A blocked card stays first whatever its session waits on.
+A card leaves when you answer the session or press **Done**; nothing else moves it. The rest is
+counted under the queue ("Also on the Sessions page: 1 waiting on others, 1 FYI"): finished turns
+that only report or wait on others, a session whose declared wait (see "Who owns what") has not
+come, and quota holds. A declared wait that is over puts the card back in the queue; a question
+is yours whatever the session waits on.
+
+The **Sessions** page, next to the inbox, draws the same card for every live session in a fixed
+order (pinned first, then by when the process started), so a session is found where it was. Each
+card carries landmarks for finding your place again: a coloured shape drawn from the session id,
+the directory it works in, and your latest prompt to it. Cards that appeared since the window
+last lost focus are outlined, and the page keeps your scroll place across its reloads. A
+session's own page opens with its card, unfolded.
 
 Each card opens with its **gist**: a line or two on what the session is building, fixing or
 looking into, with a badge for what the card waits on (your decision, your move, waiting on
 others, FYI). A tool-less Haiku run writes it once per card, about $0.002, while a conn page was
-viewed in the last hour; the sessions page shows each session's latest gist on its row.
+viewed in the last hour; the Sessions page shows each session's latest gist on its card.
 
 Each card shows the assistant's text as markdown, the links in it as chips (pull requests with
 their state, Jira keys, Slack threads, documents), and buttons to open the session's terminal,
-mark the card seen or pin the session. A path to a local `.md` file under the config's
+mark the card done or pin the session. A path to a local `.md` file under the config's
 `[files] roots` (a scratchpad brief, a plan) opens the file, rendered, in a pop-up.
 
 With a `[reviews]` section, pull requests someone asked you to approve in the listed Slack
-conversations are inbox cards too, marked apart from sessions and placed after the blocked ones.
+conversations are inbox cards too, marked apart from sessions and placed after them.
 The channels are read through Claude's Slack connector in a shut-in headless run (no shell or
 file tools, no hooks, no transcript), about $0.003 a channel, every five minutes while a conn page
 was viewed in the last hour. Each card is classified once per commit: fixed rules (CI, access
@@ -137,11 +146,11 @@ when it resets (↻3h 5m for the five hours, ↻Fri 15:00 for a week). They are 
 the token Claude Code keeps in `~/.claude/.credentials.json`, through `curl` (which must be
 installed). When a read fails, the last numbers stay, dimmed, with the reason as their title.
 
-**Seen** marks the card you were looking at, not the session: the button posts the moment that
-card appeared. A seen card is dimmed and sorted after the unseen ones but is not removed, and the
-session's next turn end is a new, unseen card.
+**Done** marks the card you were looking at, not the session: the button posts the moment that
+card appeared. A card marked done leaves the inbox and stays on the Sessions page; the session's
+next turn end or wait is a new card, back in the inbox.
 
-An empty inbox says "Nothing is waiting on you" only when every source was read and every session
+An empty inbox says "Nothing needs you." only when every source was read and every session
 could be classified. Otherwise it says what was not read, and a session whose state could not be
 told is counted ("N sessions could not be classified") with a link to `/sessions`, which shows the
 reason for each.

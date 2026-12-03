@@ -59,8 +59,8 @@ it, and write a commit message with the same care (the test does not read it).
 ## The pending rule
 
 A session is pending when its latest turn end has no later human-typed prompt in that session,
-whoever started the turn. The trigger ranks (`Human` above `TaskNotification` above the rest) and
-never filters.
+whoever started the turn. The trigger neither filters nor orders: the inbox holds the cards on the
+human, oldest first (`Claim`, `Place` in `src/model.rs`).
 
 ## Handing work over
 

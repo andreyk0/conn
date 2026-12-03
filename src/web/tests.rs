@@ -28,10 +28,9 @@ use crate::gist::{Ask, Gist, GistError, GistView};
 use crate::jira::WorkItemKey;
 use crate::links::Extractor;
 use crate::model::{
-    ApprovalRow, CardFlag, CardVerdict, FollowFault, FollowFaults, HeldPrompt, InboxEntry,
-    LinkView, Model, Pin, Rank, Reaction, ReviewCard, ReviewsView, ScanProgress, Seen, SessionView,
-    SourceState, StatusSection, Teaser, Titles, WorkItemRow, WorkItemsFailure, WorkItemsFault,
-    WorkItemsView,
+    ApprovalRow, CardEntry, CardFlag, CardVerdict, FollowFault, FollowFaults, HeldPrompt, LinkView,
+    Model, Pin, Reaction, ReviewCard, ReviewsView, ScanProgress, Seen, SessionView, SourceState,
+    StatusSection, Teaser, Titles, WorkItemRow, WorkItemsFailure, WorkItemsFault, WorkItemsView,
 };
 use crate::state::{self, Handle};
 use crate::testutil::{Scratch, ago as at, session_id as sid};
@@ -151,18 +150,18 @@ fn view(session: Session, pending: Option<PendingCard>) -> SessionView {
         links: Vec::new(),
         last_turn_ends: Vec::new(),
         last_activity: Some(at(30)),
+        started_at: Some(at(3600)),
         pin: Pin::Unpinned,
         gist: None,
         session,
     }
 }
 
-fn entry(view: &SessionView, seen: Seen, now_line: Option<&str>) -> InboxEntry {
+fn entry(view: &SessionView, seen: Seen, now_line: Option<&str>) -> CardEntry {
     let card = view.pending.clone().unwrap();
-    InboxEntry {
+    CardEntry {
         session: view.session.id.clone(),
         titles: view.titles.clone(),
-        rank: Rank::of(&card),
         standing: crate::model::Standing::Normal,
         seen,
         now_line: now_line.map(Redacted::of),
@@ -342,7 +341,7 @@ fn fixture() -> Model {
         None,
     );
 
-    model.inbox = vec![
+    model.cards = vec![
         entry(
             &s1,
             Seen::Unseen,
@@ -838,12 +837,15 @@ async fn the_inbox_renders_every_kind_of_card_and_escapes_and_redacts() {
         r#"<body data-write-token="wtk-fedcba9876543210" data-reload>"#,
     );
     assert_lacks(&reply, READ_TOKEN);
-    // Cards in order: blocked, question, finished turn, then the seen one.
+    // Cards in the model's order; the one marked done is not drawn, only counted.
     let order = |needle: &str| reply.body.find(needle).unwrap_or(usize::MAX);
     assert!(order("Plan the migration") < order("Schema question"));
     assert!(order("Schema question") < order("Parser rework"));
-    assert!(order("Parser rework") < order("Build watcher"));
-    assert_has(&reply, r#"class="card seen""#);
+    assert_lacks(&reply, "Build watcher");
+    assert_has(
+        &reply,
+        r#"<p class="muted left">Also on the <a href="/sessions">Sessions page</a>: 1 marked done.</p>"#,
+    );
     // The blocked card.
     assert_has(
         &reply,
@@ -940,12 +942,12 @@ async fn a_body_over_twelve_hundred_characters_collapses_and_keeps_its_text() {
         if let Some(view) = model.sessions.iter_mut().find(|v| v.session.id == id) {
             view.pending.iter_mut().for_each(card);
         }
-        if let Some(entry) = model.inbox.iter_mut().find(|e| e.session == id) {
+        if let Some(entry) = model.cards.iter_mut().find(|e| e.session == id) {
             card(&mut entry.card);
         }
     }
     let site = site("collapse", model, Vec::new()).await;
-    let reply = page(&site, "/").await;
+    let reply = page(&site, "/sessions").await;
     assert_has(&reply, &format!("<div class=\"clip\"><p>{long}</p></div>"));
     assert_has(&reply, "<span class=\"more-open\">more</span>");
     assert_has(&reply, &format!("<p>{exact}</p>"));
@@ -954,7 +956,7 @@ async fn a_body_over_twelve_hundred_characters_collapses_and_keeps_its_text() {
 
 /// A card opens with what its session is about and whom it waits on: the gist escaped, an
 /// earlier gist kept beside the failure that left it, a failure alone said, and the wait
-/// shown before any gist is written.
+/// shown before any gist is written. The Sessions page draws every card, in the inbox or not.
 /// Mutation: drop the `ask` badge, show nothing for a failure, drop the earlier gist when its
 /// card's run failed, or write the gist without escaping it (the `<b>` row goes red).
 #[tokio::test]
@@ -965,7 +967,7 @@ async fn a_card_shows_its_gist_and_whom_it_waits_on() {
         ask: Ask::Others,
     };
     let failure = || GistError::Empty;
-    for entry in &mut model.inbox {
+    for entry in &mut model.cards {
         let (view, ask) = match entry.session.as_str().chars().last() {
             Some('1') => (
                 GistView::Current(gist("Rework the <b>parser</b>")),
@@ -985,7 +987,7 @@ async fn a_card_shows_its_gist_and_whom_it_waits_on() {
         entry.ask = ask;
     }
     let site = site("gist", model, Vec::new()).await;
-    let reply = page(&site, "/").await;
+    let reply = page(&site, "/sessions").await;
     assert_has(
         &reply,
         r#"<p class="gist"><span class="badge ask-others">Waiting on others</span><span class="text">Rework the &lt;b&gt;parser&lt;/b&gt;</span></p>"#,
@@ -1017,8 +1019,14 @@ async fn a_card_says_the_wait_its_session_declared() {
             run,
         })
     };
-    for entry in &mut model.inbox {
+    for entry in &mut model.cards {
         entry.ask = Some(Ask::Act);
+        // A wait places only a finished turn that asks nothing: each card here is one.
+        entry.card = PendingCard::Turn {
+            session: entry.session.clone(),
+            turn: turn_end(600, TurnTrigger::Human, "Carried on."),
+            since: entry.card.since(),
+        };
         entry.standing = match entry.session.as_str().chars().last() {
             Some('1') => release(ReleaseRun::NotStarted),
             Some('2') => release(ReleaseRun::Running),
@@ -1028,8 +1036,13 @@ async fn a_card_says_the_wait_its_session_declared() {
             _ => Standing::Normal,
         };
     }
+    let without_wait = model
+        .cards
+        .iter()
+        .filter(|entry| entry.standing == Standing::Normal)
+        .count();
     let site = site("card-wait", model, Vec::new()).await;
-    let reply = page(&site, "/").await;
+    let reply = page(&site, "/sessions").await;
     assert_has(
         &reply,
         r#"<span class="badge ask-release" title="the session waits for you to run this release">Waits on release: checkout</span>"#,
@@ -1045,24 +1058,21 @@ async fn a_card_says_the_wait_its_session_declared() {
     assert_lacks(&reply, "ghp_0123456789");
     assert_lacks(&reply, "waiting on its own");
     let moves = reply.body.matches("Your move").count();
-    assert_eq!(
-        moves,
-        model_cards(&reply) - 3,
-        "only the cards without a wait"
-    );
+    assert_eq!(moves, without_wait, "only the cards without a wait");
 }
 
-/// How many cards a page shows.
-fn model_cards(reply: &Reply) -> usize {
-    reply.body.matches(r#"<article class="card"#).count()
-}
-
-/// A session row shows the session's latest gist, escaped, and the filter finds the row by it.
-/// Mutation: drop the row's gist, or leave it out of `data-filter`.
+/// A session with no pending card shows the session's latest gist, escaped, and the filter
+/// finds its card by it.
+/// Mutation: drop the gist of a card-less session, or leave it out of `data-filter`.
 #[tokio::test]
-async fn a_session_row_shows_its_gist_and_is_found_by_it() {
+async fn a_session_card_shows_its_gist_and_is_found_by_it() {
     let mut model = fixture();
-    model.sessions[0].gist = Some(Redacted::of("Retry the <i>Slack</i> reader"));
+    let running = model
+        .sessions
+        .iter_mut()
+        .find(|view| view.pending.is_none())
+        .unwrap();
+    running.gist = Some(Redacted::of("Retry the <i>Slack</i> reader"));
     let site = site("row-gist", model, Vec::new()).await;
     let reply = page(&site, "/sessions").await;
     assert_has(
@@ -1132,15 +1142,15 @@ async fn the_map_draws_the_dependencies_and_a_card_for_each_node() {
 }
 
 /// Calm is shown only when every source was read, and the badges say so when not.
-/// Mutation: show "Nothing is waiting on you." whatever the health, drop the stale badge, or
+/// Mutation: show "Nothing needs you." whatever the health, drop the stale badge, or
 /// drop the scanning badge.
 #[tokio::test]
 async fn an_empty_inbox_is_calm_only_if_everything_was_read() {
     let mut model = fixture();
-    model.inbox.clear();
+    model.cards.clear();
     let calm = site("calm", model.clone(), Vec::new()).await;
     let reply = page(&calm, "/").await;
-    assert_has(&reply, "Nothing is waiting on you.");
+    assert_has(&reply, "Nothing needs you.");
 
     model.health.listing = SourceState::Failed {
         at: at(8),
@@ -1153,7 +1163,7 @@ async fn an_empty_inbox_is_calm_only_if_everything_was_read() {
     model.generated_at = at(16);
     let unsure = site("unsure", model, Vec::new()).await;
     let reply = page(&unsure, "/").await;
-    assert_lacks(&reply, "Nothing is waiting on you.");
+    assert_lacks(&reply, "Nothing needs you.");
     assert_has(
         &reply,
         "Nothing is listed, but that is not the same as nothing waiting: listing (failed), transcript scan (3 of 12 read). See the health page.",
@@ -1170,36 +1180,52 @@ async fn an_empty_inbox_is_calm_only_if_everything_was_read() {
     assert_has(&reply, r#"title="as of 16 s ago""#);
 }
 
-/// Mutation: group by anything but the activity, show a dormant session here, or drop the
-/// unknown reason.
+/// The Sessions page is one list of cards in the model's order, ungrouped, with what the
+/// sessions are doing counted above it; every pending card is drawn, in the inbox or not.
+/// Mutation, each ran red: group by activity again (the order changes); show a dormant
+/// session here; drop the unknown reason; leave the done card out.
 #[tokio::test]
-async fn the_sessions_page_groups_by_activity_in_urgency_order() {
+async fn the_sessions_page_lists_every_live_session_as_a_card_in_model_order() {
+    const ID: &str = r#"id="00000000-0000-4000-8000-0000000000"#;
     let site = fixture_site("sessions").await;
     let reply = page(&site, "/sessions").await;
     assert_eq!(reply.status, StatusCode::OK);
-    let order = |needle: &str| reply.body.find(needle).unwrap_or(usize::MAX);
-    assert!(order("<h2>Blocked (2)</h2>") < order("<h2>Watching (1)</h2>"));
-    assert!(order("<h2>Watching (1)</h2>") < order("<h2>Idle (1)</h2>"));
-    assert!(order("<h2>Idle (1)</h2>") < order("<h2>Running (2)</h2>"));
-    assert!(order("<h2>Running (2)</h2>") < order("<h2>Unknown (1)</h2>"));
-    assert_has(&reply, "the listing is unavailable: timed out");
-    assert_has(&reply, "waiting for a permission prompt");
-    assert_has(&reply, r#"<div class="cwd">/home/dev/proj-2</div>"#);
     assert_has(
         &reply,
-        r#"<div class="first">Done with the parser. &lt;script&gt;alert(1)&lt;/script&gt;</div>"#,
+        r#"<p class="muted">2 blocked · 1 watching · 1 idle · 2 running · 1 unknown</p>"#,
     );
+    let ids: Vec<&str> = reply
+        .body
+        .split(r#"<article class="card"#)
+        .skip(1)
+        .filter_map(|card| card.split_once(ID).and_then(|(_, rest)| rest.get(..2)))
+        .collect();
+    assert_eq!(ids, ["01", "03", "02", "04", "05", "06", "07"]);
+    assert_has(&reply, r#"<article class="card done""#);
+    assert_has(&reply, "the listing is unavailable: timed out");
+    assert_has(
+        &reply,
+        "Waiting for a permission prompt: open the terminal.",
+    );
+    assert_has(&reply, r#"<div class="cwd">/home/dev/proj-2</div>"#);
+    // A session at work, with no card, names where it works once.
+    assert_eq!(card_of(&reply.body, 5).matches(r#"class="cwd""#).count(), 1);
     assert_lacks(&reply, "Old &lt;b&gt;work");
 }
 
-/// The row of session `n` on a list page: from its link to the start of the next row.
+/// The row or card of session `n` on a list page: from its link to the start of the next row
+/// or card.
 fn row_of(body: &str, n: u8) -> &str {
     let link =
         format!(r#"<a class="name" href="/sessions/00000000-0000-4000-8000-0000000000{n:02}""#);
     let start = body.find(&link).unwrap();
     let rest = body.get(start..).unwrap();
-    rest.get(..rest.find(r#"<div class="row""#).unwrap_or(rest.len()))
-        .unwrap()
+    let end = [r#"<div class="row""#, r#"<article class="card"#]
+        .into_iter()
+        .filter_map(|next| rest.find(next))
+        .min()
+        .unwrap_or(rest.len());
+    rest.get(..end).unwrap()
 }
 
 /// A session running in a terminal gets "Open terminal", with its resume command kept for a
@@ -1296,13 +1322,13 @@ async fn every_page_takes_a_running_session_to_its_terminal_and_the_rest_to_resu
     let mut model = fixture();
     // Session 6's process cannot be told: its card offers the resume command, not the button.
     let mut card6 = model
-        .inbox
+        .cards
         .iter()
         .find(|e| e.session == sid(2))
         .unwrap()
         .clone();
     card6.session = sid(6);
-    model.inbox.push(card6);
+    model.cards.push(card6);
     let site = site("reach", model, Vec::new()).await;
 
     let running = page(&site, "/sessions/00000000-0000-4000-8000-000000000002").await;
@@ -1311,6 +1337,14 @@ async fn every_page_takes_a_running_session_to_its_terminal_and_the_rest_to_resu
     let unknown = page(&site, "/sessions/00000000-0000-4000-8000-000000000006").await;
     assert_lacks(&unknown, BUTTON);
     assert_has(&unknown, SHOWN_RESUME);
+    // The card's head says why its state is unknown; the page does not say it again.
+    assert_eq!(
+        unknown
+            .body
+            .matches("the listing is unavailable: timed out")
+            .count(),
+        1
+    );
 
     let inbox = page(&site, "/").await;
     let card6 = inbox
@@ -1330,15 +1364,30 @@ async fn every_page_takes_a_running_session_to_its_terminal_and_the_rest_to_resu
     assert_has(&search, SHOWN_RESUME);
 }
 
-/// Mutation: render the turn ends oldest first, drop the cap, or drop a link chip.
+/// The session's page opens with its card, whole, and lists below it only the turn ends the
+/// card does not already show.
+/// Mutation, each ran red: draw the card after the earlier turn ends; list the card's own turn
+/// again among them; fold the card's text behind "more"; drop a link chip.
 #[tokio::test]
-async fn a_session_page_shows_its_turn_ends_newest_first_and_its_resume_command() {
+async fn a_session_page_opens_with_its_whole_card_then_its_earlier_turn_ends() {
     let site = fixture_site("session").await;
     let reply = page(&site, "/sessions/00000000-0000-4000-8000-000000000002").await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert!(reply.body.find("Done with the parser.") < reply.body.find("Earlier turn text."));
-    assert_has(&reply, "Ended 5 min ago after a task notification (");
-    assert_has(&reply, "Ended 15 min ago after your prompt (");
+    let card = reply.body.find(r#"<article class="card""#).unwrap();
+    let earlier = reply.body.find("<h2>Earlier turn ends</h2>").unwrap();
+    assert!(card < earlier, "{}", reply.body);
+    assert_eq!(reply.body.matches("Done with the parser.").count(), 1);
+    assert!(reply.body.find("Done with the parser.").unwrap() < earlier);
+    assert_lacks(&reply, "Ended 5 min ago");
+    assert_lacks(&reply, r#"class="more""#);
+    assert_has(&reply, "Turn ended after a task notification.");
+    assert!(
+        reply
+            .body
+            .find("Ended 15 min ago after your prompt (")
+            .unwrap()
+            > earlier
+    );
     assert_has(&reply, r#"<span class="badge idle">Idle · 5 min</span>"#);
     assert_has(
         &reply,
@@ -1346,6 +1395,92 @@ async fn a_session_page_shows_its_turn_ends_newest_first_and_its_resume_command(
     );
     assert_has(&reply, "browse/ABC-123");
     assert_lacks(&reply, SECRET);
+}
+
+/// The inbox holds only what is on the human; the rest is counted under it, by why it left, in
+/// the order of `Left`, and drawn on the Sessions page, where only a card still in the inbox's
+/// queue has a Done button.
+/// Mutation, each ran red: keep an FYI card in the inbox; count the done card as FYI; swap the
+/// footer's order; give the Sessions page's FYI card a Done button.
+#[tokio::test]
+async fn the_inbox_keeps_only_what_is_on_you_and_counts_the_rest() {
+    let mut model = fixture();
+    let fyi = model
+        .cards
+        .iter_mut()
+        .find(|entry| entry.session == sid(2))
+        .unwrap();
+    fyi.ask = Some(Ask::Nothing);
+    let site = site("footer", model, Vec::new()).await;
+    let inbox = page(&site, "/").await;
+    assert_lacks(&inbox, r#"id="00000000-0000-4000-8000-000000000002""#);
+    assert_has(&inbox, r#"id="00000000-0000-4000-8000-000000000001""#);
+    assert_has(
+        &inbox,
+        r#"<p class="muted left">Also on the <a href="/sessions">Sessions page</a>: 1 FYI, 1 marked done.</p>"#,
+    );
+    assert!(card_of(&inbox.body, 1).contains(">Done</button>"));
+
+    let sessions = page(&site, "/sessions").await;
+    assert!(card_of(&sessions.body, 1).contains(">Done</button>"));
+    assert!(!card_of(&sessions.body, 2).contains(">Done</button>"));
+    assert!(!card_of(&sessions.body, 4).contains(">Done</button>"));
+}
+
+/// Every card carries its session's mark and the human's latest prompt to it, the landmarks
+/// that place a card before its text is read; a session with no prompt has no such line.
+/// Mutation, each ran red: take the first prompt instead of the latest; drop the mark from the
+/// card head; draw the line with no prompt held.
+#[tokio::test]
+async fn a_card_carries_its_mark_and_your_latest_prompt() {
+    let mut model = fixture();
+    let held = |secs: i64, text: &str| HeldPrompt {
+        at: at(secs),
+        text: Redacted::of(text),
+    };
+    model.prompts.insert(
+        sid(2),
+        Arc::from(vec![
+            held(1_200, "Start on the parser"),
+            held(600, "Now handle the escapes"),
+        ]),
+    );
+    let site = site("asked", model, Vec::new()).await;
+    let inbox = page(&site, "/").await;
+    let card2 = card_of(&inbox.body, 2);
+    assert!(
+        card2.contains(r#"<span class="muted">You, 10 min ago: </span>Now handle the escapes"#),
+        "{card2}"
+    );
+    assert!(!card2.contains("Start on the parser"), "{card2}");
+    assert!(
+        card2.contains(r#"<div class="card-head"><svg class="mark hue-"#),
+        "{card2}"
+    );
+    assert!(!card_of(&inbox.body, 1).contains("You, "));
+}
+
+/// The session's page draws its card's text whole; a list folds a long one behind "more".
+/// Mutation: give the session page `Fold::Folded`, or the Sessions page `Fold::Whole`.
+#[tokio::test]
+async fn a_session_page_draws_its_card_unfolded() {
+    let mut model = fixture();
+    let long = "A long line of the finished turn. ".repeat(80);
+    let entry = model
+        .cards
+        .iter_mut()
+        .find(|entry| entry.session == sid(2))
+        .unwrap();
+    let PendingCard::Turn { turn, .. } = &mut entry.card else {
+        panic!("session 2's card is a turn");
+    };
+    turn.text = AssistantText::of(&long);
+    let site = site("whole", model, Vec::new()).await;
+    let own = page(&site, "/sessions/00000000-0000-4000-8000-000000000002").await;
+    assert_lacks(&own, "more-toggle");
+    assert_has(&own, "A long line of the finished turn.");
+    let sessions = page(&site, "/sessions").await;
+    assert!(card_of(&sessions.body, 2).contains("more-toggle"));
 }
 
 /// The inbox card of session `n` in a page's `body`.
@@ -1836,11 +1971,11 @@ async fn a_refused_usage_read_says_when_the_next_one_is() {
 #[tokio::test]
 async fn unclassified_sessions_are_never_calm() {
     let mut model = fixture();
-    model.inbox.clear();
+    model.cards.clear();
     model.unknown_sessions = 2;
     let many = site("unknown-many", model.clone(), Vec::new()).await;
     let reply = page(&many, "/").await;
-    assert_lacks(&reply, "Nothing is waiting on you.");
+    assert_lacks(&reply, "Nothing needs you.");
     assert_has(
         &reply,
         r#"Nothing is listed, but that is not the same as nothing waiting: <a href="/sessions">2 sessions could not be classified</a>. See the health page."#,
@@ -2078,7 +2213,7 @@ async fn card_text_is_markdown_and_refused_links_are_counted() {
             turn.text = AssistantText::of(text);
         }
     };
-    if let Some(entry) = model.inbox.iter_mut().find(|e| e.session == sid(2)) {
+    if let Some(entry) = model.cards.iter_mut().find(|e| e.session == sid(2)) {
         card(&mut entry.card);
     }
     let site = site("markdown", model, Vec::new()).await;
@@ -2104,7 +2239,7 @@ async fn card_text_is_markdown_and_refused_links_are_counted() {
 /// The card whose body text has `text`, in a model that was read completely, and its page.
 async fn page_with_card_text(label: &str, text: &str) -> Reply {
     let mut model = fixture();
-    if let Some(entry) = model.inbox.iter_mut().find(|e| e.session == sid(2))
+    if let Some(entry) = model.cards.iter_mut().find(|e| e.session == sid(2))
         && let PendingCard::Turn { turn, .. } = &mut entry.card
     {
         turn.text = AssistantText::of(text);
@@ -2157,8 +2292,9 @@ async fn a_turn_end_on_the_session_page_has_its_own_link_note() {
         .iter_mut()
         .find(|view| view.session.id == sid(2))
         .unwrap();
-    view.last_turn_ends[0].text = AssistantText::of("See [the guide](docs/guide.md).");
-    view.last_turn_ends[1].text = AssistantText::of("Nothing to link.");
+    // The newest is on the card; the earlier one is listed under it.
+    view.last_turn_ends[0].text = AssistantText::of("Nothing to link.");
+    view.last_turn_ends[1].text = AssistantText::of("See [the guide](docs/guide.md).");
     let site = site("linknote-session", model, Vec::new()).await;
     let reply = page(&site, "/sessions/00000000-0000-4000-8000-000000000002").await;
     assert_eq!(
@@ -2698,7 +2834,10 @@ async fn a_grant_request_is_parsed_and_refused_without_pam() {
 // --- navigation, search and work items ---
 
 /// The header's entries, in the order the page promises.
-/// Mutation: swap `Work items` and `Search` in `Nav::ALL` (ran red).
+/// The Sessions page sits beside the inbox: it is where the human looks once the queue is
+/// empty.
+/// Mutation: swap `Work items` and `Search` in `Nav::ALL` (ran red); put Sessions back after
+/// Owners.
 #[tokio::test]
 async fn the_nav_lists_every_page_in_order() {
     let site = fixture_site("nav").await;
@@ -2706,8 +2845,8 @@ async fn the_nav_lists_every_page_in_order() {
     assert_has(
         &reply,
         concat!(
-            r#"<a href="/">Inbox (3)</a><a href="/followups">Follow-ups</a>"#,
-            r#"<a href="/owners">Owners</a><a href="/sessions">Sessions</a>"#,
+            r#"<a href="/">Inbox (3)</a><a href="/sessions">Sessions</a>"#,
+            r#"<a href="/followups">Follow-ups</a><a href="/owners">Owners</a>"#,
             r#"<a href="/dormant">Dormant</a><a href="/map">Map</a>"#,
             r#"<a href="/work-items">Work items</a><a href="/approvals">Approvals</a>"#,
             r#"<a href="/search">Search</a><a href="/health" class="active">Health</a>"#,
@@ -3122,12 +3261,15 @@ async fn the_card_pin_pins_and_unpins_and_shows_which() {
         )
     };
     let two = pinned.as_str();
-    assert_has(
-        &reply,
-        &format!(
-            r#"<article class="card pinned" id="{two}">{}"#,
-            toggle("unpin", two, "Unpin", "true")
-        ),
+    let card = reply
+        .body
+        .split_once(&format!(r#"<article class="card pinned" id="{two}""#))
+        .map(|(_, card)| card)
+        .unwrap();
+    let first_child = card.get(card.find("<div").unwrap()..).unwrap();
+    assert!(
+        first_child.starts_with(&toggle("unpin", two, "Unpin", "true")),
+        "{first_child}"
     );
     let one = sid(1);
     assert_has(&reply, &toggle("pin", one.as_str(), "Pin", "false"));
@@ -3199,8 +3341,8 @@ async fn pinned_dormant_sessions_head_the_dormant_page_and_every_row_has_a_pin()
     let sessions = page(&site, "/sessions").await;
     assert_eq!(
         sessions.body.matches(r#"<div class="pin-toggle">"#).count(),
-        sessions.body.matches(r#"<div class="row"#).count(),
-        "one pin per live row"
+        sessions.body.matches(r#"<article class="card"#).count(),
+        "one pin per live card"
     );
     assert_has(&sessions, r#"action="/pin""#);
 }
@@ -3685,13 +3827,13 @@ fn review_card(pr: &str, title: &str) -> ReviewCard {
     }
 }
 
-/// A review card sits after the unseen blocked sessions and before every other card, is
-/// counted in the inbox number, links the pull request and the message, and escapes the
-/// request's text; a failed read says so where the cards would be.
-/// Mutation: render the review section before the blocked cards or after the rest, or leave
-/// the cards out of the count (the number stays 3).
+/// A review card sits after the session cards on the human, is counted in the inbox number,
+/// links the pull request and the message, and escapes the request's text; a failed read says
+/// so where the cards would be.
+/// Mutation: render the review section before the session cards, or leave the cards out of
+/// the count (the number stays 3).
 #[tokio::test]
-async fn review_requests_are_inbox_cards_after_the_blocked_sessions() {
+async fn review_requests_are_inbox_cards_after_the_session_cards() {
     let mut model = fixture();
     model.reviews = ReviewsView::Listed {
         read_at: at(60),
@@ -3729,12 +3871,9 @@ async fn review_requests_are_inbox_cards_after_the_blocked_sessions() {
     );
     let position = |needle: &str| reply.body.find(needle).unwrap();
     let blocked = position(r#"id="00000000-0000-4000-8000-000000000001""#);
-    let review = position(r#"<article class="card review">"#);
     let turn = position(r#"id="00000000-0000-4000-8000-000000000002""#);
-    assert!(
-        blocked < review && review < turn,
-        "{blocked} {review} {turn}"
-    );
+    let review = position(r#"<article class="card review">"#);
+    assert!(blocked < turn && turn < review, "{blocked} {turn} {review}");
 
     let mut failed = fixture();
     failed.reviews = ReviewsView::Failed {
@@ -3950,9 +4089,9 @@ async fn an_untitled_session_is_named_by_its_first_prompt_then_its_id() {
     );
     assert_has(
         &reply,
-        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000b" title="00000000">00000000</a></strong> <span class="badge"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000b" title="00000000">00000000</a></h2><span class="badge"#,
     );
-    assert_has(&reply, r#">Parser rework</a></strong> <span class="badge"#);
+    assert_has(&reply, r#">Parser rework</a></h2><span class="badge"#);
     // The session's own page names it the same way, without a link and uncut.
     let own = page(&site, &format!("/sessions/{}", sid(10))).await;
     assert_has(
@@ -4035,20 +4174,24 @@ async fn an_untitled_session_is_named_by_the_first_ticket_it_owns() {
     );
     assert_has(
         &reply,
-        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000b" title="Topic from Claude Code">Topic from Claude Code</a></strong>"#,
+        r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000b" title="Topic from Claude Code">Topic from Claude Code</a></h2>"#,
     );
     assert_has(
         &reply,
         r#"<a class="name" href="/sessions/00000000-0000-4000-8000-00000000000c" title="the first prompt">the first prompt</a> <span class="muted after">00000000</span>"#,
     );
-    assert_has(&reply, r#">Parser rework</a></strong> <span class="badge"#);
+    assert_has(&reply, r#">Parser rework</a></h2><span class="badge"#);
     assert_lacks(&reply, "Claimed second</a>");
     assert_lacks(&reply, "Never the name</a>");
 
     let own = page(&site, &format!("/sessions/{}", sid(10))).await;
     assert_has(
         &own,
-        r#"<h2>Rotate the signing keys <span class="muted">ABC-200</span></h2><ul class="about"><li><a href="https://example.atlassian.net/browse/ABC-200" target="_blank" rel="noopener noreferrer">ABC-200</a> Rotate the signing keys<div class="clamp muted">Tokens: [redacted] and more…</div></li><li><a href="https://example.atlassian.net/browse/ABC-100" target="_blank" rel="noopener noreferrer">ABC-100</a> Claimed second<div class="clamp muted">Tokens: [redacted] and more…</div></li><li class="muted">Claude Code calls it: Key rotation topic</li></ul>"#,
+        r#"</article><ul class="about"><li><a href="https://example.atlassian.net/browse/ABC-200" target="_blank" rel="noopener noreferrer">ABC-200</a> Rotate the signing keys<div class="clamp muted">Tokens: [redacted] and more…</div></li><li><a href="https://example.atlassian.net/browse/ABC-100" target="_blank" rel="noopener noreferrer">ABC-100</a> Claimed second<div class="clamp muted">Tokens: [redacted] and more…</div></li><li class="muted">Claude Code calls it: Key rotation topic</li></ul>"#,
+    );
+    assert_has(
+        &own,
+        r#"<h2>Rotate the signing keys <span class="muted">ABC-200</span></h2><article class="card""#,
     );
     let ai_named = page(&site, &format!("/sessions/{}", sid(11))).await;
     assert_lacks(&ai_named, "Claude Code calls it");

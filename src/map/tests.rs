@@ -80,7 +80,7 @@ fn build_of(
         now: secs(0),
         sessions,
         dormant,
-        inbox: &[],
+        cards: &[],
         work_items,
         home: Some(Path::new("/home/dev")),
     })
@@ -133,12 +133,13 @@ fn a_session_in_play_is_on_the_map_whatever_its_age() {
     assert!(!on_map(&old, Motion::Dormant, secs(0)));
 }
 
-/// What a session is doing: a wait on the user first, then what its card asks, then its
+/// What a session is doing: a wait on the user first, then what its card claims, then its
 /// process. Written out from the rules on [`Motion`].
-/// Mutation: let the process outrank the card (row 3), read a card with no ask yet as idle
+/// Mutation: let the process outrank the card (row 3), read a card on the human as idle
 /// (row 4), or leave an FYI card's dormant session dormant (row 6).
 #[test]
 fn motion_is_the_wait_on_the_user_then_the_card_then_the_process() {
+    use Elsewhere::{Others, QuotaHold, Release, Report};
     let idle = Activity::Idle {
         ended_at: ago(30),
         listing: ListingStatus::Seen,
@@ -152,77 +153,29 @@ fn motion_is_the_wait_on_the_user_then_the_card_then_the_process() {
         last_seen: ago(60),
         background: Some(state),
     };
-    let card = |ask| Card::Pending { ask };
+    let elsewhere = |why| Some(Claim::Elsewhere(why));
     let rows = [
-        (background(BgState::Failed), Card::None, Motion::Dormant),
-        (background(BgState::Working), Card::None, Motion::Dormant),
-        (running.clone(), card(Some(Ask::Decide)), Motion::Blocked),
-        (idle.clone(), card(None), Motion::Blocked),
-        (
-            idle.clone(),
-            card(Some(Ask::Others)),
-            Motion::WaitingOnOthers,
-        ),
-        (gone.clone(), card(Some(Ask::Nothing)), Motion::Idle),
-        (idle.clone(), Card::ForRelease, Motion::AwaitingRelease),
-        (running, card(Some(Ask::Nothing)), Motion::Moving),
-        (idle, Card::None, Motion::Idle),
-        (gone, Card::None, Motion::Dormant),
+        (background(BgState::Failed), None, Motion::Dormant),
+        (background(BgState::Working), None, Motion::Dormant),
+        (running.clone(), Some(Claim::OnYou), Motion::Blocked),
+        (idle.clone(), Some(Claim::OnYou), Motion::Blocked),
+        (idle.clone(), elsewhere(Others), Motion::WaitingOnOthers),
+        (gone.clone(), elsewhere(Report), Motion::Idle),
+        (idle.clone(), elsewhere(Release), Motion::AwaitingRelease),
+        (running.clone(), elsewhere(Report), Motion::Moving),
+        (running, elsewhere(QuotaHold), Motion::Moving),
+        (idle, None, Motion::Idle),
+        (gone, None, Motion::Dormant),
         (
             Activity::Unknown {
                 reason: Redacted::of("no listing"),
             },
-            Card::None,
+            None,
             Motion::Unknown,
         ),
     ];
     for (row, (activity, card, expected)) in rows.into_iter().enumerate() {
         assert_eq!(motion_of(&activity, card), expected, "row {}", row + 1);
-    }
-}
-
-/// The wait a card's session declared outranks the gist's reading of the card: a release
-/// nobody runs is the user's release, one under way or any other wait is someone else's; with
-/// no wait the gist's ask stands.
-/// Mutation: let the gist's ask win over the wait, or read a running release as the user's.
-#[test]
-fn a_cards_wait_outranks_its_gist() {
-    use crate::ledger::Slug;
-    use crate::model::{ReleaseRun, Standing, Waiting};
-    let release = |run| {
-        Standing::Waiting(Waiting::Release {
-            rollout: Slug::parse("checkout").unwrap(),
-            run,
-        })
-    };
-    let rows = [
-        (release(ReleaseRun::NotStarted), Card::ForRelease),
-        (
-            release(ReleaseRun::Running),
-            Card::Pending {
-                ask: Some(Ask::Others),
-            },
-        ),
-        (
-            Standing::Waiting(Waiting::Other {
-                on: "a review".to_owned(),
-            }),
-            Card::Pending {
-                ask: Some(Ask::Others),
-            },
-        ),
-        (
-            Standing::Normal,
-            Card::Pending {
-                ask: Some(Ask::Act),
-            },
-        ),
-    ];
-    for (row, (standing, expected)) in rows.into_iter().enumerate() {
-        let mut entry = crate::testutil::inbox_entry(1, crate::testutil::turn_card(1, secs(0)));
-        entry.ask = Some(Ask::Act);
-        entry.standing = standing;
-        assert_eq!(Card::of(&entry), expected, "row {}", row + 1);
     }
 }
 

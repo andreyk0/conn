@@ -5,7 +5,7 @@
 //! swaps it in; the only file the model reads back that the user's actions wrote is
 //! `seen.json`.
 //!
-//! **Calm is never shown by default.** An empty [`Model::inbox`] means nothing is pending
+//! **Calm is never shown by default.** An empty [`Model::inbox`] means nothing waits on you
 //! only if [`Health`] says every source was read: a source that failed is
 //! [`SourceState::Failed`], a source not yet read is [`SourceState::NeverRead`], a file nothing
 //! has written is [`SourceState::NeverWritten`], and a transcript set still being scanned is
@@ -14,7 +14,8 @@
 //!
 //! **A blocked session is a card.** A session stopped on a question, a permission prompt or any
 //! other wait the harness owns has a [`PendingCard::Blocked`] or [`PendingCard::Asked`] card, and
-//! the inbox ranks it first.
+//! the inbox shows it whatever its gist or its declared wait says, until it is marked done; a
+//! quota hold, which nothing the human does ends, is counted instead.
 
 pub mod followups;
 mod reviews;
@@ -46,7 +47,7 @@ use crate::ledger::Slug;
 use crate::map::WorkMap;
 use crate::types::{
     ActivityKind, Instant, Link, PendingCard, ResumeCommand, ResumeUnavailable, SafeUrl, Session,
-    SessionId, TurnEnd, TurnTrigger, WaitingFor,
+    SessionId, TurnEnd, WaitingFor,
 };
 use crate::util::redact::Redacted;
 
@@ -55,9 +56,12 @@ use crate::util::redact::Redacted;
 pub struct Model {
     pub generated_at: Instant,
     pub health: Health,
-    /// One entry per pending card, the one to look at first first.
-    pub inbox: Vec<InboxEntry>,
-    /// Live, parked and unclassifiable sessions, the most urgent first.
+    /// One entry per pending card, the one waiting longest first; [`Model::inbox`] is those
+    /// on the human.
+    pub cards: Vec<CardEntry>,
+    /// Live, parked and unclassifiable sessions in a fixed order: pinned first, in pin order,
+    /// then in the order their processes started, so a session keeps its place while it
+    /// lives and a new one joins at the end.
     pub sessions: Vec<SessionView>,
     /// Sessions with a transcript and no process, the most recent first.
     pub dormant: Vec<SessionView>,
@@ -291,6 +295,8 @@ pub struct SessionView {
     pub last_turn_ends: Vec<TurnEnd>,
     /// The latest sign of life in any source.
     pub last_activity: Option<Instant>,
+    /// When its process started, from the listing or the registry; `None` when neither says.
+    pub started_at: Option<Instant>,
     pub pin: Pin,
     /// The latest gist written for the session, whichever of its cards it was for.
     pub gist: Option<Redacted<String>>,
@@ -326,39 +332,14 @@ pub struct LinkView {
     pub pr: Option<Reading>,
 }
 
-/// Whether the human has marked a card's session seen since the card appeared.
+/// Whether the human has marked the card done since it appeared (stored as "seen").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Seen {
     Unseen,
     Seen,
 }
 
-/// How urgently a card asks for a look: lower sorts first.
-///
-/// A blocked session comes before any finished turn, a quota hold after every other blocked
-/// one; of finished turns, one the human
-/// started comes before one a background task's notification started, and both before any
-/// other trigger. The trigger ranks and never filters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Tier {
-    Blocked,
-    /// A wait for the usage quota to reset: blocked, but nothing the human does ends it.
-    QuotaHold,
-    Human,
-    TaskNotification,
-    Other,
-}
-
-/// The sort key of an inbox entry: its [`Tier`], then the oldest `since` first.
-///
-/// Built only by [`Rank::of`], from the card, so a rank always matches its card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Rank {
-    tier: Tier,
-    since: Instant,
-}
-
-/// Where a card's session stands in the coordination ledger, for the inbox's order.
+/// Where a card's session stands in the coordination ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitStanding {
     /// It declared no wait.
@@ -386,46 +367,25 @@ pub enum ReleaseRun {
     Running,
 }
 
-/// What a card needs from the human now, which orders the inbox before [`Rank`] does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Band {
-    /// Blocked on the human, or a finished turn whose session's wait is over.
-    Now,
-    Normal,
-    /// A finished turn of a session that waits on something other than the human now.
-    Waiting,
-}
-
-/// A card's [`Band`], with what its session waits on when that is what places it.
+/// Whether the ledger places a card: a wait the session declared places only a finished turn,
+/// since a question or a block is on the human, or the quota, whatever the session waits on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {
-    Now,
+    /// The ledger does not place it: a question or a block, a session with no wait, or a ledger
+    /// not read yet.
     Normal,
+    /// A finished turn whose session's wait is over: it has something to do.
+    Over,
+    /// A finished turn of a session that waits on something other than the human now.
     Waiting(Waiting),
 }
 
 impl Standing {
-    /// A blocked card needs the human whatever the session waits on; a wait moves only a
-    /// finished turn, up when it is over and down while it lasts.
-    pub fn of(rank: Rank, wait: WaitStanding) -> Self {
-        match (rank.tier, wait) {
-            (Tier::Blocked, _)
-            | (Tier::Human | Tier::TaskNotification | Tier::Other, WaitStanding::Over) => Self::Now,
-            (Tier::QuotaHold, _)
-            | (Tier::Human | Tier::TaskNotification | Tier::Other, WaitStanding::None) => {
-                Self::Normal
-            }
-            (Tier::Human | Tier::TaskNotification | Tier::Other, WaitStanding::Waiting(on)) => {
-                Self::Waiting(on)
-            }
-        }
-    }
-
-    pub const fn band(&self) -> Band {
-        match self {
-            Self::Now => Band::Now,
-            Self::Normal => Band::Normal,
-            Self::Waiting(_) => Band::Waiting,
+    pub fn of(card: &PendingCard, wait: WaitStanding) -> Self {
+        match (Decider::of(card), wait) {
+            (Decider::Kind(_), _) | (Decider::Turn, WaitStanding::None) => Self::Normal,
+            (Decider::Turn, WaitStanding::Over) => Self::Over,
+            (Decider::Turn, WaitStanding::Waiting(on)) => Self::Waiting(on),
         }
     }
 
@@ -433,61 +393,107 @@ impl Standing {
     pub const fn waiting(&self) -> Option<&Waiting> {
         match self {
             Self::Waiting(on) => Some(on),
-            Self::Now | Self::Normal => None,
+            Self::Over | Self::Normal => None,
         }
     }
 }
 
-impl Rank {
-    pub fn of(card: &PendingCard) -> Self {
+/// What decides where a card goes: its kind alone, or, for a finished turn that ends on no
+/// question, the session's declared wait and then the gist. The one statement of which cards a
+/// declared wait can place, read by both [`Standing::of`] and [`Claim::of`].
+enum Decider {
+    Kind(Claim),
+    Turn,
+}
+
+impl Decider {
+    /// A quota hold is nobody's to end; a question, open or ending a turn, and any other block
+    /// are the human's whatever the session declared it waits on.
+    const fn of(card: &PendingCard) -> Self {
         match card {
             PendingCard::Blocked {
                 on: WaitingFor::QuotaHold,
-                since,
                 ..
-            } => Self {
-                tier: Tier::QuotaHold,
-                since: *since,
-            },
-            PendingCard::Asked { since, .. } | PendingCard::Blocked { since, .. } => Self {
-                tier: Tier::Blocked,
-                since: *since,
-            },
-            PendingCard::Turn { turn, since, .. } => Self {
-                tier: match turn.trigger {
-                    TurnTrigger::Human => Tier::Human,
-                    TurnTrigger::TaskNotification => Tier::TaskNotification,
-                    TurnTrigger::Peer
-                    | TurnTrigger::Scheduled
-                    | TurnTrigger::Coordinator
-                    | TurnTrigger::AutoContinuation
-                    | TurnTrigger::LocalCommand
-                    | TurnTrigger::CompactionSummary
-                    | TurnTrigger::Unknown(_) => Tier::Other,
-                },
-                since: *since,
-            },
+            } => Self::Kind(Claim::Elsewhere(Elsewhere::QuotaHold)),
+            PendingCard::Asked { .. }
+            | PendingCard::Blocked { .. }
+            | PendingCard::Turn {
+                turn: TurnEnd { asked: Some(_), .. },
+                ..
+            } => Self::Kind(Claim::OnYou),
+            PendingCard::Turn { .. } => Self::Turn,
         }
-    }
-
-    pub const fn tier(&self) -> Tier {
-        self.tier
-    }
-
-    pub const fn since(&self) -> Instant {
-        self.since
     }
 }
 
-/// One card in the inbox.
+/// Whether a card asks the human for something now, which is what puts it in the inbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claim {
+    /// Blocked on the human or asking them a question; a finished turn whose declared wait is
+    /// over; or, with no declared wait, a turn whose gist names a decision or a move or is not
+    /// written yet: a summariser that has not read the card, or misreads it, errs towards
+    /// showing it.
+    OnYou,
+    /// Nothing the human does now moves it; the Sessions page shows it, the inbox counts it.
+    Elsewhere(Elsewhere),
+}
+
+/// Why a card is not the human's to act on now. Declared in the order the inbox counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Elsewhere {
+    /// The session waits for a release only the human runs, and nobody runs it yet: the
+    /// human's, but often not today.
+    Release,
+    /// The session waits on other people, a running release, another session or a time, as
+    /// its gist reads it or as the wait it declared says.
+    Others,
+    /// The card only reports.
+    Report,
+    /// The session waits for the usage quota to reset.
+    QuotaHold,
+}
+
+impl Claim {
+    /// The card's kind decides first: a quota hold is nobody's to end, and a question, open or
+    /// ending a turn, or any other block is the human's whatever the session declared it waits
+    /// on. For any other finished turn the ledger's placement decides next, since the session
+    /// declared its wait itself; then what its gist asks.
+    pub const fn of(card: &PendingCard, standing: &Standing, ask: Option<Ask>) -> Self {
+        match Decider::of(card) {
+            Decider::Kind(claim) => claim,
+            Decider::Turn => Self::of_turn(standing, ask),
+        }
+    }
+
+    const fn of_turn(standing: &Standing, ask: Option<Ask>) -> Self {
+        match (standing, ask) {
+            (Standing::Over, _) | (Standing::Normal, None | Some(Ask::Decide | Ask::Act)) => {
+                Self::OnYou
+            }
+            (
+                Standing::Waiting(Waiting::Release {
+                    run: ReleaseRun::NotStarted,
+                    ..
+                }),
+                _,
+            ) => Self::Elsewhere(Elsewhere::Release),
+            (Standing::Waiting(_), _) | (Standing::Normal, Some(Ask::Others)) => {
+                Self::Elsewhere(Elsewhere::Others)
+            }
+            (Standing::Normal, Some(Ask::Nothing)) => Self::Elsewhere(Elsewhere::Report),
+        }
+    }
+}
+
+/// One pending card: a session's turn end, question or wait that no later prompt answered.
 #[derive(Debug, Clone)]
-pub struct InboxEntry {
+pub struct CardEntry {
     pub session: SessionId,
     pub titles: Titles,
     pub card: PendingCard,
-    pub rank: Rank,
-    /// Set from the ledger when the inbox is ordered; [`Standing::Normal`] before.
+    /// Set from the ledger once it is read; [`Standing::Normal`] before.
     pub standing: Standing,
+    /// Marked done by the human: whatever it asked, the inbox no longer shows it.
     pub seen: Seen,
     /// The turn end before the pending one (for a question: the latest turn end), redacted
     /// and then cut to [`NOW_LINE_CHARS`], as context for what the card is about.
@@ -497,6 +503,30 @@ pub struct InboxEntry {
     pub gist: GistView,
     /// What the card waits for; `None` until the card or its gist says.
     pub ask: Option<Ask>,
+}
+
+impl CardEntry {
+    pub const fn claim(&self) -> Claim {
+        Claim::of(&self.card, &self.standing, self.ask)
+    }
+
+    /// Where it is shown: in the inbox while it is the human's now and not marked done.
+    pub const fn place(&self) -> Place {
+        match (self.claim(), self.seen) {
+            (Claim::OnYou, Seen::Unseen) => Place::Inbox,
+            (Claim::OnYou, Seen::Seen) => Place::Done,
+            (Claim::Elsewhere(why), _) => Place::Elsewhere(why),
+        }
+    }
+}
+
+/// Where a card is shown: the inbox, or only the Sessions page and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Inbox,
+    /// The human's, and marked done.
+    Done,
+    Elsewhere(Elsewhere),
 }
 
 /// How much of the earlier turn end the inbox shows.
@@ -540,7 +570,7 @@ impl Model {
                 reviews: None,
                 gists: SourceState::NeverRead,
             },
-            inbox: Vec::new(),
+            cards: Vec::new(),
             sessions: Vec::new(),
             dormant: Vec::new(),
             unknown_sessions: 0,
@@ -555,6 +585,18 @@ impl Model {
             saves: crate::saves::SavesView::default(),
             pam: None,
         }
+    }
+
+    /// The cards on the human, the one waiting longest first: the inbox.
+    pub fn inbox(&self) -> impl Iterator<Item = &CardEntry> {
+        self.cards
+            .iter()
+            .filter(|entry| entry.place() == Place::Inbox)
+    }
+
+    /// The pending card of `id`, if it has one.
+    pub fn card(&self, id: &SessionId) -> Option<&CardEntry> {
+        self.cards.iter().find(|entry| entry.session == *id)
     }
 
     pub fn session(&self, id: &SessionId) -> Option<&SessionView> {
@@ -576,12 +618,12 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    //! The inbox order, with hand-picked instants: blocked first; then `Human`, then
-    //! `TaskNotification`, then everything else; then oldest first; and equal ranks tie.
+    //! Which cards are the human's: tables over every kind of card, ledger placement and ask,
+    //! each expected placement written out by hand.
 
     use super::*;
     use crate::testutil::{asked as the_question, secs as at, session_id as id};
-    use crate::types::{AssistantText, BackgroundTasks};
+    use crate::types::{AssistantText, BackgroundTasks, TurnTrigger};
 
     fn turn(n: u8, trigger: TurnTrigger, secs: i64) -> PendingCard {
         PendingCard::Turn {
@@ -597,6 +639,15 @@ mod tests {
         }
     }
 
+    /// A finished turn that ends on a structured question.
+    fn turn_asking(n: u8) -> PendingCard {
+        let mut card = turn(n, TurnTrigger::Human, 0);
+        if let PendingCard::Turn { turn, .. } = &mut card {
+            turn.asked = Some(the_question());
+        }
+        card
+    }
+
     fn asked(n: u8, secs: i64) -> PendingCard {
         PendingCard::Asked {
             session: id(n),
@@ -605,104 +656,132 @@ mod tests {
         }
     }
 
-    /// Mutation: swap `Human` and `TaskNotification` in `Tier`, put `Blocked` last, or sort
-    /// `since` descending.
-    #[test]
-    fn ranks_order_blocked_then_trigger_then_oldest() {
-        let cards = [
-            turn(1, TurnTrigger::Scheduled, 10),
-            turn(2, TurnTrigger::TaskNotification, 20),
-            turn(3, TurnTrigger::Human, 300),
-            asked(4, 400),
-            turn(5, TurnTrigger::Human, 100),
-            turn(6, TurnTrigger::Unknown("x".into()), 5),
-            turn(7, TurnTrigger::TaskNotification, 15),
-        ];
-        let mut ranked: Vec<_> = cards.iter().map(|c| (Rank::of(c), c)).collect();
-        ranked.sort_by_key(|(rank, _)| *rank);
-        let order: Vec<u8> = ranked
-            .iter()
-            .map(|(_, card)| match card {
-                PendingCard::Asked { session, .. }
-                | PendingCard::Blocked { session, .. }
-                | PendingCard::Turn { session, .. } => session
-                    .as_str()
-                    .chars()
-                    .last()
-                    .and_then(|c| c.to_digit(16))
-                    .map_or(0, |d| u8::try_from(d).unwrap_or(0)),
-            })
-            .collect();
-        // blocked(4); human oldest first (5, 3); notifications oldest first (7, 2); others
-        // oldest first (6, 1).
-        assert_eq!(order, [4, 5, 3, 7, 2, 6, 1]);
-    }
-
-    /// Mutation: derive the tier from something other than the trigger, e.g. make `Peer`
-    /// `Human`.
-    /// Mutation: give `Blocked` the `Other` tier, or let it fall through to `Human`.
-    #[test]
-    fn a_permission_wait_ranks_with_a_question_before_any_finished_turn() {
-        let wait = PendingCard::Blocked {
-            session: id(1),
-            on: WaitingFor::PermissionPrompt,
-            since: at(900),
-        };
-        assert_eq!(Rank::of(&wait).tier(), Tier::Blocked);
-        assert!(Rank::of(&wait) < Rank::of(&turn(2, TurnTrigger::Human, 0)));
-    }
-
-    /// A quota hold is a blocked card ranked after every other blocked one, whatever their
-    /// ages, and still ahead of a finished turn.
-    /// Mutation: give `QuotaHold` the `Blocked` tier (the old wait sorts first by age), or put
-    /// it after `Human` in `Tier`.
-    #[test]
-    fn a_quota_hold_ranks_last_among_the_blocked() {
-        let hold = PendingCard::Blocked {
-            session: id(1),
-            on: WaitingFor::QuotaHold,
+    fn blocked(n: u8, on: WaitingFor) -> PendingCard {
+        PendingCard::Blocked {
+            session: id(n),
+            on,
             since: at(1),
-        };
-        let wait = PendingCard::Blocked {
-            session: id(2),
-            on: WaitingFor::PermissionPrompt,
-            since: at(900),
-        };
-        assert_eq!(Rank::of(&hold).tier(), Tier::QuotaHold);
-        assert!(Rank::of(&wait) < Rank::of(&hold));
-        assert!(Rank::of(&asked(3, 5_000)) < Rank::of(&hold));
-        assert!(Rank::of(&hold) < Rank::of(&turn(4, TurnTrigger::Human, 0)));
+        }
     }
 
+    fn release(run: ReleaseRun) -> Waiting {
+        Waiting::Release {
+            rollout: Slug::parse("web").unwrap(),
+            run,
+        }
+    }
+
+    fn other() -> Waiting {
+        Waiting::Other { on: "ABC-1".into() }
+    }
+
+    /// A wait places only a finished turn that asks no question: a question or a block, a
+    /// quota hold among them, is placed by nothing the session declared.
+    /// Mutation, each ran red on its row: let a wait place a blocked card, or a turn that ends
+    /// on a question; let `Over` leave a turn `Normal`.
     #[test]
-    fn every_non_human_non_notification_trigger_is_the_same_tier() {
-        for trigger in [
-            TurnTrigger::Peer,
-            TurnTrigger::Scheduled,
-            TurnTrigger::Coordinator,
-            TurnTrigger::AutoContinuation,
-            TurnTrigger::LocalCommand,
-            TurnTrigger::CompactionSummary,
-            TurnTrigger::Unknown("anything".into()),
+    fn a_wait_places_only_a_finished_turn() {
+        let turn = turn(1, TurnTrigger::Human, 0);
+        let permission = blocked(2, WaitingFor::PermissionPrompt);
+        let quota = blocked(3, WaitingFor::QuotaHold);
+        let waiting = || WaitStanding::Waiting(other());
+        for (card, wait, expected) in [
+            (&turn, WaitStanding::None, Standing::Normal),
+            (&turn, WaitStanding::Over, Standing::Over),
+            (&turn, waiting(), Standing::Waiting(other())),
+            (&permission, WaitStanding::None, Standing::Normal),
+            (&permission, waiting(), Standing::Normal),
+            (&asked(4, 0), waiting(), Standing::Normal),
+            (&turn_asking(5), waiting(), Standing::Normal),
+            (&quota, WaitStanding::Over, Standing::Normal),
+            (&quota, waiting(), Standing::Normal),
         ] {
             assert_eq!(
-                Rank::of(&turn(1, trigger.clone(), 0)).tier(),
-                Tier::Other,
-                "{trigger:?}"
+                Standing::of(card, wait.clone()),
+                expected,
+                "{card:?} {wait:?}"
             );
         }
-        assert_eq!(
-            Rank::of(&turn(1, TurnTrigger::Human, 0)).tier(),
-            Tier::Human
-        );
     }
 
-    /// Equal tier and time are equal ranks: the sort is stable, so ties keep input order.
+    /// The inbox's rule: what is on the human, and why the rest is not. A question or a block
+    /// is on the human whatever its gist says, a quota hold never; for a finished turn, one
+    /// with no gist yet is on the human, and a declared wait outranks the gist.
+    /// Mutation, each ran red on its row: send an unread gist (`None`) elsewhere; read the
+    /// gist before the wait; drop the quota check; read a block's gist; let a wait hide a turn
+    /// that ends on a question; file a running release
+    /// as `Release`; swap `Others` and `Report`.
     #[test]
-    fn equal_ranks_tie() {
-        let a = Rank::of(&turn(1, TurnTrigger::Human, 50));
-        let b = Rank::of(&turn(2, TurnTrigger::Human, 50));
-        assert_eq!(a, b);
-        assert_eq!(a.since(), at(50));
+    fn the_inbox_holds_what_waits_on_the_human() {
+        use Elsewhere::{Others, QuotaHold, Release, Report};
+        let turn = turn(1, TurnTrigger::Human, 0);
+        let quota = blocked(2, WaitingFor::QuotaHold);
+        let not_started = Standing::Waiting(release(ReleaseRun::NotStarted));
+        let running = Standing::Waiting(release(ReleaseRun::Running));
+        let on_other = Standing::Waiting(other());
+        for (card, standing, ask, expected) in [
+            (&turn, &Standing::Normal, None, Claim::OnYou),
+            (&turn, &Standing::Normal, Some(Ask::Decide), Claim::OnYou),
+            (&turn, &Standing::Normal, Some(Ask::Act), Claim::OnYou),
+            (
+                &turn,
+                &Standing::Normal,
+                Some(Ask::Others),
+                Claim::Elsewhere(Others),
+            ),
+            (
+                &turn,
+                &Standing::Normal,
+                Some(Ask::Nothing),
+                Claim::Elsewhere(Report),
+            ),
+            (&turn, &Standing::Over, Some(Ask::Nothing), Claim::OnYou),
+            (
+                &blocked(3, WaitingFor::PermissionPrompt),
+                &Standing::Normal,
+                Some(Ask::Nothing),
+                Claim::OnYou,
+            ),
+            (
+                &asked(4, 0),
+                &Standing::Normal,
+                Some(Ask::Others),
+                Claim::OnYou,
+            ),
+            (&turn_asking(5), &on_other, Some(Ask::Decide), Claim::OnYou),
+            (
+                &turn,
+                &not_started,
+                Some(Ask::Decide),
+                Claim::Elsewhere(Release),
+            ),
+            (&turn, &running, None, Claim::Elsewhere(Others)),
+            (&turn, &on_other, Some(Ask::Act), Claim::Elsewhere(Others)),
+            (
+                &quota,
+                &Standing::Normal,
+                Some(Ask::Nothing),
+                Claim::Elsewhere(QuotaHold),
+            ),
+            (&quota, &Standing::Normal, None, Claim::Elsewhere(QuotaHold)),
+        ] {
+            assert_eq!(
+                Claim::of(card, standing, ask),
+                expected,
+                "{standing:?} {ask:?}"
+            );
+        }
+    }
+
+    /// A card the human marked done leaves the inbox; one that is not theirs never enters it.
+    /// Mutation, each ran red: ignore `seen`; let a seen elsewhere card count as done.
+    #[test]
+    fn a_card_marked_done_leaves_the_inbox() {
+        let mut entry = crate::testutil::card_entry(1, turn(1, TurnTrigger::Human, 0));
+        assert_eq!(entry.place(), Place::Inbox);
+        entry.seen = Seen::Seen;
+        assert_eq!(entry.place(), Place::Done);
+        entry.ask = Some(Ask::Nothing);
+        assert_eq!(entry.place(), Place::Elsewhere(Elsewhere::Report));
     }
 }

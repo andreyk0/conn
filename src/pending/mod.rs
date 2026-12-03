@@ -1,8 +1,8 @@
 //! What a session is doing, and the one card it may show: the pending rule.
 //!
 //! The rule is stated on [`crate::types::PendingCard`]: a session is pending when its latest
-//! turn end has no later human-typed prompt, whoever started the turn; the trigger ranks and
-//! never filters. The derivation is pure and cannot fail, so the module has no error type.
+//! turn end has no later human-typed prompt, whoever started the turn; the trigger neither
+//! filters nor orders. The derivation is pure and cannot fail, so the module has no error type.
 //!
 //! The facts about a session come from three sources, each possibly absent: the supervisor's
 //! listing, the registry with `/proc`, and the hook-event log; the transcript's
