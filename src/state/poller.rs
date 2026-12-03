@@ -2711,11 +2711,11 @@ mod tests {
         assert_eq!(
             asked,
             [
-                "search --jql assignee = currentUser() AND resolution = Unresolved",
+                "search --jql assignee = currentUser() AND resolution = Unresolved AND statusCategory != Done",
                 "view EX-1 --json",
                 "view EX-2 --json",
                 "view EX-3 --json",
-                "search --jql assignee = currentUser() AND resolution = Unresolved AND updated >= -5m",
+                "search --jql assignee = currentUser() AND resolution = Unresolved AND statusCategory != Done AND updated >= -5m",
                 "view EX-2 --json",
             ]
         );

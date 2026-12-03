@@ -300,7 +300,7 @@ mod tests {
                     "workitem",
                     "search",
                     "--jql",
-                    r#"assignee = currentUser() AND resolution = Unresolved AND issueLinkType in ("is blocked by", "depends on")"#,
+                    r#"assignee = currentUser() AND resolution = Unresolved AND statusCategory != Done AND issueLinkType in ("is blocked by", "depends on")"#,
                     "--json",
                     "--limit",
                     "100",

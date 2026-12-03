@@ -8,12 +8,14 @@
 /// What is still open and mine. A macro so the queries built on it are `concat!`ed constants;
 /// defined before the modules so theirs can use it too.
 ///
-/// "Mine" is the assignee, since that is the list a person works from; `Unresolved` is the
-/// one resolution test that holds across every workflow, where a status list would name each
-/// project's own "done" states.
+/// "Mine" is the assignee, since that is the list a person works from. Open is two tests that
+/// hold across every workflow, where a status list would name each project's own "done"
+/// states: no resolution, and a status outside Jira's Done category, since a workflow can
+/// close a ticket ("Closed - Won't Fix") without setting a resolution. Neither alone will do:
+/// a status in the In Progress category ("Prod") can carry a resolution.
 macro_rules! mine {
     () => {
-        "assignee = currentUser() AND resolution = Unresolved"
+        "assignee = currentUser() AND resolution = Unresolved AND statusCategory != Done"
     };
 }
 
@@ -272,7 +274,7 @@ mod tests {
                     "workitem",
                     "search",
                     "--jql",
-                    "assignee = currentUser() AND resolution = Unresolved order by updated DESC",
+                    "assignee = currentUser() AND resolution = Unresolved AND statusCategory != Done order by updated DESC",
                     "--json",
                     "--limit",
                     "100",

@@ -736,8 +736,12 @@ mod tests {
                     "--fields",
                     "key,comment,parent"
                 ]),
-                search("assignee = currentUser() AND resolution = Unresolved AND updated >= -8m"),
-                search("assignee = currentUser() AND resolution = Unresolved"),
+                search(
+                    "assignee = currentUser() AND resolution = Unresolved AND statusCategory != Done AND updated >= -8m"
+                ),
+                search(
+                    "assignee = currentUser() AND resolution = Unresolved AND statusCategory != Done"
+                ),
             ]
         );
     }
