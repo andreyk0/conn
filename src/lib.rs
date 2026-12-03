@@ -12,11 +12,13 @@
 //! - [`usage`]: how much of the plan's rate-limit windows is used.
 //! - [`ledger`]: who owns which ticket, rollout or topic, what idle sessions wait for, and
 //!   which rollouts run, as the sessions declare it.
+//! - [`answers`]: the answers sessions pinned for the human to find again.
 //! - [`pending`], [`model`], [`state`]: the pending rule, the read model the pages render, and
 //!   the builder and poller that keep it current.
 //! - [`web`], [`replay`], [`snapshot`]: the three ways results leave the process.
 //! - [`cli`], [`config`], [`util`]: the process edge.
 
+pub mod answers;
 pub mod cli;
 pub mod config;
 pub mod events;

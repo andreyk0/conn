@@ -13,6 +13,7 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
+use crate::answers::{self, Answer, AnswerText};
 use crate::config::Config;
 use crate::events::settings::SettingsPatch;
 use crate::ledger::command::{Context as LedgerContext, IfOwned, Request, Sessions};
@@ -122,6 +123,15 @@ pub enum Command {
         /// What to check then ("a week of error rates under 0.1%").
         #[arg(long, value_parser = Note::parse)]
         check: Note,
+        #[command(flatten)]
+        actor: Actor,
+    },
+    /// Pin your answer to something the user asked you to explain or clarify, read from stdin:
+    /// the session's page lists it, so it can be found after the terminal scrolls past it.
+    Answer {
+        /// What was asked, in a few words.
+        #[arg(long, value_parser = Note::parse)]
+        question: Note,
         #[command(flatten)]
         actor: Actor,
     },
@@ -284,7 +294,8 @@ fn is_hook(command: &Command) -> bool {
         | Command::Who { .. }
         | Command::Wait { .. }
         | Command::Rollout { .. }
-        | Command::Defer { .. } => false,
+        | Command::Defer { .. }
+        | Command::Answer { .. } => false,
     }
 }
 
@@ -304,7 +315,43 @@ pub async fn dispatch(command: Command) -> anyhow::Result<()> {
         | Command::Wait { .. }
         | Command::Rollout { .. }
         | Command::Defer { .. } => run_ledger(command)?,
+        Command::Answer { question, actor } => pin_answer(question, actor)?,
     }
+    Ok(())
+}
+
+/// `conn answer`: the answer on stdin, pinned for the session running the command.
+fn pin_answer(question: Note, actor: Actor) -> anyhow::Result<()> {
+    use std::io::Read as _;
+    let session = actor.session().context(
+        "no session to pin the answer for: run it from a Claude Code session, or pass --session",
+    )?;
+    // Four bytes a character at most, and one more to tell a text over the bound.
+    let bytes_max = u64::try_from(AnswerText::CHARS_MAX)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(4)
+        .saturating_add(1);
+    let mut text = String::new();
+    std::io::stdin()
+        .take(bytes_max)
+        .read_to_string(&mut text)
+        .context("cannot read the answer from stdin")?;
+    let answer = AnswerText::parse(&text)?;
+    let config = Config::load()?;
+    let path = config.paths.state_dir.join(answers::FILE_NAME);
+    answers::append(
+        &path,
+        &Answer {
+            session,
+            at: Instant::now(),
+            question,
+            answer,
+        },
+    )?;
+    writeln!(
+        std::io::stdout(),
+        "Pinned on this session's page in conn; the user sees it there."
+    )?;
     Ok(())
 }
 
@@ -372,6 +419,7 @@ fn run_ledger(command: Command) -> anyhow::Result<()> {
         | Command::Hook { .. }
         | Command::Replay { .. }
         | Command::Snapshot { .. }
+        | Command::Answer { .. }
         | Command::Guard => anyhow::bail!("not a ledger command"),
     };
     let config = Config::load()?;
@@ -530,10 +578,25 @@ mod tests {
             | Command::Wait { .. }
             | Command::Rollout { .. }
             | Command::Defer { .. }
+            | Command::Answer { .. }
             | Command::Guard => None,
         };
         assert_eq!(sign_in_of(&["serve"]), Some(SignIn::Print));
         assert_eq!(sign_in_of(&["serve", "--open"]), Some(SignIn::PrintAndOpen));
+    }
+
+    /// Mutation: make `--question` positional (red).
+    #[test]
+    fn an_answer_names_its_question() {
+        let command = parse(&["answer", "--question", "why two locks"])
+            .unwrap()
+            .command;
+        assert!(
+            matches!(&command, Command::Answer { question, .. } if question.as_str() == "why two locks"),
+            "{command:?}"
+        );
+        assert!(parse(&["answer"]).is_err(), "a question is required");
+        assert!(parse(&["answer", "--question", "  "]).is_err());
     }
 
     #[test]

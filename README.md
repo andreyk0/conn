@@ -55,7 +55,15 @@ conn wait --for "the vendor to pick a time" --then "apply the change"
 conn wait --clear
 conn rollout start checkout --ships ABC-123
 conn rollout finish checkout --outcome shipped        # or rolled-back, abandoned; --note "..."
+conn answer --question "why two locks" <<'EOF'        # pin an answer to the user's question
+Because two writers race for the same run row ...
+EOF
 ```
+
+A session pins its answer to something you asked it to explain or clarify with `conn answer`, so
+it can be found after the terminal scrolls past it: the session's page lists the answers under its
+card, and the session's card everywhere says how many you have not read yet. Opening the page
+reads them.
 
 The **Owners** page ("Who owns what") opens with where the work collided: tickets and Slack
 threads more than one session wrote to over the last week, or tickets written to by a session

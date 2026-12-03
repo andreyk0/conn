@@ -114,6 +114,8 @@ struct Shared {
     usage: Mutex<usage::Reading>,
     /// The coordination ledger, read with the seen store.
     ledger: Mutex<Source<crate::ledger::store::Loaded>>,
+    /// The answers the sessions pinned, read with the ledger.
+    answers: Mutex<Source<crate::answers::Loaded>>,
     /// The Jira links of the map's tickets and the blocked work items, and the children of the
     /// epics; read only where Jira is configured.
     jira_relations: Mutex<jira::Relations>,
@@ -257,6 +259,7 @@ impl Shared {
             gists,
             usage: Mutex::new(usage::Reading::default()),
             ledger: Mutex::new(Source::NeverRead),
+            answers: Mutex::new(Source::NeverRead),
             jira_relations: Mutex::new(jira::Relations::default()),
             saves,
             refresh_requested: Mutex::new(HashSet::new()),
@@ -546,6 +549,11 @@ impl Handle {
         self.shared.saves().delete(id)?;
         self.shared.wake.notify_one();
         Ok(())
+    }
+
+    /// The session's page showed its pinned answers up to `through`: they are read.
+    pub fn answers_shown(&self, session: SessionId, through: Instant) -> Result<(), SeenError> {
+        self.edit_seen(|seen| seen.mark_answers_read(session, through))
     }
 
     pub fn pin(&self, session: SessionId) -> Result<(), SeenError> {
@@ -847,6 +855,7 @@ impl Poller {
             self.read_registry(now).await;
             self.reload_seen(now);
             self.reload_ledger(now);
+            self.reload_answers(now);
         }
         if due.discovery == Refresh::Now {
             self.discover(now).await;
@@ -872,6 +881,10 @@ impl Poller {
         let gists = shared.gists();
         let usage = shared.usage();
         let ledger = shared.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        let answers = shared
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let jira_relations = shared
             .jira_relations
             .lock()
@@ -894,6 +907,7 @@ impl Poller {
             gists: &gists,
             usage: &usage,
             ledger: &ledger,
+            answers: &answers,
             jira_relations: shared.jira.as_ref().map(|_| &*jira_relations),
             jira_comments: jira_comments.as_deref(),
             home: Some(&shared.config.paths.home),
@@ -1080,6 +1094,31 @@ impl Poller {
             },
         };
         note_transition("ledger.jsonl", &before, &ledger.state());
+    }
+
+    /// Reads the pinned answers again; the sessions append to them with `conn answer`. A
+    /// failed read keeps nothing, as the ledger's does.
+    fn reload_answers(&self, now: Instant) {
+        let path = self
+            .shared
+            .config
+            .paths
+            .state_dir
+            .join(crate::answers::FILE_NAME);
+        let mut answers = self
+            .shared
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let before = answers.state();
+        *answers = match crate::answers::read(&path) {
+            Ok(value) => Source::Read { at: now, value },
+            Err(error) => Source::Failed {
+                at: now,
+                reason: error.to_string(),
+            },
+        };
+        note_transition(crate::answers::FILE_NAME, &before, &answers.state());
     }
 
     // --- transcripts ---

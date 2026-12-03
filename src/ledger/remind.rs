@@ -19,7 +19,8 @@ pub enum Moment {
     Prompt,
 }
 
-/// How the ledger is used, said once at each start. Kept short: every session reads it.
+/// How the ledger and pinned answers are used, said once at each start (and after a compaction).
+/// Kept short: every session reads it.
 const HOW: &str = "\
 conn: sessions on this machine coordinate through the `conn` ledger.
 - Before you act on a ticket, rollout or follow-up another session may also touch, run `conn who \
@@ -37,7 +38,11 @@ once Jira resolves it, whoever closes it.
 finish <name> --outcome shipped|rolled-back|abandoned` after. Report to each shipped ticket's \
 owner; leave the ticket to it.
 - When a shipped ticket's exit criteria can only be checked after a date or a period, run `conn \
-defer ABC-123 --until <time> --check \"<what to check then>\"`, so nobody checks it before then.";
+defer ABC-123 --until <time> --check \"<what to check then>\"`, so nobody checks it before then.
+- When you answer something the user asked you to explain, clarify or justify (not a decision \
+you asked them for), also pin it: `conn answer --question \"<what was asked, in a few words>\"` \
+with the answer on stdin, written to stand on its own. The user finds it on this session's page \
+after the terminal has scrolled past it. Pin answers only, never status or progress.";
 
 /// The text for `session` at this moment, or nothing to say.
 pub fn text(

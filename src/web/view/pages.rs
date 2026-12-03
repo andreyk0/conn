@@ -10,8 +10,8 @@ use super::fmt::{Kind, ago, clock, collapsible, questions, redact, trigger_phras
 use super::reply::waiting_turn;
 use super::{Ctx, NO_HOOK_YET, NotFound, everything_read, link_note, problem_list, problems};
 use crate::model::{
-    CardEntry, Elsewhere, FollowFaults, Notifications, Place, ScanProgress, SessionView,
-    SourceState,
+    AnswerRead, CardEntry, Elsewhere, FollowFaults, Notifications, Place, ScanProgress,
+    SessionView, SourceState,
 };
 use crate::types::{SessionId, TurnEnd};
 use crate::web::route::Page;
@@ -194,6 +194,34 @@ pub(super) fn dormant(ctx: &Ctx<'_>) -> Markup {
 
 // --- one session ---
 
+/// The answers the session pinned (`conn answer`), newest first: the session's words for the
+/// question, the human's prompt it answered, and the answer; the ones this view is the first
+/// to show are marked new. Nothing when it pinned none.
+fn answers(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
+    html! {
+        @if !view.answers.is_empty() {
+            section.answers id="answers" {
+                h2 { "Questions & answers (" (view.answers.len()) ")" }
+                @for answer in &view.answers {
+                    article class={ "answer" @if answer.read == AnswerRead::Unread { " unread" } } {
+                        div.answer-head {
+                            @if answer.read == AnswerRead::Unread { span.tag.new { "new" } }
+                            strong { (answer.question.as_str()) }
+                            span.muted { (ago(answer.at, ctx.now)) }
+                        }
+                        @if let Some(asked) = &answer.asked {
+                            p.asked.muted title=(asked.text.as_str()) {
+                                "You, " (ago(asked.at, ctx.now)) ": " (asked.text.as_str())
+                            }
+                        }
+                        div.answer-body { (ctx.markdown(&answer.answer)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound> {
     let view = ctx
         .model
@@ -213,6 +241,7 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound>
         // The name uncut, with what tells it apart; the card under it carries the mark.
         h2 { (name.heading()) }
         (live_card(ctx, view, Fold::Whole))
+        (answers(ctx, view))
         (session_about(ctx, &view.titles, &name, id))
         (super::owners::session_section(ctx, id))
         h2 { "Earlier turn ends" }
@@ -284,6 +313,8 @@ pub(super) fn health(ctx: &Ctx<'_>) -> Markup {
                 (source_row(ctx, "Jira children of the open epics (acli)", children, "each epic read every ten minutes while a page was viewed in the last hour"))
             }
             (count_row("coordination ledger lines that could not be read", &ctx.model.coordination.bad_lines.len().to_string(), !ctx.model.coordination.bad_lines.is_empty()))
+            (source_row(ctx, "pinned answers", &health.answers, "written by the sessions' conn answer"))
+            (count_row("pinned answer lines that could not be read", &health.answers_bad_lines.to_string(), health.answers_bad_lines > 0))
             (count_row("links that cannot be rendered", &health.links_unrenderable.to_string(), health.links_unrenderable > 0))
             (count_row("listed sessions without an id yet", &health.unidentified_listed.to_string(), false))
             (notifications_row(ctx, &health.notifications))

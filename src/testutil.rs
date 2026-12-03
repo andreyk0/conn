@@ -148,6 +148,7 @@ pub(crate) fn session_view(n: u8, title: Option<&str>, activity: Activity) -> Se
         started_at: Some(ago(i64::from(n) * 3600)),
         pin: Pin::Unpinned,
         gist: None,
+        answers: Vec::new(),
         session: Session {
             id: session_id(n),
             cwd: Some(cwd),

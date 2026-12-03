@@ -7,7 +7,7 @@
 //! being written is reported as unreadable rather than guessed at.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,7 @@ use rustix::fs::{FlockOperation, flock};
 
 use super::{Entry, Ledger};
 use crate::util::fs::{FILE_MODE, NonRegular, OpenRegularError, ensure_private_dir, open_regular};
+use crate::util::jsonl::{self, BoundedError};
 
 /// The largest ledger read. A line is a few hundred bytes and a busy day writes dozens, so
 /// this is years; a file past it is not this tool's ledger.
@@ -36,13 +37,7 @@ pub enum LedgerError {
     Encode(serde_json::Error),
 }
 
-/// A line of the ledger that holds no entry. `line` counts from 1.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("ledger line {line}: {reason}")]
-pub struct BadLine {
-    pub line: usize,
-    pub reason: String,
-}
+pub use crate::util::jsonl::BadLine;
 
 /// The ledger as read: what the good lines say, and every line that said nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -75,27 +70,7 @@ pub fn read(path: &Path) -> Result<Loaded, LedgerError> {
 
 /// Folds the ledger's bytes; a line that is not an entry becomes a [`BadLine`] in its place.
 pub fn parse(bytes: &[u8]) -> Loaded {
-    let mut entries = Vec::new();
-    let mut bad_lines = Vec::new();
-    for (index, line) in (1_usize..).zip(bytes.split_inclusive(|byte| *byte == b'\n')) {
-        let Some(body) = line.strip_suffix(b"\n") else {
-            bad_lines.push(BadLine {
-                line: index,
-                reason: "no terminating newline: a write in progress, or a torn one".to_owned(),
-            });
-            continue;
-        };
-        if body.is_empty() {
-            continue;
-        }
-        match serde_json::from_slice::<Entry>(body) {
-            Ok(entry) => entries.push(entry),
-            Err(error) => bad_lines.push(BadLine {
-                line: index,
-                reason: error.to_string(),
-            }),
-        }
-    }
+    let (entries, bad_lines) = jsonl::parse::<Entry>(bytes);
     Loaded {
         ledger: Ledger::fold(entries),
         bad_lines,
@@ -148,19 +123,15 @@ pub fn update<R, E>(
 }
 
 fn read_bounded(file: &mut File, path: &Path) -> Result<Vec<u8>, LedgerError> {
-    let mut bytes = Vec::new();
-    file.take(BYTES_MAX + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|source| LedgerError::Unreadable {
+    jsonl::read_bounded(file, BYTES_MAX).map_err(|error| match error {
+        BoundedError::Io(source) => LedgerError::Unreadable {
             path: path.to_path_buf(),
             source,
-        })?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > BYTES_MAX) {
-        return Err(LedgerError::TooLarge {
+        },
+        BoundedError::TooLarge { .. } => LedgerError::TooLarge {
             path: path.to_path_buf(),
-        });
-    }
-    Ok(bytes)
+        },
+    })
 }
 
 fn open_error(path: &Path, error: OpenRegularError) -> LedgerError {

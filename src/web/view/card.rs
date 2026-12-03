@@ -591,6 +591,19 @@ pub(super) fn live_card(ctx: &Ctx<'_>, view: &SessionView, fold: Fold) -> Markup
     session_card(ctx, id, &view.titles, Some(view), ctx.model.card(id), fold)
 }
 
+/// How many of the session's pinned answers its page has not shown, linking to them; nothing
+/// when it has shown them all.
+fn answers_chip(view: &SessionView) -> Markup {
+    let unread = view.unread_answers();
+    html! {
+        @if unread > 0 {
+            a.tag.answers href={ (Page::Session(view.session.id.clone())) "#answers" } {
+                (unread) @if unread == 1 { " new answer" } @else { " new answers" }
+            }
+        }
+    }
+}
+
 /// A session as a card, drawn the same wherever it is so it is recognised the same: its mark
 /// and name, what it is doing, where it works, the human's latest prompt to it, then its
 /// pending card's text or, with none, the start of its latest turn end. `view` is the session,
@@ -648,6 +661,7 @@ fn session_card(
                     (None, Some(at)) => span.muted { "last activity " (ago(at, ctx.now)) },
                     (None, None) => {},
                 }
+                @if let Some(view) = view { (answers_chip(view)) }
             }
             @if let Some(view) = view { (cwd_line(view)) }
             @match entry {

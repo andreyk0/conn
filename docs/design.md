@@ -35,6 +35,23 @@ these subcommands.
 - **`conn claim`, `release`, `who`, `wait`, `rollout` and `defer`** are run by the sessions
   themselves to keep the coordination ledger, and **`conn guard`** runs as a `PreToolUse` hook on
   Jira writes to hold them to it. See "The coordination ledger".
+- **`conn answer --question "<a few words>"`**, the answer on stdin, is run by a session when it
+  answers something the user asked it to explain, clarify or justify. See "Pinned answers".
+
+## Pinned answers
+
+An answer to a question the user slipped in while a session worked scrolls past with everything
+the session does after it. Only the session knows which of its words answer a question (the
+answer often lands mid-turn, and not every prompt is a question), so it says so: `conn answer`
+appends the question in a few words and the answer, as markdown, to `answers.jsonl`. The text
+conn's hook adds at every session start and after a compaction tells each session when to run it.
+
+The session's page lists its answers under its card, newest first, each beside the user's latest
+prompt before it (the question in their own words, from the transcript, not stored). Every card of
+the session, on any page, carries "N new answers" linking there while some are unread. Opening the
+page reads them: that view still marks them new, the next does not (the mark is in `seen.json`). A
+new answer moves no card and notifies no one. A failed read of the file and its unreadable lines
+are on the health page.
 
 ## The coordination ledger
 
@@ -494,8 +511,9 @@ world in one way only, on the human's click: approving a review request, which a
 request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 👍 that failed).
 
 - **Files it writes.** The event log (`events.jsonl`, append-only, by the hook); `seen.json` (only
-  from the human's explicit actions, rewritten whole and never replaced when it could not be read,
-  which is shown as an error on the page); `reviews-journal.jsonl`, the approvals, append-only;
+  from the human's explicit actions and from opening a session's page, which reads its pinned
+  answers; rewritten whole and never replaced when it could not be read, which is shown as an
+  error on the page); `answers.jsonl`, append-only, by the sessions' `conn answer`; `reviews-journal.jsonl`, the approvals, append-only;
   `jira-work-items.json`, `jira-comments.json` and `gists.json`, derived caches replaced when they cannot
   be read; `ledger.jsonl`, append-only, by the sessions' own ledger commands; `serve.lock`, which
   holds the serving process's id; `saves/`, the saved sets of sessions (the automatic one

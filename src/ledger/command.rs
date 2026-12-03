@@ -646,7 +646,7 @@ fn who(loaded: &Loaded, subject: Option<&Subject>, context: &Context<'_>) -> Str
         }
     }
     for bad in &loaded.bad_lines {
-        let _ = writeln!(out, "Unreadable: {bad}");
+        let _ = writeln!(out, "Unreadable: ledger {bad}");
     }
     out.trim_end().to_owned()
 }

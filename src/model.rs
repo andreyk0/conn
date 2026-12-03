@@ -177,6 +177,10 @@ pub struct Health {
     pub reviews: Option<SourceState>,
     /// The runs that write the cards' gists, and `gists.json`.
     pub gists: SourceState,
+    /// `answers.jsonl`, the answers the sessions pinned.
+    pub answers: SourceState,
+    /// Lines of `answers.jsonl` that held no answer.
+    pub answers_bad_lines: usize,
 }
 
 /// The followed transcripts that could not be read on their latest poll: their sessions are
@@ -300,6 +304,39 @@ pub struct SessionView {
     pub pin: Pin,
     /// The latest gist written for the session, whichever of its cards it was for.
     pub gist: Option<Redacted<String>>,
+    /// The answers the session pinned for the human, newest first.
+    pub answers: Vec<PinnedAnswer>,
+}
+
+/// An answer a session pinned, with the human's prompt it answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedAnswer {
+    pub at: Instant,
+    /// The session's few words for what was asked.
+    pub question: Redacted<String>,
+    /// Markdown.
+    pub answer: Redacted<String>,
+    /// The human's latest prompt before the answer: the question in their own words, when
+    /// the transcript holds one.
+    pub asked: Option<HeldPrompt>,
+    pub read: AnswerRead,
+}
+
+/// Whether the session's page has shown the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerRead {
+    Read,
+    Unread,
+}
+
+impl SessionView {
+    /// How many of its pinned answers its page has not shown.
+    pub fn unread_answers(&self) -> usize {
+        self.answers
+            .iter()
+            .filter(|answer| answer.read == AnswerRead::Unread)
+            .count()
+    }
 }
 
 /// Whether the human pinned the session. Pinned sessions sort first, in the order they were
@@ -569,6 +606,8 @@ impl Model {
                 epic_children: None,
                 reviews: None,
                 gists: SourceState::NeverRead,
+                answers: SourceState::NeverRead,
+                answers_bad_lines: 0,
             },
             cards: Vec::new(),
             sessions: Vec::new(),

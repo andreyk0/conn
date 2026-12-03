@@ -73,6 +73,10 @@ main, .bar-inner, footer {
 
 main { padding-top: 10px; padding-bottom: 20px; }
 
+/* A jump to a `#…` target lands below the sticky bar, which wraps to two lines on a narrow
+   window. */
+html { scroll-padding-top: 80px; }
+
 .bar {
   position: sticky;
   top: 0;
@@ -377,6 +381,17 @@ svg.mark { width: 12px; height: 12px; flex-shrink: 0; align-self: center; }
 .tag { font-size: 11px; background: var(--code-bg); padding: 0 5px; border-radius: 4px; }
 /* Unseen comments on a ticket: the one tag that asks for a look. */
 .tag.comments { background: var(--accent); color: var(--panel); font-weight: 600; }
+/* Answers a session pinned that its page has not shown yet. */
+.tag.answers, .tag.new { background: var(--accent); color: var(--panel); font-weight: 600; text-decoration: none; }
+
+/* A session's pinned answers, under its card: one block each, the new ones edged. */
+section.answers { margin: 12px 0; }
+.answer { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.answer.unread { box-shadow: inset 4px 0 0 var(--accent); }
+.answer-head { display: flex; gap: 8px; align-items: baseline; }
+.answer .asked { margin: 4px 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.answer-body > :first-child { margin-top: 4px; }
+.answer-body > :last-child { margin-bottom: 0; }
 
 .more-toggle { position: absolute; opacity: 0; pointer-events: none; }
 .clip { max-height: 14em; overflow: hidden; }

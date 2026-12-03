@@ -651,6 +651,10 @@ fn the_hook_tells_a_session_what_it_owns_and_when_its_wait_is_over() {
         "{start}"
     );
     assert!(start.ends_with("This session owns: ABC-1."), "{start}");
+    assert!(
+        start.contains("`conn answer --question"),
+        "every session learns to pin answers: {start}"
+    );
     assert_eq!(say(&world, Moment::Prompt, 1), None);
 
     world

@@ -153,6 +153,7 @@ fn view(session: Session, pending: Option<PendingCard>) -> SessionView {
         started_at: Some(at(3600)),
         pin: Pin::Unpinned,
         gist: None,
+        answers: Vec::new(),
         session,
     }
 }
@@ -1494,6 +1495,71 @@ async fn a_session_page_draws_its_card_unfolded() {
     assert_has(&own, "A long line of the finished turn.");
     let sessions = page(&site, "/sessions").await;
     assert!(card_of(&sessions.body, 2).contains("more-toggle"));
+}
+
+/// A session's pinned answers are listed under its card on its page, newest first, the new
+/// ones marked, each beside the prompt it answered; its card elsewhere counts the new ones and
+/// links to them; opening the page marks them read in the seen store.
+/// Mutation, each ran red: drop the section; count read answers in the chip; skip the mark in
+/// `render_page`; mark through the oldest answer instead of the newest.
+#[tokio::test]
+async fn a_session_page_lists_its_pinned_answers_and_reads_them() {
+    use crate::model::{AnswerRead, HeldPrompt, PinnedAnswer};
+    let mut model = fixture();
+    let pinned = |secs: i64, question: &str, read: AnswerRead| PinnedAnswer {
+        at: at(secs),
+        question: Redacted::of(question),
+        answer: Redacted::of("Because **two** writers race."),
+        asked: Some(HeldPrompt {
+            at: at(secs + 60),
+            text: Redacted::of("why are there two locks?"),
+        }),
+        read,
+    };
+    let view = model
+        .sessions
+        .iter_mut()
+        .find(|view| view.session.id == sid(2))
+        .unwrap();
+    view.answers = vec![
+        pinned(120, "why two locks", AnswerRead::Unread),
+        pinned(600, "what ships first", AnswerRead::Read),
+    ];
+    let site = site("answers", model, Vec::new()).await;
+    let sessions = page(&site, "/sessions").await;
+    assert!(
+        card_of(&sessions.body, 2).contains(&format!(
+            r#"<a class="tag answers" href="/sessions/{}#answers">1 new answer</a>"#,
+            sid(2)
+        )),
+        "{}",
+        card_of(&sessions.body, 2)
+    );
+    let own = page(&site, &format!("/sessions/{}", sid(2))).await;
+    assert_has(
+        &own,
+        r#"<section class="answers" id="answers"><h2>Questions &amp; answers (2)</h2><article class="answer unread"><div class="answer-head"><span class="tag new">new</span><strong>why two locks</strong>"#,
+    );
+    assert_has(&own, "You, 3 min ago: why are there two locks?");
+    assert_has(&own, "Because <strong>two</strong> writers race.");
+    assert_has(
+        &own,
+        r#"<article class="answer"><div class="answer-head"><strong>what ships first</strong>"#,
+    );
+    let seen = std::fs::read_to_string(
+        site.scratch
+            .join("state")
+            .join(crate::state::seen::SEEN_FILE),
+    )
+    .unwrap();
+    assert!(
+        seen.contains(&format!(
+            "\"answers\": {{\n    \"{}\": \"{}\"",
+            sid(2),
+            at(120)
+        )),
+        "{seen}"
+    );
 }
 
 /// The inbox card of session `n` in a page's `body`.

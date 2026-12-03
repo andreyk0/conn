@@ -21,10 +21,10 @@ use crate::links::{Extracted, extract};
 use crate::map;
 use crate::model::followups::{self, FollowUpsView};
 use crate::model::{
-    CardEntry, FollowFault, FollowFaults, GhHealth, Health, HeldPrompt, LAST_TURN_ENDS, LinkView,
-    Model, NOW_LINE_CHARS, Notifications, Pin, ReleaseRun, ReviewsView, ScanProgress, Scanned,
-    Seen, SessionView, SourceState, Standing, Titles, WaitStanding, Waiting, WorkItemsView,
-    approvals, reviews_state, work_items_state,
+    AnswerRead, CardEntry, FollowFault, FollowFaults, GhHealth, Health, HeldPrompt, LAST_TURN_ENDS,
+    LinkView, Model, NOW_LINE_CHARS, Notifications, Pin, PinnedAnswer, ReleaseRun, ReviewsView,
+    ScanProgress, Scanned, Seen, SessionView, SourceState, Standing, Titles, WaitStanding, Waiting,
+    WorkItemsView, approvals, reviews_state, work_items_state,
 };
 use crate::pending::{
     Alive, Classified, Evidence, Listed, Listing, ListingOpinion, ProcessFacts, RegistryOpinion,
@@ -86,6 +86,8 @@ pub struct Inputs<'a> {
     /// The PAM entitlements and grants as last read; `None` where no `[pam]` is configured.
     pub pam: Option<&'a crate::pam::Reading>,
     pub seen: &'a Source<SeenStore>,
+    /// The answers the sessions pinned, as last read.
+    pub answers: &'a Source<crate::answers::Loaded>,
     pub links: LinkEnv<'a>,
 }
 
@@ -338,6 +340,11 @@ fn health(inputs: &Inputs<'_>, gh: GhHealth, links_unrenderable: u32) -> Health 
             .map(|relations| relations.children.state()),
         reviews: reviews_state(inputs.reviews.map(Watch::reading)),
         gists: inputs.gists.health().clone(),
+        answers: inputs.answers.state(),
+        answers_bad_lines: inputs
+            .answers
+            .value()
+            .map_or(0, |loaded| loaded.bad_lines.len()),
     }
 }
 
@@ -742,9 +749,45 @@ fn build_session(
                 .map(|written| written.gist.text.clone()),
             resume: facts.resume,
             last_turn_ends: facts.ends,
+            answers: pinned_answers(inputs, id, &derived.prompts),
             session,
         },
     })
+}
+
+/// The answers `id` pinned, newest first, each beside the human's latest prompt before it,
+/// read when the session's page showed it or a later one.
+fn pinned_answers(
+    inputs: &Inputs<'_>,
+    id: &SessionId,
+    prompts: &[HeldPrompt],
+) -> Vec<PinnedAnswer> {
+    let Some(loaded) = inputs.answers.value() else {
+        return Vec::new();
+    };
+    let read_through = inputs
+        .seen
+        .value()
+        .and_then(|seen| seen.answers_read_through(id));
+    let mut answers: Vec<PinnedAnswer> = loaded
+        .of(id)
+        .map(|answer| PinnedAnswer {
+            at: answer.at,
+            question: Redacted::of(answer.question.as_str()),
+            answer: Redacted::of(answer.answer.as_str()),
+            asked: prompts
+                .iter()
+                .rev()
+                .find(|prompt| prompt.at <= answer.at)
+                .cloned(),
+            read: match read_through {
+                Some(through) if answer.at <= through => AnswerRead::Read,
+                Some(_) | None => AnswerRead::Unread,
+            },
+        })
+        .collect();
+    answers.reverse();
+    answers
 }
 
 /// The human prompts the transcript holds, oldest first, redacted once here so that search
@@ -1246,6 +1289,7 @@ mod tests {
         gists: gist::Store,
         usage: crate::usage::Reading,
         ledger: Source<crate::ledger::store::Loaded>,
+        answers: Source<crate::answers::Loaded>,
         extractor: Extractor,
         targets: LinkTargets,
         memo: DerivedMemo,
@@ -1289,6 +1333,7 @@ mod tests {
                 gists: gist::Store::load(Path::new("/nonexistent/conn-builder-test"), now),
                 usage: crate::usage::Reading::default(),
                 ledger: Source::NeverRead,
+                answers: Source::NeverRead,
                 extractor: Extractor::from_config(&config).unwrap(),
                 targets: config.link_targets(),
                 memo: DerivedMemo::default(),
@@ -1327,6 +1372,7 @@ mod tests {
                 gists: &self.gists,
                 usage: &self.usage,
                 ledger: &self.ledger,
+                answers: &self.answers,
                 jira_relations: None,
                 jira_comments: None,
                 home: None,
@@ -2292,6 +2338,7 @@ mod tests {
                 gists: &world.gists,
                 usage: &world.usage,
                 ledger: &world.ledger,
+                answers: &world.answers,
                 jira_relations: None,
                 jira_comments: None,
                 home: None,
@@ -2312,6 +2359,75 @@ mod tests {
     }
     /// The built model joins a work item to the session whose prompt names its key, holds that
     /// session's prompts redacted for search, and reports the source in health.
+    /// A session's pinned answers come newest first, each beside the human's latest prompt
+    /// before it, read up to the page's mark; another session's are not its; the file's state
+    /// and bad lines reach health.
+    /// Mutation, each ran red: pair an answer with the first prompt instead of the latest
+    /// before it; keep the file's order; mark every answer read; drop the session filter.
+    #[test]
+    fn pinned_answers_are_newest_first_beside_the_prompt_they_answer() {
+        use crate::answers::{Answer, AnswerText, Loaded};
+        use crate::ledger::Note;
+        let mut world = World::new()
+            .with(
+                1,
+                &[
+                    prompt("2026-10-28T10:00:00Z", "human", "why two locks?"),
+                    prompt("2026-10-28T11:00:00Z", "human", "and the order?"),
+                ],
+            )
+            .live(1, Some(ProcessStatus::Busy));
+        let pinned = |n: u8, time: &str, question: &str| Answer {
+            session: sid(n),
+            at: at(time),
+            question: Note::parse(question).unwrap(),
+            answer: AnswerText::parse("because").unwrap(),
+        };
+        world.answers = Source::Read {
+            at: at(NOW),
+            value: Loaded {
+                answers: vec![
+                    pinned(1, "2026-10-28T10:05:00Z", "two locks"),
+                    pinned(2, "2026-10-28T10:06:00Z", "elsewhere"),
+                    pinned(1, "2026-10-28T11:05:00Z", "order"),
+                ],
+                bad_lines: vec![crate::util::jsonl::BadLine {
+                    line: 4,
+                    reason: "torn".to_owned(),
+                }],
+            },
+        };
+        let mut seen = SeenStore::default();
+        seen.mark_answers_read(sid(1), at("2026-10-28T10:05:00Z"));
+        world.seen = Source::Read {
+            at: at(NOW),
+            value: seen,
+        };
+        let model = world.model();
+        let view = model.session(&sid(1)).unwrap();
+        let shown: Vec<(&str, Option<&str>, AnswerRead)> = view
+            .answers
+            .iter()
+            .map(|answer| {
+                (
+                    answer.question.as_str(),
+                    answer.asked.as_ref().map(|prompt| prompt.text.as_str()),
+                    answer.read,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("order", Some("and the order?"), AnswerRead::Unread),
+                ("two locks", Some("why two locks?"), AnswerRead::Read),
+            ]
+        );
+        assert_eq!(view.unread_answers(), 1);
+        assert_eq!(model.health.answers, SourceState::Ok { at: at(NOW) });
+        assert_eq!(model.health.answers_bad_lines, 1);
+    }
+
     /// Mutation, each ran red: pass no active sessions to the join (the sessions list is
     /// empty), or leave `health.work_items` at `NeverRead`. Holding a prompt unredacted does
     /// not compile: `HeldPrompt::text` is `Redacted`.

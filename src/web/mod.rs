@@ -55,7 +55,7 @@ use self::auth::{Credential, Intent, Names, Read, Token, Tokens, Verdict, admit,
 use self::route::{Asset, PostRoute, Route, RouteError};
 use crate::config::Config;
 use crate::links::{Extractor, LinksError};
-use crate::model::Model;
+use crate::model::{AnswerRead, Model};
 use crate::saves::SavesError;
 use crate::state::{Handle, SaveNowError};
 use crate::types::{Instant, LinkTargets, LocalFile};
@@ -283,7 +283,23 @@ async fn render_page(app: &App, page: &route::Page) -> Response {
     let model = app.inner.model.read().await;
     let ctx = ctx(app, &model);
     match view::render(&ctx, page) {
-        Ok(markup) => markup.into_response(),
+        Ok(markup) => {
+            // Opening a session's page reads its pinned answers: this view still marks the
+            // new ones, and the next one does not.
+            if let route::Page::Session(id) = page {
+                let newest_unread = model
+                    .session(id)
+                    .and_then(|view| view.answers.first())
+                    .filter(|answer| answer.read == AnswerRead::Unread)
+                    .map(|answer| answer.at);
+                if let Some(through) = newest_unread
+                    && let Err(error) = app.inner.handle.answers_shown(id.clone(), through)
+                {
+                    tracing::warn!(%error, %id, "the answers shown could not be marked read");
+                }
+            }
+            markup.into_response()
+        }
         Err(error @ (NotFound::Session(_) | NotFound::Save(_))) => {
             plain(StatusCode::NOT_FOUND, &error.to_string())
         }

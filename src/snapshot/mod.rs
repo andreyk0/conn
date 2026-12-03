@@ -353,6 +353,7 @@ mod tests {
                 started_at: None,
                 pin: Pin::Unpinned,
                 gist: None,
+                answers: Vec::new(),
             }
         };
         let mut model = Model::unread(at("2026-10-28T10:00:00Z"));
