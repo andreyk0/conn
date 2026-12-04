@@ -22,7 +22,7 @@
   let sending = 0;
 
   // A reload throws away what the person is in the middle of: a change being sent, a typed
-  // field, a body they expanded, a resume command they are about to copy, an open file, a map
+  // field, a resume command they are about to copy, an open file, a map
   // node being dragged, or a ticked "hold". The answer is why, or null when nothing would be
   // lost.
   const reading = () => {
@@ -34,7 +34,6 @@
       active !== hold &&
       ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName);
     if (typing) return 'typing';
-    if (document.querySelector('.more-toggle:checked')) return 'a card is expanded';
     // A focused terminal leaves nothing to copy; only a resume command holds the page.
     if (document.querySelector('.focus-result:not([hidden]):not([data-outcome="focused"])')) {
       return 'resume command shown';
@@ -416,8 +415,10 @@
     flash('Prompt copied: paste it in the terminal (Ctrl+Shift+V) and press Enter.', false);
   });
 
-  // The card last clicked is outlined, so coming back from its terminal finds it again. It is
-  // kept per tab across the page's reloads; storage that is blocked only loses the outline.
+  // The card last clicked is outlined, so coming back from its terminal finds it again, and
+  // shows its long body whole while every other card's is cut (the stylesheet's `.clip`). It
+  // is kept per tab across the page's reloads; storage that is blocked only loses the outline
+  // and the unfolding.
   const ACTIVE_KEY = 'conn.inbox.active';
   const markActive = (id) => {
     for (const card of document.querySelectorAll('article.card.active')) {
@@ -548,9 +549,6 @@
       region.classList.add('composing');
       region.querySelector('.composer-body').hidden = false;
       region.querySelector('.reply-open').hidden = true;
-      // A collapsed body is opened, so every block can be answered.
-      const toggle = region.querySelector('.more-toggle');
-      if (toggle) toggle.checked = true;
       blocksOf(region).forEach((block, index) => {
         const mark = document.createElement('button');
         mark.type = 'button';

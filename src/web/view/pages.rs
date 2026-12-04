@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use maud::{Markup, html};
 
 use super::card::{Fold, inbox_card, live_card, session_about, session_name, session_row};
-use super::fmt::{Kind, ago, clock, collapsible, questions, redact, trigger_phrase};
+use super::fmt::{Kind, ago, clock, questions, redact, trigger_phrase};
 use super::reply::waiting_turn;
 use super::{Ctx, NO_HOOK_YET, NotFound, everything_read, link_note, problem_list, problems};
 use crate::model::{
@@ -231,11 +231,10 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound>
     // The card draws the turn the session waits on, the one a reply answers; the list below
     // holds the turn ends before it.
     let on_card = waiting_turn(view);
-    let earlier: Vec<(usize, &TurnEnd)> = view
+    let earlier: Vec<&TurnEnd> = view
         .last_turn_ends
         .iter()
-        .enumerate()
-        .filter(|(_, end)| Some(end.at) != on_card)
+        .filter(|end| Some(end.at) != on_card)
         .collect();
     Ok(html! {
         // The name uncut, with what tells it apart; the card under it carries the mark.
@@ -246,11 +245,11 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound>
         (super::owners::session_section(ctx, id))
         h2 { "Earlier turn ends" }
         @if earlier.is_empty() { p.empty { "No earlier turn has ended." } }
-        @for (at, end) in earlier {
+        // Shown whole: a session's own page is read at length, and these are not cards.
+        @for end in earlier {
             @let (text, withheld) = ctx.counting_withheld(|| {
-                let body = collapsible(&format!("more-{id}-{at}"), end.text.redacted(), ctx.markdown(end.text.redacted()));
                 html! {
-                    (body)
+                    (ctx.markdown(end.text.redacted()))
                     @if let Some(asked) = &end.asked { (questions(ctx, asked)) }
                 }
             });

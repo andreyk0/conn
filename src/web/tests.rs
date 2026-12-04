@@ -997,7 +997,8 @@ async fn the_inbox_renders_every_kind_of_card_and_escapes_and_redacts() {
     assert_has(&reply, "Redaction is best effort");
 }
 
-/// A long body collapses behind "more" and the whole text stays in the page.
+/// A long body is clipped, with no toggle of its own (the active card unclips it), and the
+/// whole text stays in the page.
 /// Mutation: change the threshold comparison to `>=` 1201 (the 1200 row collapses), or cut the
 /// text instead of hiding it.
 #[tokio::test]
@@ -1021,7 +1022,7 @@ async fn a_body_over_twelve_hundred_characters_collapses_and_keeps_its_text() {
     let site = site("collapse", model, Vec::new()).await;
     let reply = page(&site, "/sessions").await;
     assert_has(&reply, &format!("<div class=\"clip\"><p>{long}</p></div>"));
-    assert_has(&reply, "<span class=\"more-open\">more</span>");
+    assert_lacks(&reply, "more-toggle");
     assert_has(&reply, &format!("<p>{exact}</p>"));
     assert_lacks(&reply, &format!("<div class=\"clip\"><p>{exact}</p>"));
 }
@@ -1658,8 +1659,10 @@ async fn a_card_carries_its_mark_and_your_latest_prompt() {
     assert!(!card_of(&inbox.body, 1).contains("You, "));
 }
 
-/// The session's page draws its card's text whole; a list folds a long one behind "more".
-/// Mutation: give the session page `Fold::Folded`, or the Sessions page `Fold::Whole`.
+/// The session's page draws its card's text and its earlier turn ends whole; a list clips a
+/// long card text.
+/// Mutation: give the session page `Fold::Folded`, the Sessions page `Fold::Whole`, or clip
+/// the earlier turn ends.
 #[tokio::test]
 async fn a_session_page_draws_its_card_unfolded() {
     let mut model = fixture();
@@ -1673,12 +1676,21 @@ async fn a_session_page_draws_its_card_unfolded() {
         panic!("session 2's card is a turn");
     };
     turn.text = AssistantText::of(&long);
+    let earlier = "A long line of an earlier turn. ".repeat(80);
+    model
+        .sessions
+        .iter_mut()
+        .find(|view| view.session.id == sid(2))
+        .unwrap()
+        .last_turn_ends
+        .push(turn_end(1200, TurnTrigger::Human, &earlier));
     let site = site("whole", model, Vec::new()).await;
     let own = page(&site, "/sessions/00000000-0000-4000-8000-000000000002").await;
-    assert_lacks(&own, "more-toggle");
     assert_has(&own, "A long line of the finished turn.");
+    assert_has(&own, "A long line of an earlier turn.");
+    assert_lacks(&own, r#"class="clip""#);
     let sessions = page(&site, "/sessions").await;
-    assert!(card_of(&sessions.body, 2).contains("more-toggle"));
+    assert!(card_of(&sessions.body, 2).contains(r#"<div class="clip">"#));
 }
 
 /// A session's pinned answers are listed under its card on its page, newest first, the new

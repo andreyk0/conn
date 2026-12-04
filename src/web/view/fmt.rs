@@ -246,7 +246,7 @@ pub(super) fn trigger_phrase(trigger: &TurnTrigger) -> Markup {
 
 // --- text ---
 
-/// How many characters a body shows before it collapses behind "more".
+/// How many characters a body has before it is cut on a card the person is not on.
 pub(super) const BODY_CHARS_MAX: usize = 1200;
 
 /// The first non-blank line of the text, cut to `max` characters. A line of redacted text is
@@ -266,20 +266,14 @@ pub(super) fn first_line(text: &Redacted<String>, max: usize) -> Redacted<String
     }
 }
 
-/// `body` behind a "more" toggle when `text` is longer than [`BODY_CHARS_MAX`]; the whole body
-/// is in the page either way. `id` must be unique on the page.
-pub(super) fn collapsible(id: &str, text: &Redacted<String>, body: Markup) -> Markup {
+/// `body` in a clip when `text` is longer than [`BODY_CHARS_MAX`]: cut short on every card but
+/// the active one, the card last clicked, which shows it whole. The whole body is in the page
+/// either way.
+pub(super) fn collapsible(text: &Redacted<String>, body: Markup) -> Markup {
     if text.as_str().chars().count() <= BODY_CHARS_MAX {
         return body;
     }
-    html! {
-        input.more-toggle type="checkbox" id=(id);
-        div.clip { (body) }
-        label.more for=(id) {
-            span.more-open { "more" }
-            span.more-close { "less" }
-        }
-    }
+    html! { div.clip { (body) } }
 }
 
 /// The questions a turn ended on, each with its header and numbered options. The question and

@@ -889,11 +889,7 @@ fn card_body(ctx: &Ctx<'_>, entry: &CardEntry, delivery: Option<Delivery>, fold:
         PendingCard::Turn { turn, .. } => {
             let markup = ctx.markdown(turn.text.redacted());
             let text = match fold {
-                Fold::Folded => collapsible(
-                    &format!("more-{}", entry.session),
-                    turn.text.redacted(),
-                    markup,
-                ),
+                Fold::Folded => collapsible(turn.text.redacted(), markup),
                 Fold::Whole => markup,
             };
             html! {

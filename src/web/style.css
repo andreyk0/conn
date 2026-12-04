@@ -393,13 +393,12 @@ section.answers { margin: 12px 0; }
 .answer-body > :first-child { margin-top: 4px; }
 .answer-body > :last-child { margin-bottom: 0; }
 
-.more-toggle { position: absolute; opacity: 0; pointer-events: none; }
-.clip { max-height: 14em; overflow: hidden; }
-.more-toggle:checked ~ .clip { max-height: none; }
-.more { font-size: 12px; cursor: pointer; color: var(--accent); }
-.more-toggle:checked ~ .more .more-open { display: none; }
-.more .more-close { display: none; }
-.more-toggle:checked ~ .more .more-close { display: inline; }
+/* A long body is cut, fading out, on every card but the one the person is on. */
+.clip {
+  max-height: 14em; overflow: hidden;
+  mask-image: linear-gradient(to bottom, black calc(100% - 3em), transparent);
+}
+.card.active .clip, .replyable.composing .clip { max-height: none; mask-image: none; }
 
 details.earlier { margin: 4px 0; color: var(--muted); }
 
@@ -438,7 +437,6 @@ button.primary { border-color: var(--accent); color: var(--accent); }
 /* The reply composer: a mode a card is switched into, outlined while it lasts. */
 .composer { margin-top: 6px; }
 .replyable.composing { outline: 1px dashed var(--accent); outline-offset: 4px; border-radius: 2px; }
-.replyable.composing .clip { max-height: none; }
 button.reply-mark {
   margin-left: 6px; padding: 0 5px; font-size: 12px; line-height: 1.4;
   color: var(--accent); border-color: var(--accent); vertical-align: baseline;
