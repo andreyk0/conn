@@ -27,9 +27,11 @@ conn: sessions on this machine coordinate through the `conn` ledger.
 <it>`. If no one owns it, `conn claim <it>` (ABC-123, rollout:<name>, topic:<name>); if someone \
 does, send them what you have (SendMessage) instead of acting on it. Jira writes to a ticket \
 another running session owns are refused.
-- When you stop to wait for a rollout, another session's ticket or topic, a time or a person, run \
-`conn wait rollout:<name> | ABC-123 | topic:<name> | --until <time> | --for \"<what>\" --then \
-\"<what you will do>\"`; `conn wait --clear` once you pick the work back up. A release, \
+- When you stop to wait for a rollout, another session's ticket or topic, a time or someone other \
+than the user, run `conn wait rollout:<name> | ABC-123 | topic:<name> | --until <time> | --for \
+\"<what>\" --then \"<what you will do>\"`; `conn wait --clear` once you pick the work back up. \
+When the next step is the user's (an answer, a review, a merge, an approval), declare no wait: \
+end your turn, and its card reaches the user's inbox, which a wait would take it out of. A release, \
 including one only the user can run, is a rollout: `conn wait rollout:<name>`, never `--for`. \
 When your part of a ticket or topic others wait on is done, `conn release` it: that ends their \
 wait. A time or `--for` wait that is about a ticket takes `--ticket ABC-123`: the wait is over \
