@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use jiff::SignedDuration;
 
 use crate::events::SessionEvents;
-use crate::model::SourceState;
+use crate::model::{SourceState, StoreHealth};
 use crate::sessions::launch::LaunchArgs;
 use crate::sessions::listing::ListedSession;
 use crate::sessions::registry::{Liveness, RegistryEntry};
@@ -41,6 +41,16 @@ impl<T> Source<T> {
         match self {
             Self::Read { value, .. } => Some(value),
             Self::NeverRead | Self::Failed { .. } => None,
+        }
+    }
+}
+
+impl<T: crate::util::jsonl::Store> Source<T> {
+    /// Where the store stands: its latest read and, from a read that succeeded, its bad lines.
+    pub fn store_health(&self) -> StoreHealth {
+        StoreHealth {
+            state: self.state(),
+            bad_lines: self.value().map_or(0, |store| store.bad_lines().len()),
         }
     }
 }

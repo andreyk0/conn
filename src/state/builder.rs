@@ -88,6 +88,8 @@ pub struct Inputs<'a> {
     pub seen: &'a Source<SeenStore>,
     /// The answers the sessions pinned, as last read.
     pub answers: &'a Source<crate::answers::Loaded>,
+    /// The names the human gave sessions, as last read.
+    pub names: &'a Source<crate::names::Loaded>,
     pub links: LinkEnv<'a>,
 }
 
@@ -334,11 +336,8 @@ fn health(inputs: &Inputs<'_>, gh: GhHealth, links_unrenderable: u32) -> Health 
             .map(|relations| relations.children.state()),
         reviews: reviews_state(inputs.reviews.map(Watch::reading)),
         gists: inputs.gists.health().clone(),
-        answers: inputs.answers.state(),
-        answers_bad_lines: inputs
-            .answers
-            .value()
-            .map_or(0, |loaded| loaded.bad_lines.len()),
+        answers: inputs.answers.store_health(),
+        names: inputs.names.store_health(),
     }
 }
 
@@ -759,8 +758,16 @@ fn build_session(
         kind: facts.kind(),
         activity: classified.activity,
     };
+    // Once the names store holds a naming for the session (from its page, or a `/rename` the
+    // hook captured), that naming decides, a taking away included; before, a name the registry
+    // says the person set. A `/rename` typed after the latest naming joins the store at the
+    // session's next prompt.
+    let given = match inputs.names.value().and_then(|names| names.latest(id)) {
+        Some(naming) => naming.name.as_ref().map(crate::names::GivenName::as_str),
+        None => session.name.as_deref(),
+    };
     let titles = Titles {
-        given: session.name.as_deref().map(Redacted::of),
+        given: given.map(Redacted::of),
         ai: session.ai_title.as_deref().map(Redacted::of),
     };
     let answers = pinned_answers(inputs, id, &derived.prompts);
@@ -1164,7 +1171,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::links::Extractor;
-    use crate::model::{Claim, Elsewhere, Place};
+    use crate::model::{Claim, Elsewhere, Place, StoreHealth};
     use crate::sessions::facts::ProcessStatus;
     use crate::sessions::listing::{ListedCommon, ListedInteractive};
     use crate::sessions::registry::GoneReason;
@@ -1355,6 +1362,7 @@ mod tests {
                 entrypoint: None,
                 name: None,
                 name_source: None,
+                name_since: None,
                 status: None,
                 status_updated_at: None,
                 job_id: None,
@@ -1377,6 +1385,7 @@ mod tests {
         usage: crate::usage::Reading,
         ledger: Source<crate::ledger::store::Loaded>,
         answers: Source<crate::answers::Loaded>,
+        names: Source<crate::names::Loaded>,
         extractor: Extractor,
         targets: LinkTargets,
         memo: DerivedMemo,
@@ -1421,6 +1430,7 @@ mod tests {
                 usage: crate::usage::Reading::default(),
                 ledger: Source::NeverRead,
                 answers: Source::NeverRead,
+                names: Source::NeverRead,
                 extractor: Extractor::from_config(&config).unwrap(),
                 targets: config.link_targets(),
                 memo: DerivedMemo::default(),
@@ -1460,6 +1470,7 @@ mod tests {
                 usage: &self.usage,
                 ledger: &self.ledger,
                 answers: &self.answers,
+                names: &self.names,
                 jira_relations: None,
                 jira_comments: None,
                 home: None,
@@ -2478,6 +2489,7 @@ mod tests {
                 usage: &world.usage,
                 ledger: &world.ledger,
                 answers: &world.answers,
+                names: &world.names,
                 jira_relations: None,
                 jira_comments: None,
                 home: None,
@@ -2571,8 +2583,13 @@ mod tests {
             }),
             "the card knows its session has answers to read"
         );
-        assert_eq!(model.health.answers, SourceState::Ok { at: at(NOW) });
-        assert_eq!(model.health.answers_bad_lines, 1);
+        assert_eq!(
+            model.health.answers,
+            StoreHealth {
+                state: SourceState::Ok { at: at(NOW) },
+                bad_lines: 1
+            }
+        );
     }
 
     /// The built model joins a work item to the session whose prompt names its key, holds that
@@ -2645,6 +2662,50 @@ mod tests {
             .map(|prompt| prompt.text.as_str())
             .collect();
         assert_eq!(held, ["fix ABC-123 using [redacted]"]);
+    }
+
+    /// A session's latest naming in the names store titles it over the registry's name, and a
+    /// naming that takes the name away leaves it with none, whatever the registry still says.
+    /// Mutation, each ran red: put the registry's name first; fall back to the registry's name
+    /// when the latest naming takes it away (`of(..).or(registry)`).
+    #[test]
+    fn the_names_store_decides_a_session_name_once_it_holds_one() {
+        use crate::names::{GivenName, Loaded, Naming};
+        let mut world = World::new().live(1, Some(ProcessStatus::Idle));
+        if let Source::Read { value, .. } = &mut world.registry {
+            for registered in &mut value.entries {
+                registered.entry.name = Some("Parser rework".to_owned());
+                registered.entry.name_source = Some(NameSource::User);
+            }
+        }
+        let given = |world: &World| {
+            world
+                .model()
+                .session(&sid(1))
+                .and_then(|view| view.titles.given.clone())
+                .map(|name| name.as_str().to_owned())
+        };
+        assert_eq!(given(&world).as_deref(), Some("Parser rework"));
+
+        let naming = |time: &str, name: Option<&str>| Naming {
+            session: sid(1),
+            at: at(time),
+            name: name.map(|name| GivenName::parse(name).unwrap()),
+        };
+        let mut namings = vec![naming("2026-10-28T10:00:00Z", Some("conn"))];
+        let read = |namings: &[Naming]| Source::Read {
+            at: at(NOW),
+            value: Loaded {
+                namings: namings.to_vec(),
+                bad_lines: Vec::new(),
+            },
+        };
+        world.names = read(&namings);
+        assert_eq!(given(&world).as_deref(), Some("conn"));
+
+        namings.push(naming("2026-10-28T11:00:00Z", None));
+        world.names = read(&namings);
+        assert_eq!(given(&world), None);
     }
 
     /// A process's name is a title only when the person gave it, or when nothing says who did

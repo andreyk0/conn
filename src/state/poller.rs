@@ -18,7 +18,7 @@
 //! and logged once at `warn`; nothing is only logged.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -116,6 +116,8 @@ struct Shared {
     ledger: Mutex<Source<crate::ledger::store::Loaded>>,
     /// The answers the sessions pinned, read with the ledger.
     answers: Mutex<Source<crate::answers::Loaded>>,
+    /// The names the human gave sessions, read with the ledger and after each rename.
+    names: Mutex<Source<crate::names::Loaded>>,
     /// The Jira links of the map's tickets and the blocked work items, and the children of the
     /// epics; read only where Jira is configured.
     jira_relations: Mutex<jira::Relations>,
@@ -260,6 +262,7 @@ impl Shared {
             usage: Mutex::new(usage::Reading::default()),
             ledger: Mutex::new(Source::NeverRead),
             answers: Mutex::new(Source::NeverRead),
+            names: Mutex::new(Source::NeverRead),
             jira_relations: Mutex::new(jira::Relations::default()),
             saves,
             refresh_requested: Mutex::new(HashSet::new()),
@@ -286,6 +289,38 @@ impl Shared {
     fn seen_path(&self) -> PathBuf {
         self.config.paths.state_dir.join(SEEN_FILE)
     }
+
+    fn reload_names(&self, now: Instant) {
+        reload_store(
+            &self.names,
+            &self.config.paths.state_dir,
+            crate::names::FILE_NAME,
+            crate::names::read,
+            now,
+        );
+    }
+}
+
+/// Reads the store `file` in `state_dir` again into `slot`, which others append to. A failed
+/// read keeps nothing, as the ledger's does: a page says it was not read rather than show what
+/// it no longer knows to be true.
+fn reload_store<T, E: std::fmt::Display>(
+    slot: &Mutex<Source<T>>,
+    state_dir: &Path,
+    file: &str,
+    read: impl FnOnce(&Path) -> Result<T, E>,
+    now: Instant,
+) {
+    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = slot.state();
+    *slot = match read(&state_dir.join(file)) {
+        Ok(value) => Source::Read { at: now, value },
+        Err(error) => Source::Failed {
+            at: now,
+            reason: error.to_string(),
+        },
+    };
+    note_transition(file, &before, &slot.state());
 }
 
 /// The running tool's state, for the pages: the model, and the only ways to change what the
@@ -326,6 +361,33 @@ impl Handle {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(pr);
+    }
+
+    /// Names `session` `name` from now on, or takes its given name away (`None`), and rebuilds
+    /// at once. Its terminal's title follows at the session's next prompt, when its hook runs.
+    pub fn rename(
+        &self,
+        session: SessionId,
+        name: Option<crate::names::GivenName>,
+    ) -> Result<(), crate::names::NamesError> {
+        let now = Instant::now();
+        let path = self
+            .shared
+            .config
+            .paths
+            .state_dir
+            .join(crate::names::FILE_NAME);
+        crate::names::append(
+            &path,
+            &crate::names::Naming {
+                session,
+                at: now,
+                name,
+            },
+        )?;
+        self.shared.reload_names(now);
+        self.shared.wake.notify_one();
+        Ok(())
     }
 
     /// Records that a page was viewed: review requests are read and gists written only while
@@ -875,6 +937,7 @@ impl Poller {
             self.reload_seen(now);
             self.reload_ledger(now);
             self.reload_answers(now);
+            self.reload_names(now);
         }
         if due.discovery == Refresh::Now {
             self.discover(now).await;
@@ -904,6 +967,7 @@ impl Poller {
             .answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let names = shared.names.lock().unwrap_or_else(PoisonError::into_inner);
         let jira_relations = shared
             .jira_relations
             .lock()
@@ -927,6 +991,7 @@ impl Poller {
             usage: &usage,
             ledger: &ledger,
             answers: &answers,
+            names: &names,
             jira_relations: shared.jira.as_ref().map(|_| &*jira_relations),
             jira_comments: jira_comments.as_deref(),
             home: Some(&shared.config.paths.home),
@@ -1115,29 +1180,20 @@ impl Poller {
         note_transition("ledger.jsonl", &before, &ledger.state());
     }
 
-    /// Reads the pinned answers again; the sessions append to them with `conn answer`. A
-    /// failed read keeps nothing, as the ledger's does.
+    /// Reads the pinned answers again; the sessions append to them with `conn answer`.
     fn reload_answers(&self, now: Instant) {
-        let path = self
-            .shared
-            .config
-            .paths
-            .state_dir
-            .join(crate::answers::FILE_NAME);
-        let mut answers = self
-            .shared
-            .answers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let before = answers.state();
-        *answers = match crate::answers::read(&path) {
-            Ok(value) => Source::Read { at: now, value },
-            Err(error) => Source::Failed {
-                at: now,
-                reason: error.to_string(),
-            },
-        };
-        note_transition(crate::answers::FILE_NAME, &before, &answers.state());
+        reload_store(
+            &self.shared.answers,
+            &self.shared.config.paths.state_dir,
+            crate::answers::FILE_NAME,
+            crate::answers::read,
+            now,
+        );
+    }
+
+    /// Reads the session names again; the hooks append a `/rename` they find.
+    fn reload_names(&self, now: Instant) {
+        self.shared.reload_names(now);
     }
 
     // --- transcripts ---

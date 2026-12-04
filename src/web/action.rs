@@ -21,6 +21,7 @@ use super::route::PostRoute;
 use crate::gh::PullRequestRef;
 use crate::links::Extractor;
 use crate::model::{DoneMarks, Model};
+use crate::names::{GivenName, NamesError};
 use crate::pam::RequestError;
 use crate::pam::gcloud::Justified;
 use crate::pam::ids::EntitlementName;
@@ -109,6 +110,11 @@ pub enum Action {
     Unpin {
         session: SessionId,
     },
+    /// Name `session`, or, with no name, take its given name away.
+    Rename {
+        session: SessionId,
+        name: Option<GivenName>,
+    },
     Focus {
         session: SessionId,
     },
@@ -169,6 +175,10 @@ impl Action {
             },
             PostRoute::Unpin => Self::Unpin {
                 session: session()?,
+            },
+            PostRoute::Rename => Self::Rename {
+                session: session()?,
+                name: name_field(fields)?,
             },
             PostRoute::Focus => Self::Focus {
                 session: session()?,
@@ -287,6 +297,21 @@ fn session_field(fields: &Fields) -> Result<SessionId, FieldError> {
         field: "session",
         problem: Problem::Invalid(e.to_string()),
     })
+}
+
+/// The name in `name`; absent or blank takes the given name away.
+fn name_field(fields: &Fields) -> Result<Option<GivenName>, FieldError> {
+    match fields.required("name") {
+        Err(FieldError {
+            problem: Problem::Missing,
+            ..
+        }) => Ok(None),
+        Err(error) => Err(error),
+        Ok(text) => GivenName::parse(text).map(Some).map_err(|e| FieldError {
+            field: "name",
+            problem: Problem::Invalid(e.to_string()),
+        }),
+    }
 }
 
 /// What a "Done" marks: the card that appeared at `since`, the answers through `answers`, or
@@ -449,6 +474,8 @@ pub enum ActionError {
     #[error(transparent)]
     Saves(#[from] SavesError),
     #[error(transparent)]
+    Names(#[from] NamesError),
+    #[error(transparent)]
     Pam(#[from] RequestError),
     /// The file asked for may not be opened, or could not be looked at.
     #[error(transparent)]
@@ -503,6 +530,10 @@ pub async fn perform(effects: &Effects<'_>, action: Action) -> Result<Done, Acti
         Action::Unpin { session } => {
             known(effects, &session).await?;
             handle.unpin(&session)?;
+        }
+        Action::Rename { session, name } => {
+            known(effects, &session).await?;
+            handle.rename(session, name)?;
         }
         Action::Focus { session } => return focus(effects, &session).await.map(Done::Focus),
         Action::RefreshLink { pr } => handle.request_refresh(pr),
@@ -744,6 +775,23 @@ mod tests {
             parse(PostRoute::RefreshWorkItems, &[]),
             Ok(Action::RefreshWorkItems)
         );
+        assert_eq!(
+            parse(PostRoute::Rename, &[("session", ID), ("name", "  conn  ")]),
+            Ok(Action::Rename {
+                session: session(),
+                name: Some(GivenName::parse("conn").unwrap()),
+            })
+        );
+        for blank in [&[("session", ID), ("name", " ")][..], &[("session", ID)]] {
+            assert_eq!(
+                parse(PostRoute::Rename, blank),
+                Ok(Action::Rename {
+                    session: session(),
+                    name: None,
+                }),
+                "a blank or absent name takes the given name away: {blank:?}"
+            );
+        }
     }
 
     /// Mutation: skip a constructor (the matching row accepts the bad value), or name the
@@ -756,6 +804,15 @@ mod tests {
             field(PostRoute::Seen, &[("session", "nope"), ("since", SINCE)]),
             "session"
         );
+        assert_eq!(field(PostRoute::Rename, &[("name", "conn")]), "session");
+        let too_long = "n".repeat(GivenName::CHARS_MAX + 1);
+        for name in [too_long.as_str(), "two\nlines"] {
+            assert_eq!(
+                field(PostRoute::Rename, &[("session", ID), ("name", name)]),
+                "name",
+                "{name}"
+            );
+        }
         assert_eq!(
             field(PostRoute::Seen, &[("session", ID)]),
             "since",

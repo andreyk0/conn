@@ -178,9 +178,24 @@ pub struct Health {
     /// The runs that write the cards' gists, and `gists.json`.
     pub gists: SourceState,
     /// `answers.jsonl`, the answers the sessions pinned.
-    pub answers: SourceState,
-    /// Lines of `answers.jsonl` that held no answer.
-    pub answers_bad_lines: usize,
+    pub answers: StoreHealth,
+    /// `names.jsonl`, the names the human gave sessions.
+    pub names: StoreHealth,
+}
+
+/// Where an append-only JSONL store stands: its latest read, and how many of its lines held
+/// nothing usable (counted only from a read that succeeded).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreHealth {
+    pub state: SourceState,
+    pub bad_lines: usize,
+}
+
+impl StoreHealth {
+    pub const NEVER_READ: Self = Self {
+        state: SourceState::NeverRead,
+        bad_lines: 0,
+    };
 }
 
 /// The followed transcripts that could not be read on their latest poll: their sessions are
@@ -659,8 +674,8 @@ impl Model {
                 epic_children: None,
                 reviews: None,
                 gists: SourceState::NeverRead,
-                answers: SourceState::NeverRead,
-                answers_bad_lines: 0,
+                answers: StoreHealth::NEVER_READ,
+                names: StoreHealth::NEVER_READ,
             },
             cards: Vec::new(),
             sessions: Vec::new(),

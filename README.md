@@ -81,6 +81,11 @@ the sessions that mention it folded beneath), and the map names a ticket's owner
 The hook also names each session's terminal: its title becomes its gist's headline (else its
 directory's name), then ` · ` and the first block of its id, such as `Map labels · 0a1b2c3d`. The
 id is what "Open terminal" finds the window by, so another `sessionTitle` hook would only fight it.
+A name you give a session takes the headline's place, on every page and in its terminal's title
+from its next prompt: type it in the field under the heading of the session's page (empty, it
+takes the name away), or `/rename` the session in Claude Code, which the hook records at the next
+prompt. The later of the two wins. The id block stays, so two sessions given one name still have
+different titles.
 
 The hook tells every session how this works when it starts (and after a compaction), with what it
 owns; and at each prompt, if it waits, what on, or that the wait is over and what it said it would

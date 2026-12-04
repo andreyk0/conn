@@ -29,6 +29,7 @@ pub mod ledger;
 pub mod links;
 pub mod map;
 pub mod model;
+pub mod names;
 pub mod pam;
 pub mod pending;
 pub mod replay;

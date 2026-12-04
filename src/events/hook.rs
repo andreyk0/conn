@@ -20,7 +20,9 @@ use crate::jira::resolution::ClosedTickets;
 use crate::ledger::command::{Context, Sessions};
 use crate::ledger::remind::{self, Moment};
 use crate::ledger::{LEDGER_FILE, store};
-use crate::sessions::windows::session_title;
+use crate::names::{self, GivenName};
+use crate::sessions::registry::{NameSource, registry};
+use crate::sessions::windows::{pinned_suffix, session_title};
 use crate::types::{Instant, SessionId};
 use crate::util::fs::{FILE_MODE, OpenRegularError, ensure_private_dir, open_regular};
 
@@ -135,8 +137,12 @@ fn answer(config: &Config, payload: &serde_json::Value) -> Option<serde_json::Va
         .get("cwd")
         .and_then(serde_json::Value::as_str)
         .map(std::path::PathBuf::from);
+    let given = given_name(config, &session, now);
     let title = session_title(
-        gist.as_deref().and_then(crate::gist::headline),
+        given
+            .as_ref()
+            .map(GivenName::as_str)
+            .or_else(|| gist.as_deref().and_then(crate::gist::headline)),
         cwd.as_deref(),
         &session,
     );
@@ -148,6 +154,41 @@ fn answer(config: &Config, payload: &serde_json::Value) -> Option<serde_json::Va
         },
     })
     .ok()
+}
+
+/// The name the human gave `session`, recording first a `/rename` the registry shows that is
+/// newer than the last rename conn knows (see [`names::typed_rename`]); the title this hook
+/// sets replaces the registry's name, so it is read now or never. Nothing when the names
+/// cannot be read: the title then says what the session is about.
+fn given_name(config: &Config, session: &SessionId, now: Instant) -> Option<GivenName> {
+    let path = config.paths.state_dir.join(names::FILE_NAME);
+    let loaded = match names::read(&path) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            report(error);
+            return None;
+        }
+    };
+    // The session's latest process speaks for it; an older one's name is history.
+    let typed = registry(&config.paths.claude_dir)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.session_id == *session)
+        .max_by_key(|entry| (entry.started_at, entry.status_updated_at))
+        .filter(|entry| entry.name_source == Some(NameSource::User))
+        .and_then(|entry| Some((entry.name?, entry.name_since)));
+    let recorded = typed.and_then(|(name, since)| {
+        names::typed_rename(&loaded, session, &name, since, &pinned_suffix(session), now)
+    });
+    match recorded {
+        Some(naming) => {
+            if let Err(error) = names::append(&path, &naming) {
+                report(error);
+            }
+            naming.name
+        }
+        None => loaded.of(session).cloned(),
+    }
 }
 
 /// The hook's answer, as Claude Code reads it.
@@ -480,6 +521,66 @@ mod tests {
             StateDir::choose(missing.as_ref(), None),
             StateDir::Unknown { .. }
         ));
+    }
+
+    /// A `/rename` the registry shows becomes the title, pinned to the id, and is kept after the
+    /// title replaces it in the registry; taking the name away on the page names the session
+    /// by what it is about again.
+    /// Mutation, each ran red: title by the headline whatever the names say; skip recording the
+    /// typed rename (the second prompt loses it); read a hook-set name as typed.
+    #[test]
+    fn a_typed_rename_titles_the_session_and_outlives_the_title_it_becomes() {
+        let dir = Scratch::new("hook-rename");
+        let state = dir.join("state");
+        let sessions = dir.join("claude").join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let session = SessionId::parse("0a1b2c3d-0000-4000-8000-000000000002").unwrap();
+        let registry_says = |name: &str, source: &str, since: u64| {
+            let entry = serde_json::json!({"pid": 4242, "sessionId": session.as_str(),
+                "cwd": "/home/dev/proj", "startedAt": 1_796_000_000_000_u64,
+                "name": name, "nameSource": source, "nameSince": since});
+            std::fs::write(sessions.join("4242.json"), entry.to_string()).unwrap();
+        };
+        let config = Config::parse(
+            &format!(
+                "[paths]\nstate_dir = \"{}\"\nclaude_dir = \"{}\"\n",
+                state.display(),
+                dir.join("claude").display()
+            ),
+            Path::new("/cfg.toml"),
+            Path::new("/home/dev"),
+        )
+        .unwrap();
+        let payload = serde_json::json!({"hook_event_name": "UserPromptSubmit",
+            "session_id": session.as_str(), "cwd": "/home/dev/proj"});
+        let title = || {
+            answer(&config, &payload).unwrap()["hookSpecificOutput"]["sessionTitle"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+
+        registry_says("conn", "user", 1_796_000_100_000);
+        assert_eq!(title(), "conn · 0a1b2c3d");
+        registry_says("conn · 0a1b2c3d", "hook", 1_796_000_200_000);
+        assert_eq!(title(), "conn · 0a1b2c3d");
+        registry_says("batch 2 done · 0a1b2c3d", "hook", 1_796_000_300_000);
+        assert_eq!(
+            title(),
+            "conn · 0a1b2c3d",
+            "a title a hook set is not a rename"
+        );
+
+        names::append(
+            &state.join(names::FILE_NAME),
+            &names::Naming {
+                session: session.clone(),
+                at: "2026-12-04T12:00:00Z".parse().unwrap(),
+                name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(title(), "proj · 0a1b2c3d");
     }
 
     /// The hook tells a session its time wait is over once `conn serve` has saved its ticket

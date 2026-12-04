@@ -5,15 +5,19 @@ use std::collections::BTreeMap;
 
 use maud::{Markup, html};
 
-use super::card::{Fold, inbox_card, live_card, session_about, session_name, session_row};
+use super::card::{
+    Fold, inbox_card, live_card, post_form, session_about, session_name, session_row,
+};
 use super::fmt::{Kind, ago, clock, questions, redact, trigger_phrase};
 use super::reply::waiting_turn;
 use super::{Ctx, NO_HOOK_YET, NotFound, everything_read, link_note, problem_list, problems};
 use crate::model::{
     AnswerRead, CardEntry, Elsewhere, FollowFaults, Notifications, Place, ScanProgress,
-    SessionView, SourceState,
+    SessionView, SourceState, StoreHealth,
 };
+use crate::names::GivenName;
 use crate::types::{SessionId, TurnEnd};
+use crate::util::redact::Redacted;
 use crate::web::route::{Page, PostRoute};
 
 /// The most dormant sessions the page lists; the rest are counted, not drawn.
@@ -194,6 +198,25 @@ pub(super) fn dormant(ctx: &Ctx<'_>) -> Markup {
 
 // --- one session ---
 
+/// Names the session: the name it was given, to change, or an empty field to give one. Sent
+/// empty, it takes the given name away and the session is named by what it is about again.
+/// Its terminal's title follows at its next prompt.
+fn rename_form(view: &SessionView) -> Markup {
+    let given = view.titles.given.as_ref().map(Redacted::as_str);
+    post_form(
+        PostRoute::Rename,
+        &[("session", view.session.id.as_str())],
+        &html! {
+            input.rename type="text" name="name" value=[given]
+                maxlength=(GivenName::CHARS_MAX)
+                placeholder="Name this session"
+                aria-label="Session name";
+            " "
+            button type="submit" { "Rename" }
+        },
+    )
+}
+
 /// The answers the session pinned (`conn answer`), newest first: the session's words for the
 /// question, the human's prompt it answered, and the answer; the unread ones are marked new.
 /// Nothing when it pinned none. While the newest is unread the section says through when, and
@@ -253,6 +276,7 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound>
     Ok(html! {
         // The name uncut, with what tells it apart; the card under it carries the mark.
         h2 { (name.heading()) }
+        (rename_form(view))
         (live_card(ctx, view, Fold::Whole))
         (answers(ctx, view))
         (session_about(ctx, &view.titles, &name, id))
@@ -327,8 +351,8 @@ pub(super) fn health(ctx: &Ctx<'_>) -> Markup {
                 (source_row(ctx, "Jira children of the open epics (acli)", children, "each epic read every ten minutes while a page was viewed in the last hour"))
             }
             (count_row("coordination ledger lines that could not be read", &ctx.model.coordination.bad_lines.len().to_string(), !ctx.model.coordination.bad_lines.is_empty()))
-            (source_row(ctx, "pinned answers", &health.answers, "written by the sessions' conn answer"))
-            (count_row("pinned answer lines that could not be read", &health.answers_bad_lines.to_string(), health.answers_bad_lines > 0))
+            (store_rows(ctx, "pinned answers", &health.answers, "written by the sessions' conn answer"))
+            (store_rows(ctx, "session names", &health.names, "written by Rename on a session's page and from a /rename the hook sees"))
             (count_row("links that cannot be rendered", &health.links_unrenderable.to_string(), health.links_unrenderable > 0))
             (count_row("listed sessions without an id yet", &health.unidentified_listed.to_string(), false))
             (notifications_row(ctx, &health.notifications))
@@ -389,6 +413,14 @@ fn unclassified_row(sessions: u32) -> Markup {
             td {}
             td { @if sessions > 0 { a href=(Page::Sessions.to_string()) { "see each one's reason" } } }
         }
+    }
+}
+
+/// An append-only store's two rows: its latest read, and its lines that held nothing usable.
+fn store_rows(ctx: &Ctx<'_>, name: &str, store: &StoreHealth, writer: &str) -> Markup {
+    html! {
+        (source_row(ctx, name, &store.state, writer))
+        (count_row(&format!("{name}: lines that could not be read"), &store.bad_lines.to_string(), store.bad_lines > 0))
     }
 }
 

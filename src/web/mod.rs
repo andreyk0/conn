@@ -477,6 +477,7 @@ fn action_status(error: &ActionError) -> StatusCode {
             | SeenError::Malformed { .. },
         )
         | ActionError::Review(ReviewActionError::Unrecorded(_))
+        | ActionError::Names(_)
         | ActionError::FileCheckStopped => StatusCode::INTERNAL_SERVER_ERROR,
         ActionError::SaveNow(SaveNowError::Saves(error)) | ActionError::Saves(error) => {
             saves_status(error)

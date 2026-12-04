@@ -57,17 +57,17 @@ pub fn pinned_suffix(session: &crate::types::SessionId) -> String {
 const TITLE_HEADLINE_CHARS: usize = 48;
 
 /// The title `conn hook` gives a session: what it is about, then its [`pinned_suffix`]. What it
-/// is about is its gist's headline, else the last part of its working directory, else
-/// `Claude`. A long headline is cut at a word.
+/// is about is `named`, the name the human gave it or else its gist's headline; else the last
+/// part of its working directory; else `Claude`. A long one is cut at a word.
 pub fn session_title(
-    headline: Option<&str>,
+    named: Option<&str>,
     cwd: Option<&std::path::Path>,
     session: &crate::types::SessionId,
 ) -> String {
     let directory = cwd
         .and_then(std::path::Path::file_name)
         .map(|name| name.to_string_lossy().into_owned());
-    let about = headline
+    let about = named
         .map(str::to_owned)
         .or(directory)
         .unwrap_or_else(|| "Claude".to_owned());

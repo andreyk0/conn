@@ -6,8 +6,9 @@ these subcommands.
 
 - **`conn hook`** runs as a Claude Code hook (`SessionStart`, `UserPromptSubmit`, `Stop`). It reads
   one JSON payload on stdin and appends it, with the received-at time, to an append-only JSONL
-  event log, and answers a start or a prompt with the session's title (its gist's headline, then
-  ` · ` and the first block of its id, which "Open terminal" matches the window by) and its place
+  event log, and answers a start or a prompt with the session's title (the name it was given, else
+  its gist's headline, then ` · ` and the first block of its id, which "Open terminal" matches the
+  window by; a `/rename` newer than the session's latest naming is recorded first) and its place
   in the coordination ledger. It is fast and never fails the agent that runs it.
 - **`conn serve`** serves a small server-rendered HTML site on 127.0.0.1. Its inbox is a queue of
   what needs the human: one card per session waiting on them, oldest first, gone once answered or
@@ -468,7 +469,8 @@ unreadable and with lines that yielded no record, the scan progress, the transcr
 could not be followed on the latest poll, the pull-request readings (fresh, not found, stale,
 failed, not asked yet), `seen.json`, links that could not be written as a URL, listed sessions without an id, the
 desktop notification, the Jira work items and the review queue where they are configured, the gist
-runs, the plan usage read, the coordination ledger, and the number of sessions that are `Unknown`.
+runs, the plan usage read, the coordination ledger, the pinned answers and the session names (each
+with its unreadable lines), and the number of sessions that are `Unknown`.
 The work items, the review queue, the gists, the ledger and the plan usage are not what the inbox's calm depends
 on, so the header's health line does not list them; the health page does. The usage gauges in
 the header keep the last numbers read when a later read fails, dimmed, with the failure as their
@@ -554,7 +556,10 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
 - **Files it writes.** The event log (`events.jsonl`, append-only, by the hook); `seen.json` (only
   from the human's explicit actions and from opening a session's page, which reads its pinned
   answers; rewritten whole and never replaced when it could not be read, which is shown as an
-  error on the page); `answers.jsonl`, append-only, by the sessions' `conn answer`; `reviews-journal.jsonl`, the approvals, append-only;
+  error on the page); `answers.jsonl`, append-only, by the sessions' `conn answer`; `names.jsonl`,
+  append-only, the names the human gives sessions (Rename on a session's page, and a `/rename` the
+  hook records), where the latest line per session decides and a `null` name takes it away;
+  `reviews-journal.jsonl`, the approvals, append-only;
   `jira-work-items.json`, `jira-comments.json` and `gists.json`, derived caches replaced when they cannot
   be read; `ledger.jsonl`, append-only, by the sessions' own ledger commands; `serve.lock`, which
   holds the serving process's id; `saves/`, the saved sets of sessions (the automatic one

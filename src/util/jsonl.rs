@@ -4,10 +4,16 @@
 //! line still being written has no newline yet and is reported as a [`BadLine`], never guessed
 //! at. A file is read whole, up to a bound its owner states.
 
-use std::fs::File;
-use std::io::{self, Read};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
+use rustix::fs::{FlockOperation, flock};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+use crate::util::fs::{FILE_MODE, NonRegular, OpenRegularError, ensure_private_dir, open_regular};
 
 /// A line that holds no value. `line` counts from 1.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -15,6 +21,11 @@ use serde::de::DeserializeOwned;
 pub struct BadLine {
     pub line: usize,
     pub reason: String,
+}
+
+/// A store as read from its file, which keeps the lines that held nothing usable.
+pub trait Store {
+    fn bad_lines(&self) -> &[BadLine];
 }
 
 /// The values of the good lines in file order, and every line that held none. Blank lines are
@@ -61,6 +72,92 @@ pub fn read_bounded(file: &mut File, max: u64) -> Result<Vec<u8>, BoundedError> 
         return Err(BoundedError::TooLarge { max });
     }
     Ok(bytes)
+}
+
+/// Why a file of lines was not read or appended to.
+#[derive(Debug, thiserror::Error)]
+pub enum FileError {
+    #[error("cannot read {}: {source}", path.display())]
+    Unreadable { path: PathBuf, source: io::Error },
+    #[error("{} is not a regular file: it is {kind}", path.display())]
+    NotRegular { path: PathBuf, kind: NonRegular },
+    #[error("{} is over {max} bytes; it was not read", path.display())]
+    TooLarge { path: PathBuf, max: u64 },
+    #[error("cannot lock {}: {source}", path.display())]
+    Lock { path: PathBuf, source: io::Error },
+    #[error("cannot write {}: {source}", path.display())]
+    Unwritable { path: PathBuf, source: io::Error },
+    #[error("cannot encode a line of {}: {source}", path.display())]
+    Encode {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+}
+
+/// The values in the file at `path`, read whole up to `max` bytes, and every line that held
+/// none. A missing file holds none: nothing was written yet.
+pub fn read_file<T: DeserializeOwned>(
+    path: &Path,
+    max: u64,
+) -> Result<(Vec<T>, Vec<BadLine>), FileError> {
+    let mut file = match open_regular(OpenOptions::new().read(true), path) {
+        Ok(file) => file,
+        Err(OpenRegularError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        Err(error) => return Err(open_error(path, error)),
+    };
+    let bytes = read_bounded(&mut file, max).map_err(|error| match error {
+        BoundedError::Io(source) => FileError::Unreadable {
+            path: path.to_path_buf(),
+            source,
+        },
+        BoundedError::TooLarge { max } => FileError::TooLarge {
+            path: path.to_path_buf(),
+            max,
+        },
+    })?;
+    Ok(parse(&bytes))
+}
+
+/// Appends `value` as one line to the file at `path`, in one write under an exclusive `flock`,
+/// creating the file and its directory, private, when missing.
+pub fn append<T: Serialize>(path: &Path, value: &T) -> Result<(), FileError> {
+    let unwritable = |source| FileError::Unwritable {
+        path: path.to_path_buf(),
+        source,
+    };
+    if let Some(dir) = path.parent() {
+        ensure_private_dir(dir).map_err(unwritable)?;
+    }
+    let mut line = serde_json::to_vec(value).map_err(|source| FileError::Encode {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    line.push(b'\n');
+    let mut file = open_regular(
+        OpenOptions::new().append(true).create(true).mode(FILE_MODE),
+        path,
+    )
+    .map_err(|error| open_error(path, error))?;
+    flock(&file, FlockOperation::LockExclusive).map_err(|errno| FileError::Lock {
+        path: path.to_path_buf(),
+        source: errno.into(),
+    })?;
+    file.write_all(&line).map_err(unwritable)
+}
+
+fn open_error(path: &Path, error: OpenRegularError) -> FileError {
+    match error {
+        OpenRegularError::Io(source) => FileError::Unreadable {
+            path: path.to_path_buf(),
+            source,
+        },
+        OpenRegularError::NotRegular(kind) => FileError::NotRegular {
+            path: path.to_path_buf(),
+            kind,
+        },
+    }
 }
 
 #[cfg(test)]

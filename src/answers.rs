@@ -11,18 +11,13 @@
 //! under an exclusive `flock`, so two sessions answering at once leave two whole lines, and the
 //! server reads without a lock (see [`crate::util::jsonl`]).
 
-use std::fs::OpenOptions;
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
 
 use crate::ledger::Note;
 use crate::types::{Instant, SessionId};
-use crate::util::fs::{FILE_MODE, NonRegular, OpenRegularError, ensure_private_dir, open_regular};
-use crate::util::jsonl::{self, BadLine, BoundedError};
+use crate::util::jsonl::{self, BadLine};
 
 /// The answers file, inside the state directory.
 pub const FILE_NAME: &str = "answers.jsonl";
@@ -95,26 +90,20 @@ impl From<AnswerText> for String {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum AnswersError {
-    #[error("cannot read the answers {}: {source}", path.display())]
-    Unreadable { path: PathBuf, source: io::Error },
-    #[error("the answers {} is not a regular file: it is {kind}", path.display())]
-    NotRegular { path: PathBuf, kind: NonRegular },
-    #[error("the answers {} is over {BYTES_MAX} bytes; it was not read", path.display())]
-    TooLarge { path: PathBuf },
-    #[error("cannot lock the answers {}: {source}", path.display())]
-    Lock { path: PathBuf, source: io::Error },
-    #[error("cannot write the answers {}: {source}", path.display())]
-    Unwritable { path: PathBuf, source: io::Error },
-    #[error("cannot encode an answer: {0}")]
-    Encode(serde_json::Error),
-}
+#[error("the answers: {0}")]
+pub struct AnswersError(#[from] jsonl::FileError);
 
 /// The answers file as read: its answers oldest first, and every line that held none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Loaded {
     pub answers: Vec<Answer>,
     pub bad_lines: Vec<BadLine>,
+}
+
+impl jsonl::Store for Loaded {
+    fn bad_lines(&self) -> &[BadLine] {
+        &self.bad_lines
+    }
 }
 
 impl Loaded {
@@ -128,61 +117,14 @@ impl Loaded {
 
 /// Reads the answers at `path`. A missing file holds none: nothing was pinned yet.
 pub fn read(path: &Path) -> Result<Loaded, AnswersError> {
-    let mut file = match open_regular(OpenOptions::new().read(true), path) {
-        Ok(file) => file,
-        Err(OpenRegularError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(Loaded::default());
-        }
-        Err(error) => return Err(open_error(path, error)),
-    };
-    let bytes = jsonl::read_bounded(&mut file, BYTES_MAX).map_err(|error| match error {
-        BoundedError::Io(source) => AnswersError::Unreadable {
-            path: path.to_path_buf(),
-            source,
-        },
-        BoundedError::TooLarge { .. } => AnswersError::TooLarge {
-            path: path.to_path_buf(),
-        },
-    })?;
-    let (answers, bad_lines) = jsonl::parse(&bytes);
+    let (answers, bad_lines) = jsonl::read_file(path, BYTES_MAX)?;
     Ok(Loaded { answers, bad_lines })
 }
 
 /// Appends `answer` to the file at `path`, creating it and its directory, private, when
 /// missing.
 pub fn append(path: &Path, answer: &Answer) -> Result<(), AnswersError> {
-    let unwritable = |source| AnswersError::Unwritable {
-        path: path.to_path_buf(),
-        source,
-    };
-    if let Some(dir) = path.parent() {
-        ensure_private_dir(dir).map_err(unwritable)?;
-    }
-    let mut line = serde_json::to_vec(answer).map_err(AnswersError::Encode)?;
-    line.push(b'\n');
-    let mut file = open_regular(
-        OpenOptions::new().append(true).create(true).mode(FILE_MODE),
-        path,
-    )
-    .map_err(|error| open_error(path, error))?;
-    flock(&file, FlockOperation::LockExclusive).map_err(|errno| AnswersError::Lock {
-        path: path.to_path_buf(),
-        source: errno.into(),
-    })?;
-    file.write_all(&line).map_err(unwritable)
-}
-
-fn open_error(path: &Path, error: OpenRegularError) -> AnswersError {
-    match error {
-        OpenRegularError::Io(source) => AnswersError::Unreadable {
-            path: path.to_path_buf(),
-            source,
-        },
-        OpenRegularError::NotRegular(kind) => AnswersError::NotRegular {
-            path: path.to_path_buf(),
-            kind,
-        },
-    }
+    Ok(jsonl::append(path, answer)?)
 }
 
 #[cfg(test)]

@@ -61,6 +61,8 @@ pub enum PostRoute {
     Seen,
     Pin,
     Unpin,
+    /// Names a session, or takes its given name away.
+    Rename,
     Focus,
     RefreshLink,
     RefreshWorkItems,
@@ -75,10 +77,11 @@ pub enum PostRoute {
 }
 
 impl PostRoute {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Seen,
         Self::Pin,
         Self::Unpin,
+        Self::Rename,
         Self::Focus,
         Self::RefreshLink,
         Self::RefreshWorkItems,
@@ -96,6 +99,7 @@ impl PostRoute {
             Self::Seen => "/seen",
             Self::Pin => "/pin",
             Self::Unpin => "/unpin",
+            Self::Rename => "/rename",
             Self::Focus => "/focus",
             Self::RefreshLink => "/refresh-link",
             Self::RefreshWorkItems => "/work-items/refresh",
@@ -382,6 +386,7 @@ mod tests {
             ("/seen", PostRoute::Seen),
             ("/pin", PostRoute::Pin),
             ("/unpin", PostRoute::Unpin),
+            ("/rename", PostRoute::Rename),
             ("/focus", PostRoute::Focus),
             ("/refresh-link", PostRoute::RefreshLink),
             ("/work-items/refresh", PostRoute::RefreshWorkItems),

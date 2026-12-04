@@ -1780,6 +1780,59 @@ async fn a_session_page_lists_its_pinned_answers_and_reads_them() {
     );
 }
 
+/// A session's page offers its name to change; a rename is recorded in the names store, a
+/// blank one takes the name away, and a name that is not one short line, or a session conn
+/// does not know, is refused and records nothing.
+/// Mutation, each ran red: drop `rename_form` from the page; ignore `name` in `Action::Rename`'s
+/// perform (records `null`); skip `known`.
+#[tokio::test]
+async fn a_session_page_renames_its_session() {
+    let site = fixture_site("rename").await;
+    let own = page(&site, &format!("/sessions/{}", sid(1))).await;
+    assert_has(
+        &own,
+        &format!(
+            r#"<form class="act" method="post" action="/rename" data-kind="change"><input type="hidden" name="session" value="{}"><input class="rename" type="text" name="name" value="Plan the migration" maxlength="80""#,
+            sid(1)
+        ),
+    );
+
+    let names = site.scratch.join("state").join(crate::names::FILE_NAME);
+    let recorded = || {
+        let text = std::fs::read_to_string(&names).unwrap_or_default();
+        text.lines()
+            .map(|line| {
+                let line: serde_json::Value = serde_json::from_str(line).unwrap();
+                (line["session"].clone(), line["name"].clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let id = serde_json::Value::String(sid(1).as_str().to_owned());
+
+    let reply = post(&site, "/rename", &format!("session={}&name=+conn+", sid(1))).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let reply = post(&site, "/rename", &format!("session={}&name=", sid(1))).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        recorded(),
+        vec![
+            (id.clone(), serde_json::json!("conn")),
+            (id, serde_json::Value::Null),
+        ]
+    );
+
+    let refused = post(
+        &site,
+        "/rename",
+        &format!("session={}&name=two%0Alines", sid(1)),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    let unknown = post(&site, "/rename", &format!("session={}&name=x", sid(200))).await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.body);
+    assert_eq!(recorded().len(), 2, "a refused rename records nothing");
+}
+
 /// A card waiting on others whose session pinned an answer the human has not read is in the
 /// inbox, not held hidden, with its new-answer chip; its Done reads the answers and leaves the
 /// card unmarked.
@@ -4660,7 +4713,12 @@ async fn an_untitled_session_is_named_by_the_first_ticket_it_owns() {
     );
     assert_has(
         &own,
-        r#"<h2>Rotate the signing keys <span class="muted">ABC-200</span></h2><article class="card""#,
+        r#"<h2>Rotate the signing keys <span class="muted">ABC-200</span></h2><form class="act" method="post" action="/rename""#,
+    );
+    // A name from a ticket is not one the session was given: the field to give one is empty.
+    assert_has(
+        &own,
+        r#"<input class="rename" type="text" name="name" maxlength="80" placeholder="Name this session""#,
     );
     let ai_named = page(&site, &format!("/sessions/{}", sid(11))).await;
     assert_lacks(&ai_named, "Claude Code calls it");

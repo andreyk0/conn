@@ -286,6 +286,7 @@ const fn kind_of(route: PostRoute) -> &'static str {
         PostRoute::Seen => "done",
         PostRoute::Pin
         | PostRoute::Unpin
+        | PostRoute::Rename
         | PostRoute::RefreshLink
         | PostRoute::RefreshWorkItems
         | PostRoute::ApproveReview

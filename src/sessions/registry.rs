@@ -75,6 +75,8 @@ pub struct RegistryEntry {
     pub entrypoint: Option<String>,
     pub name: Option<String>,
     pub name_source: Option<NameSource>,
+    /// When `name` was set.
+    pub name_since: Option<Instant>,
     pub status: Option<ProcessStatus>,
     pub status_updated_at: Option<Instant>,
     /// Background sessions only.
@@ -199,6 +201,7 @@ fn parse_entry(json: &Value) -> Result<RegistryEntry, FieldError> {
         entrypoint: text("entrypoint")?,
         name: text("name")?,
         name_source: fields.optional_str("nameSource")?.map(NameSource::parse),
+        name_since: fields.optional_millis("nameSince")?,
         status: fields.optional_str("status")?.map(ProcessStatus::parse),
         status_updated_at: fields.optional_millis("statusUpdatedAt")?,
         job_id: fields
@@ -301,6 +304,7 @@ impl RegistryEntry {
             entrypoint: None,
             name: None,
             name_source: None,
+            name_since: None,
             status: None,
             status_updated_at: None,
             job_id: None,
@@ -377,6 +381,7 @@ mod tests {
                 entrypoint: Some("cli".into()),
                 name: Some("alpha-01".into()),
                 name_source: Some(NameSource::Derived),
+                name_since: Some(at(1_761_645_700)),
                 status: Some(ProcessStatus::Idle),
                 status_updated_at: Some(at(1_761_649_200)),
                 job_id: None,
@@ -405,6 +410,7 @@ mod tests {
                 entrypoint: None,
                 name: None,
                 name_source: None,
+                name_since: None,
                 status: Some(ProcessStatus::Other("napping".into())),
                 status_updated_at: None,
                 job_id: Some(JobId::parse("abcd0009").unwrap()),
