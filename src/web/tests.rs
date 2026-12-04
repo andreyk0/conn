@@ -715,6 +715,15 @@ async fn responses_are_not_cached_and_assets_need_the_cookie() {
     );
     let style = page(&site, "/static/style.css").await;
     assert_has(&style, "prefers-color-scheme: dark");
+    let icon = page(&site, "/static/icon.svg").await;
+    assert_eq!(icon.status, StatusCode::OK);
+    assert_eq!(icon.headers.get("content-type").unwrap(), "image/svg+xml");
+    assert_has(&icon, "<svg");
+    let inbox = page(&site, "/").await;
+    assert_has(
+        &inbox,
+        r#"<link rel="icon" type="image/svg+xml" href="/static/icon.svg">"#,
+    );
 }
 
 #[tokio::test]

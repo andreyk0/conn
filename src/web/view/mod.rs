@@ -225,18 +225,27 @@ impl Nav {
     }
 }
 
+/// Every page's `head`: the tab says `title · conn` beside conn's icon, so a pinned tab showing
+/// only the icon is still found.
+fn head(title: &str) -> Markup {
+    html! {
+        head {
+            meta charset="utf-8";
+            meta name="viewport" content="width=device-width, initial-scale=1";
+            meta name="color-scheme" content="light dark";
+            title { (title) " · conn" }
+            link rel="icon" type="image/svg+xml" href=(Asset::Icon.path());
+            link rel="stylesheet" href=(Asset::Style.path());
+            script src=(Asset::Script.path()) defer {}
+        }
+    }
+}
+
 fn layout(ctx: &Ctx<'_>, current: Nav, title: &str, body: &Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                meta name="color-scheme" content="light dark";
-                title { (title) " · conn" }
-                link rel="stylesheet" href=(Asset::Style.path());
-                script src=(Asset::Script.path()) defer {}
-            }
+            (head(title))
             body data-write-token=(ctx.write_token.as_str()) data-reload {
                 (header(ctx, current))
                 main {
@@ -265,14 +274,7 @@ pub(super) fn file(ctx: &Ctx<'_>, file: &LocalFile, text: &str) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                meta name="color-scheme" content="light dark";
-                title { (name) " · conn" }
-                link rel="stylesheet" href=(Asset::Style.path());
-                script src=(Asset::Script.path()) defer {}
-            }
+            (head(name.as_str()))
             body {
                 main {
                     article.file-view {

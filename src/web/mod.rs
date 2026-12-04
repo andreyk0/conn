@@ -20,7 +20,7 @@
 //! are a contract with the browser.** Pages: `/`, `/sessions`, `/sessions/<id>`, `/dormant`,
 //! `/map`, `/owners`, `/work-items`, `/followups`, `/pam`, `/search?q=<text>` (a GET, so a search can be bookmarked;
 //! `q` is at most 200 characters), `/health`, `/file?path=<absolute .md path>`; files:
-//! `/static/style.css`, `/static/app.js`;
+//! `/static/style.css`, `/static/app.js`, `/static/icon.svg`;
 //! changes, all POST with a form body: the paths of [`route::PostRoute`], each carrying the
 //! write token read from the page's `data-write-token` in the `X-Conn-Token` header. The
 //! sign-in is `GET /?t=<read token>`, answered with the cookie
@@ -343,6 +343,7 @@ fn serve_asset(asset: Asset) -> Response {
     let (kind, text) = match asset {
         Asset::Style => ("text/css; charset=utf-8", include_str!("style.css")),
         Asset::Script => ("text/javascript; charset=utf-8", include_str!("app.js")),
+        Asset::Icon => ("image/svg+xml", include_str!("icon.svg")),
     };
     ([(CONTENT_TYPE, kind)], text).into_response()
 }
@@ -457,7 +458,7 @@ fn plain(status: StatusCode, line: &str) -> Response {
 /// the page may load only its own two files and talk only to its own origin.
 fn harden(mut response: Response) -> Response {
     const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; \
-        connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+        img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
     let headers = response.headers_mut();
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
