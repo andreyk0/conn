@@ -29,7 +29,7 @@ use jiff::tz::TimeZone;
 use maud::{DOCTYPE, Markup, html};
 
 use super::auth::{Token, Write};
-use super::route::{Asset, Page};
+use super::route::{Asset, Page, TabIcon};
 use crate::links::Extractor;
 use crate::model::{Model, Notifications, ScanProgress, SourceState};
 use crate::types::secs_since;
@@ -226,15 +226,20 @@ impl Nav {
 }
 
 /// Every page's `head`: the tab says `title · conn` beside conn's icon, so a pinned tab showing
-/// only the icon is still found.
-fn head(title: &str) -> Markup {
+/// only the icon is still found, and the icon carries a dot while the inbox holds something.
+/// A page reloads itself, a hidden one about once a minute, so the dot follows the inbox.
+fn head(ctx: &Ctx<'_>, title: &str) -> Markup {
+    let icon = match ctx.model.inbox_count() {
+        0 => TabIcon::Calm,
+        _ => TabIcon::Waiting,
+    };
     html! {
         head {
             meta charset="utf-8";
             meta name="viewport" content="width=device-width, initial-scale=1";
             meta name="color-scheme" content="light dark";
             title { (title) " · conn" }
-            link rel="icon" type="image/svg+xml" href=(Asset::Icon.path());
+            link rel="icon" type="image/svg+xml" href=(Asset::Icon(icon).path());
             link rel="stylesheet" href=(Asset::Style.path());
             script src=(Asset::Script.path()) defer {}
         }
@@ -245,7 +250,7 @@ fn layout(ctx: &Ctx<'_>, current: Nav, title: &str, body: &Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
-            (head(title))
+            (head(ctx, title))
             body data-write-token=(ctx.write_token.as_str()) data-reload {
                 (header(ctx, current))
                 main {
@@ -274,7 +279,7 @@ pub(super) fn file(ctx: &Ctx<'_>, file: &LocalFile, text: &str) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
-            (head(name.as_str()))
+            (head(ctx, name.as_str()))
             body {
                 main {
                     article.file-view {
@@ -311,7 +316,7 @@ fn header(ctx: &Ctx<'_>, current: Nav) -> Markup {
     let model = ctx.model;
     let age = secs_since(model.generated_at, ctx.now);
     let problems = problems(model);
-    let unseen = model.inbox().count() + model.reviews.cards().len();
+    let unseen = model.inbox_count();
     let due = match &model.followups {
         crate::model::followups::FollowUpsView::On { due, .. } => due.len(),
         crate::model::followups::FollowUpsView::Off => 0,

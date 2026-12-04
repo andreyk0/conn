@@ -680,7 +680,9 @@ async fn the_url_token_sets_the_cookie_and_redirects() {
     assert_eq!(elsewhere.status, StatusCode::UNAUTHORIZED);
 }
 
-/// Mutation: drop one hardening header, or serve an asset without the cookie.
+/// Mutation: drop one hardening header, or serve an asset without the cookie; never give the
+/// tab's icon its dot (red; `an_empty_inbox_is_calm_only_if_everything_was_read` is red when
+/// it always has one).
 #[tokio::test]
 async fn responses_are_not_cached_and_assets_need_the_cookie() {
     let site = fixture_site("headers").await;
@@ -715,14 +717,18 @@ async fn responses_are_not_cached_and_assets_need_the_cookie() {
     );
     let style = page(&site, "/static/style.css").await;
     assert_has(&style, "prefers-color-scheme: dark");
-    let icon = page(&site, "/static/icon.svg").await;
-    assert_eq!(icon.status, StatusCode::OK);
-    assert_eq!(icon.headers.get("content-type").unwrap(), "image/svg+xml");
-    assert_has(&icon, "<svg");
+    for path in ["/static/icon.svg", "/static/icon-waiting.svg"] {
+        let icon = page(&site, path).await;
+        assert_eq!(icon.status, StatusCode::OK, "{path}");
+        assert_eq!(icon.headers.get("content-type").unwrap(), "image/svg+xml");
+        assert_has(&icon, "<svg");
+    }
+    // The fixture's inbox holds cards, so the tab's icon carries the dot; an empty inbox's
+    // calm icon is checked with the calm inbox.
     let inbox = page(&site, "/").await;
     assert_has(
         &inbox,
-        r#"<link rel="icon" type="image/svg+xml" href="/static/icon.svg">"#,
+        r#"<link rel="icon" type="image/svg+xml" href="/static/icon-waiting.svg">"#,
     );
 }
 
@@ -1162,6 +1168,10 @@ async fn an_empty_inbox_is_calm_only_if_everything_was_read() {
     let calm = site("calm", model.clone(), Vec::new()).await;
     let reply = page(&calm, "/").await;
     assert_has(&reply, "Nothing needs you.");
+    assert_has(
+        &reply,
+        r#"<link rel="icon" type="image/svg+xml" href="/static/icon.svg">"#,
+    );
 
     model.health.listing = SourceState::Failed {
         at: at(8),

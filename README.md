@@ -162,6 +162,10 @@ installed). When a read fails, the last numbers stay, dimmed, with the reason as
 card appeared. A card marked done leaves the inbox and stays on the Sessions page; the session's
 next turn end or wait is a new card, back in the inbox.
 
+The tab's icon, an orange "c", carries a blue dot while the inbox holds anything, so a pinned tab
+that shows only its icon still says whether something waits (a hidden tab reloads about once a
+minute, so the dot can lag that much).
+
 An empty inbox says "Nothing needs you." only when every source was read and every session
 could be classified. Otherwise it says what was not read, and a session whose state could not be
 told is counted ("N sessions could not be classified") with a link to `/sessions`, which shows the

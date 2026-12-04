@@ -44,7 +44,15 @@ pub enum Asset {
     Style,
     Script,
     /// The tab's icon.
-    Icon,
+    Icon(TabIcon),
+}
+
+/// Which icon a page's tab shows: with a dot while the inbox holds something, so a tab showing
+/// only its icon still says whether anything waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabIcon {
+    Calm,
+    Waiting,
 }
 
 /// A change the human asks for; each is one [`PostRoute`] and one `Action`.
@@ -125,6 +133,7 @@ pub enum RouteError {
 const STYLE_PATH: &str = "/static/style.css";
 const SCRIPT_PATH: &str = "/static/app.js";
 const ICON_PATH: &str = "/static/icon.svg";
+const ICON_WAITING_PATH: &str = "/static/icon-waiting.svg";
 const FILE_PATH: &str = "/file";
 
 /// The `href` of a local file's page: its path, percent-encoded, in `path`.
@@ -179,7 +188,8 @@ impl Route {
             "/search" => page(Page::Search(search_query(query)?)),
             STYLE_PATH => Ok(Self::Asset(Asset::Style)),
             SCRIPT_PATH => Ok(Self::Asset(Asset::Script)),
-            ICON_PATH => Ok(Self::Asset(Asset::Icon)),
+            ICON_PATH => Ok(Self::Asset(Asset::Icon(TabIcon::Calm))),
+            ICON_WAITING_PATH => Ok(Self::Asset(Asset::Icon(TabIcon::Waiting))),
             FILE_PATH => Ok(Self::File(file_param(query)?)),
             _ => {
                 if let Some(raw) = path.strip_prefix("/sessions/") {
@@ -270,7 +280,8 @@ impl Asset {
         match self {
             Self::Style => STYLE_PATH,
             Self::Script => SCRIPT_PATH,
-            Self::Icon => ICON_PATH,
+            Self::Icon(TabIcon::Calm) => ICON_PATH,
+            Self::Icon(TabIcon::Waiting) => ICON_WAITING_PATH,
         }
     }
 }
@@ -314,7 +325,14 @@ mod tests {
         );
         assert_eq!(get("/static/app.js"), Ok(Route::Asset(Asset::Script)));
         assert_eq!(get("/static/style.css"), Ok(Route::Asset(Asset::Style)));
-        assert_eq!(get("/static/icon.svg"), Ok(Route::Asset(Asset::Icon)));
+        assert_eq!(
+            get("/static/icon.svg"),
+            Ok(Route::Asset(Asset::Icon(TabIcon::Calm)))
+        );
+        assert_eq!(
+            get("/static/icon-waiting.svg"),
+            Ok(Route::Asset(Asset::Icon(TabIcon::Waiting)))
+        );
         let posts = [
             ("/seen", PostRoute::Seen),
             ("/pin", PostRoute::Pin),

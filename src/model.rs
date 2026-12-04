@@ -683,6 +683,11 @@ impl Model {
             .filter(|entry| entry.place() == Place::Inbox)
     }
 
+    /// How many things the inbox holds: the cards on the human and the review requests.
+    pub fn inbox_count(&self) -> usize {
+        self.inbox().count() + self.reviews.cards().len()
+    }
+
     /// The pending card of `id`, if it has one.
     pub fn card(&self, id: &SessionId) -> Option<&CardEntry> {
         self.cards.iter().find(|entry| entry.session == *id)

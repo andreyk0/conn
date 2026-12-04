@@ -20,7 +20,7 @@
 //! are a contract with the browser.** Pages: `/`, `/sessions`, `/sessions/<id>`, `/dormant`,
 //! `/map`, `/owners`, `/work-items`, `/followups`, `/pam`, `/search?q=<text>` (a GET, so a search can be bookmarked;
 //! `q` is at most 200 characters), `/health`, `/file?path=<absolute .md path>`; files:
-//! `/static/style.css`, `/static/app.js`, `/static/icon.svg`;
+//! `/static/style.css`, `/static/app.js`, `/static/icon.svg`, `/static/icon-waiting.svg`;
 //! changes, all POST with a form body: the paths of [`route::PostRoute`], each carrying the
 //! write token read from the page's `data-write-token` in the `X-Conn-Token` header. The
 //! sign-in is `GET /?t=<read token>`, answered with the cookie
@@ -52,7 +52,7 @@ use tokio::sync::RwLock;
 
 use self::action::{Action, ActionError, Effects, Fields, perform};
 use self::auth::{Credential, Intent, Names, Read, Token, Tokens, Verdict, admit, session_cookie};
-use self::route::{Asset, PostRoute, Route, RouteError};
+use self::route::{Asset, PostRoute, Route, RouteError, TabIcon};
 use crate::config::Config;
 use crate::links::{Extractor, LinksError};
 use crate::model::{AnswerRead, Model};
@@ -343,7 +343,8 @@ fn serve_asset(asset: Asset) -> Response {
     let (kind, text) = match asset {
         Asset::Style => ("text/css; charset=utf-8", include_str!("style.css")),
         Asset::Script => ("text/javascript; charset=utf-8", include_str!("app.js")),
-        Asset::Icon => ("image/svg+xml", include_str!("icon.svg")),
+        Asset::Icon(TabIcon::Calm) => ("image/svg+xml", include_str!("icon.svg")),
+        Asset::Icon(TabIcon::Waiting) => ("image/svg+xml", include_str!("icon-waiting.svg")),
     };
     ([(CONTENT_TYPE, kind)], text).into_response()
 }
