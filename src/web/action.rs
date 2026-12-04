@@ -26,11 +26,13 @@ use crate::pam::gcloud::Justified;
 use crate::pam::ids::EntitlementName;
 use crate::reviews::github::CommitSha;
 use crate::saves::{SaveId, SavesError};
-use crate::sessions::windows::{TitleMatch, WindowMatch, find_window, focus_window, pinned_suffix};
+use crate::sessions::windows::{
+    TitleMatch, WindowMatch, find_window, focus_window, last_focused_terminal, pinned_suffix,
+};
 use crate::state::seen::{SeenError, TicketMark};
 use crate::state::{Handle, NoJira, ReviewActionError, SaveNowError};
 use crate::types::{FileKind, FileRoots, Instant, JiraKey, Link, LocalFile, SessionId};
-use crate::util::runner::{CommandRunner, RunError};
+use crate::util::runner::{CommandRunner, RunError, ToolError};
 use crate::web::file::{self, FileError};
 
 /// The form fields of a request, every value text.
@@ -556,17 +558,7 @@ async fn focus(effects: &Effects<'_>, session: &SessionId) -> Result<FocusOutcom
         }
         view.session.window_title.clone()
     };
-    // A title pinned to the session's id names exactly one window, so those are tried first:
-    // the one `conn hook` sets (ending in the id's first block), then the older whole-id form;
-    // then the title Claude Code itself would show.
-    let legacy = format!("{LEGACY_PINNED_TITLE_PREFIX}{session}");
-    let titles: Vec<TitleMatch<'_>> = [
-        TitleMatch::Pinned(pinned_suffix(session)),
-        TitleMatch::Exact(&legacy),
-    ]
-    .into_iter()
-    .chain(title.as_deref().map(TitleMatch::Exact))
-    .collect();
+    let titles = window_titles(session, title.as_deref());
     let runner: &dyn CommandRunner = &**effects.runner;
     Ok(match find_window(runner, &titles).await {
         WindowMatch::Unique(window) => match focus_window(runner, window).await {
@@ -581,6 +573,47 @@ async fn focus(effects: &Effects<'_>, session: &SessionId) -> Result<FocusOutcom
         WindowMatch::Unavailable { reason } => FocusOutcome::Unavailable {
             reason: reason.to_string(),
         },
+    })
+}
+
+/// The titles a session's terminal may carry, the surest first. A title pinned to the
+/// session's id names exactly one window, so those come first: the one `conn hook` sets
+/// (ending in the id's first block), then the older whole-id form; then the title Claude
+/// Code itself would show.
+fn window_titles(session: &SessionId, claude_title: Option<&str>) -> Vec<TitleMatch> {
+    [
+        TitleMatch::Pinned(pinned_suffix(session)),
+        TitleMatch::Exact(format!("{LEGACY_PINNED_TITLE_PREFIX}{session}")),
+    ]
+    .into_iter()
+    .chain(claude_title.map(|title| TitleMatch::Exact(title.to_owned())))
+    .collect()
+}
+
+/// The session whose terminal the human was last in, by the title of the terminal window
+/// focused last: the one session whose titles it carries, or none when no session's, or
+/// several sessions', do. `Err` when the compositor could not be asked.
+pub async fn last_terminal(
+    model: &tokio::sync::RwLock<Model>,
+    runner: &dyn CommandRunner,
+) -> Result<Option<SessionId>, ToolError> {
+    let Some(shown) = last_focused_terminal(runner).await? else {
+        return Ok(None);
+    };
+    let model = model.read().await;
+    let mut carrying = model
+        .sessions
+        .iter()
+        .chain(&model.dormant)
+        .map(|view| &view.session)
+        .filter(|session| {
+            window_titles(&session.id, session.window_title.as_deref())
+                .iter()
+                .any(|title| title.matches(&shown))
+        });
+    Ok(match (carrying.next(), carrying.next()) {
+        (Some(only), None) => Some(only.id.clone()),
+        (None | Some(_), _) => None,
     })
 }
 

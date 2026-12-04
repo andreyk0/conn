@@ -251,6 +251,10 @@ h2 { font-size: 15px; margin: 14px 0 6px; }
 .left { margin-top: 12px; }
 /* The card last clicked in this tab; an outline, so the layout does not move. */
 .card.active { outline: 2px solid var(--active); outline-offset: -1px; }
+/* The session whose terminal was focused last: a bar down the right, apart from the new
+   card's bar on the left, which a card can carry too. */
+.card.terminal { box-shadow: inset -5px 0 0 var(--accent); }
+.card.new.terminal { box-shadow: inset 4px 0 0 var(--active), inset -5px 0 0 var(--accent); }
 .held-note { margin: 0 0 4px; font-size: 13px; }
 /* A review request: someone else's pull request, told apart from a session at a glance. */
 .card.review { border-left: 4px solid var(--review); }

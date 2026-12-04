@@ -2796,6 +2796,37 @@ fn ok(stdout: &str) -> Result<Output, crate::util::runner::RunError> {
     })
 }
 
+/// The terminal last in names its session by the titles focus matches it by: Claude Code's
+/// title here (the niri fixture's last-focused terminal); a pinned suffix every fixture
+/// session shares names none; a compositor that cannot be asked is a 503, not "none".
+/// Mutation, each ran red: answer the first session carrying the title; answer `null` when
+/// niri fails.
+#[tokio::test]
+async fn the_terminal_last_in_names_its_one_session() {
+    let shared_suffix = r#"[{"id": 1, "app_id": "kitty", "title": "✳ x · 00000000", "focus_timestamp": {"secs": 1, "nanos": 0}}]"#;
+    let site = site(
+        "terminal",
+        fixture(),
+        vec![
+            ok(NIRI_WINDOWS),
+            ok(shared_suffix),
+            Err(crate::util::runner::RunError::NotFound),
+        ],
+    )
+    .await;
+    let named = page(&site, "/terminal").await;
+    assert_eq!(named.headers["content-type"], "application/json");
+    assert_eq!(
+        named.body,
+        r#"{"session":"00000000-0000-4000-8000-000000000001"}"#
+    );
+    assert_eq!(page(&site, "/terminal").await.body, r#"{"session":null}"#);
+    assert_eq!(
+        page(&site, "/terminal").await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
 /// The focus outcomes against the scripted compositor, from the real niri fixture: one
 /// window with the title is focused with exactly the two calls; two windows are ambiguous and
 /// nothing is focused; no terminal for a dormant session. Mutation: focus on `Ambiguous`, or

@@ -14,7 +14,8 @@ these subcommands.
   marked done; the Sessions page draws the same card for every live session. A card opens with the session's gist and whom the card
   waits on, with the links in the card's text resolved (Jira keys, Slack permalinks, GitHub pull
   requests, document URLs) and pull-request state from the `gh` CLI. Each card offers an "open
-  terminal" action (window title match under the niri compositor) or a resume command. Dormant
+  terminal" action (window title match under the niri compositor) or a resume command; the card
+  of the session whose terminal was focused last is marked, by the same title match. Dormant
   sessions (process gone, transcript on disk) are listed with resume commands, and the open ones
   are saved, automatically and on request, to resume after a crash or a reboot. Beside the inbox:
   a map of the active sessions as a dependency graph of what they own, run, wait on and collided
@@ -589,7 +590,9 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
     while a page was viewed in the last hour. A refusal as too frequent (HTTP 429) backs off:
     each one in a row doubles the wait, up to sixteen minutes, and a longer `Retry-After` is
     honoured up to an hour; a successful read restores the minute.
-  - `niri msg` to find a window and to focus it, on the human's click; `notify-send` with a count
+  - `niri msg` to find a window and to focus it, on the human's click, and to list the windows
+    when a page asks for the terminal last in (`GET /terminal`), which it does when the browser
+    window gets the focus or the tab is shown, never on a timer; `notify-send` with a count
     and no session text, at most one a minute; `xdg-open` with the sign-in URL under `--open`.
 - **Network.** None of its own. `gh` talks to GitHub and `acli` to Jira, with the person's
   credentials. `claude -p` reaches the person's claude.ai connectors and the model: a card's

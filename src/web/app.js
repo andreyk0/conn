@@ -503,6 +503,29 @@
     flash('Prompt copied: paste it in the terminal (Ctrl+Shift+V) and press Enter.', false);
   });
 
+  // The card of the session whose terminal the human was last in is marked, so coming back to
+  // the browser shows where they were. Asked when the browser window gets the focus, when the
+  // tab is shown, and on load while shown: the terminal focused last before that moment is the
+  // one they just left. When the compositor cannot be asked, nothing is marked.
+  const markTerminal = (session) => {
+    for (const card of document.querySelectorAll('article.card.terminal')) {
+      card.classList.remove('terminal');
+    }
+    if (session) document.getElementById(session)?.classList.add('terminal');
+  };
+  const askTerminal = async () => {
+    if (document.visibilityState !== 'visible') return;
+    try {
+      const reply = await fetch('/terminal');
+      markTerminal(reply.ok ? (await reply.json()).session : null);
+    } catch (error) {
+      markTerminal(null);
+    }
+  };
+  askTerminal();
+  window.addEventListener('focus', askTerminal);
+  document.addEventListener('visibilitychange', askTerminal);
+
   // The card last clicked is outlined, so coming back from its terminal finds it again, and
   // shows its long body whole while every other card's is cut (the stylesheet's `.clip`). It
   // is kept per tab across the page's reloads; storage that is blocked only loses the outline

@@ -243,6 +243,7 @@ async fn respond(
                 Ok(Route::File(file)) => show_file(app, file).await,
                 Ok(Route::Events) => events(app),
                 Ok(Route::Fingerprint(page)) => page_fingerprint(app, &page).await,
+                Ok(Route::Terminal) => last_terminal(app).await,
                 Err(error) => route_error(&error),
             }
         }
@@ -307,6 +308,18 @@ fn viewed(app: &App, page: &route::Page) {
     app.inner.handle.page_viewed();
     if *page == route::Page::Pam {
         app.inner.handle.pam_viewed();
+    }
+}
+
+/// `{"session": <id>}` for the session whose terminal the human was last in, `null` for none
+/// the compositor's windows name; a 503 saying why when the compositor could not be asked.
+async fn last_terminal(app: &App) -> Response {
+    match action::last_terminal(&app.inner.model, &*app.inner.runner).await {
+        Ok(session) => axum::Json(serde_json::json!({
+            "session": session.as_ref().map(crate::types::SessionId::as_str),
+        }))
+        .into_response(),
+        Err(error) => plain(StatusCode::SERVICE_UNAVAILABLE, &error.to_string()),
     }
 }
 

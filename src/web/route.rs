@@ -123,6 +123,8 @@ pub enum Route {
     Events,
     /// What a page would now show, as its fingerprint, for an open page to compare with its own.
     Fingerprint(Page),
+    /// The session whose terminal the human was last in, asked when the browser gets the focus.
+    Terminal,
 }
 
 /// Why a path and method are not a [`Route`].
@@ -146,6 +148,7 @@ const ICON_WAITING_PATH: &str = "/static/icon-waiting.svg";
 const FILE_PATH: &str = "/file";
 const EVENTS_PATH: &str = "/events";
 const FINGERPRINT_PATH: &str = "/fingerprint";
+const TERMINAL_PATH: &str = "/terminal";
 
 /// The `href` of a local file's page: its path, percent-encoded, in `path`.
 pub fn file_href(file: &LocalFile) -> String {
@@ -204,6 +207,7 @@ impl Route {
             FILE_PATH => Ok(Self::File(file_param(query)?)),
             EVENTS_PATH => Ok(Self::Events),
             FINGERPRINT_PATH => Ok(Self::Fingerprint(page_param(query)?)),
+            TERMINAL_PATH => Ok(Self::Terminal),
             _ => {
                 if let Some(raw) = path.strip_prefix("/sessions/") {
                     let id = SessionId::parse(raw).map_err(|e| RouteError::BadParameter {
@@ -269,7 +273,8 @@ fn page_param(query: Option<&str>) -> Result<Page, RouteError> {
         | Route::Post(_)
         | Route::File(_)
         | Route::Events
-        | Route::Fingerprint(_) => Err(bad(format!("{path} is not a page"))),
+        | Route::Fingerprint(_)
+        | Route::Terminal => Err(bad(format!("{path} is not a page"))),
     }
 }
 

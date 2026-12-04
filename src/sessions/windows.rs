@@ -1,4 +1,5 @@
-//! Finding and focusing the terminal window of a session under the niri compositor.
+//! Finding and focusing the terminal window of a session under the niri compositor, and
+//! telling which terminal the human was last in.
 //!
 //! kitty shows a session as `<status glyph> <title>` (a spinner or star, one non-ASCII
 //! character and a space, then the session's custom title, else its AI title: see
@@ -83,16 +84,17 @@ pub fn session_title(
 
 /// How a window's title (its status glyph removed) is matched.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TitleMatch<'t> {
-    Exact(&'t str),
+pub enum TitleMatch {
+    Exact(String),
     /// Ends with the session's [`pinned_suffix`]: whatever the headline said when it was set.
     Pinned(String),
 }
 
-impl TitleMatch<'_> {
-    fn matches(&self, title: &str) -> bool {
+impl TitleMatch {
+    /// Whether `title`, its status glyph removed, is this one.
+    pub fn matches(&self, title: &str) -> bool {
         match self {
-            Self::Exact(expected) => title == *expected,
+            Self::Exact(expected) => title == expected,
             Self::Pinned(suffix) => title.ends_with(suffix.as_str()),
         }
     }
@@ -112,24 +114,38 @@ pub fn strip_status_glyph(title: &str) -> &str {
 
 /// The terminal window titled by the first of `titles` any window carries: a title some
 /// window has decides, unique or not, and only a title no window has passes to the next.
-pub async fn find_window(runner: &dyn CommandRunner, titles: &[TitleMatch<'_>]) -> WindowMatch {
-    let out = match run_tool(runner, PROGRAM, &["msg", "--json", "windows"], TIMEOUT).await {
-        Ok(out) => out,
-        Err(reason) => return WindowMatch::Unavailable { reason },
-    };
-    match parse_windows(&out.stdout) {
+pub async fn find_window(runner: &dyn CommandRunner, titles: &[TitleMatch]) -> WindowMatch {
+    match list_windows(runner).await {
         Ok(windows) => titles
             .iter()
             .map(|title| matching(&windows, title))
             .find(|found| *found != WindowMatch::NotFound)
             .unwrap_or(WindowMatch::NotFound),
-        Err(reason) => WindowMatch::Unavailable {
-            reason: ToolError::Unparseable {
-                program: PROGRAM.to_owned(),
-                reason,
-            },
-        },
+        Err(reason) => WindowMatch::Unavailable { reason },
     }
+}
+
+/// The title, status glyph removed, of the terminal the human was last in: the terminal
+/// window niri focused most recently, whether or not it has the focus now (the human may be
+/// looking at the browser). `None` when no terminal was ever focused, or it has no title.
+pub async fn last_focused_terminal(
+    runner: &dyn CommandRunner,
+) -> Result<Option<String>, WindowError> {
+    let windows = list_windows(runner).await?;
+    Ok(windows
+        .into_iter()
+        .filter(|w| w.app_id.as_deref() == Some(TERMINAL_APP_ID))
+        .filter_map(|w| Some((w.focused_at?, w.title?)))
+        .max_by_key(|(focused_at, _)| *focused_at)
+        .map(|(_, title)| strip_status_glyph(&title).to_owned()))
+}
+
+async fn list_windows(runner: &dyn CommandRunner) -> Result<Vec<Window>, WindowError> {
+    let out = run_tool(runner, PROGRAM, &["msg", "--json", "windows"], TIMEOUT).await?;
+    parse_windows(&out.stdout).map_err(|reason| ToolError::Unparseable {
+        program: PROGRAM.to_owned(),
+        reason,
+    })
 }
 
 /// Focuses a window found by [`find_window`].
@@ -150,6 +166,8 @@ struct Window {
     id: WindowId,
     app_id: Option<String>,
     title: Option<String>,
+    /// When niri last focused it, on niri's own monotonic clock; `None` if never.
+    focused_at: Option<Duration>,
 }
 
 fn parse_windows(stdout: &[u8]) -> Result<Vec<Window>, String> {
@@ -172,10 +190,28 @@ fn parse_window(json: &Value) -> Result<Window, FieldError> {
         id: WindowId(id),
         app_id: fields.optional_str("app_id")?.map(str::to_owned),
         title: fields.optional_str("title")?.map(str::to_owned),
+        focused_at: focus_timestamp(json.get("focus_timestamp"))?,
     })
 }
 
-fn matching(windows: &[Window], title: &TitleMatch<'_>) -> WindowMatch {
+/// niri's `{"secs", "nanos"}`, or `null` for a window never focused.
+fn focus_timestamp(json: Option<&Value>) -> Result<Option<Duration>, FieldError> {
+    let Some(stamp) = json.filter(|stamp| !stamp.is_null()) else {
+        return Ok(None);
+    };
+    let secs = stamp
+        .get("secs")
+        .and_then(Value::as_u64)
+        .ok_or(FieldError::missing("focus_timestamp.secs"))?;
+    let nanos = stamp
+        .get("nanos")
+        .and_then(Value::as_u64)
+        .and_then(|nanos| u32::try_from(nanos).ok())
+        .ok_or(FieldError::missing("focus_timestamp.nanos"))?;
+    Ok(Some(Duration::new(secs, nanos)))
+}
+
+fn matching(windows: &[Window], title: &TitleMatch) -> WindowMatch {
     let hits: Vec<WindowId> = windows
         .iter()
         .filter(|w| w.app_id.as_deref() == Some(TERMINAL_APP_ID))
@@ -219,10 +255,10 @@ mod tests {
         FakeRunner::printing(WINDOWS)
     }
 
-    fn exact<'t>(titles: &[&'t str]) -> Vec<TitleMatch<'t>> {
+    fn exact(titles: &[&str]) -> Vec<TitleMatch> {
         titles
             .iter()
-            .map(|title| TitleMatch::Exact(title))
+            .map(|title| TitleMatch::Exact((*title).to_owned()))
             .collect()
     }
 
@@ -259,6 +295,37 @@ mod tests {
             find_window(&runner, &[TitleMatch::Pinned(pinned_suffix(&session))]).await,
             WindowMatch::Unique(WindowId(5))
         );
+    }
+
+    /// The terminal last in is the terminal focused most recently, not the window focused now
+    /// (the browser, while the human looks at it), and never a window of another app; a
+    /// terminal never focused does not count, and a timestamp that is not niri's shape is an
+    /// error, not a guess.
+    /// Mutation, each ran red: drop the `app_id` filter (the browser, focused now, wins); take
+    /// the earliest focus; take the last terminal listed; read a bad `secs` as zero.
+    #[tokio::test]
+    async fn the_terminal_last_in_is_the_terminal_focused_most_recently() {
+        let runner = FakeRunner::printing(
+            r#"[{"id": 2, "app_id": "kitty", "title": "◐ newer · 1b2c3d4e", "focus_timestamp": {"secs": 3, "nanos": 5}},
+                {"id": 1, "app_id": "kitty", "title": "✳ older · 0a1b2c3d", "focus_timestamp": {"secs": 3, "nanos": 0}},
+                {"id": 3, "app_id": "kitty", "title": "never focused", "focus_timestamp": null},
+                {"id": 4, "app_id": "placeholder-browser", "title": "conn", "is_focused": true, "focus_timestamp": {"secs": 9, "nanos": 0}}]"#,
+        );
+        assert_eq!(
+            last_focused_terminal(&runner).await.unwrap().as_deref(),
+            Some("newer · 1b2c3d4e")
+        );
+        let none = FakeRunner::printing(
+            r#"[{"id": 3, "app_id": "kitty", "title": "never focused", "focus_timestamp": null}]"#,
+        );
+        assert_eq!(last_focused_terminal(&none).await.unwrap(), None);
+        let bad = FakeRunner::printing(
+            r#"[{"id": 1, "app_id": "kitty", "title": "x", "focus_timestamp": {"secs": "3", "nanos": 0}}]"#,
+        );
+        assert!(matches!(
+            last_focused_terminal(&bad).await,
+            Err(ToolError::Unparseable { .. })
+        ));
     }
 
     /// Mutation: drop the `app_id` filter -> the `Placeholder Docs` window in another app

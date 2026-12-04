@@ -13,7 +13,8 @@ cargo install --path . --locked
 ```
 
 This puts `conn` in `~/.cargo/bin`. It needs Rust 1.99 or newer. `gh` (signed in) is optional and
-gives the pull-request states; `niri` is optional and gives the "Open terminal" button;
+gives the pull-request states; `niri` is optional and gives the "Open terminal" button and the
+mark on the card of the terminal you were last in;
 `notify-send` is optional and gives the desktop notification.
 
 ## Configure
@@ -152,7 +153,10 @@ message that asked. Every approval and its 👍 is in `reviews-journal.jsonl` in
 and on the Approvals page, with Retry for a 👍 that failed.
 
 The card you clicked last (to open its terminal, say) is outlined in orange, so coming back to the
-page finds it again; each browser tab remembers its own.
+page finds it again; each browser tab remembers its own. The card of the session whose terminal
+you were last in carries a blue bar down its right side: when the browser window gets the focus,
+the page asks niri which terminal was focused last, so coming back from a terminal marks the
+session you just left.
 
 The header's right side shows the plan's rate-limit windows (five hours, the week, and any
 model's own weekly allowance) as small meters, amber from 75% and red from 90%, each followed by
