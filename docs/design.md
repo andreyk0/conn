@@ -88,7 +88,10 @@ prose), so the sessions declare it, in `ledger.jsonl`:
   that need the user now, and the card's badge says the wait instead of the gist's reading of the
   card, since the session declared it: "Waits on release: checkout" for a release nobody runs (often
   the user's to start), "Release running: checkout" once someone runs it, and "Waiting on:
-  <what>" for any other wait. The map colours such a session the same way (below).
+  <what>" for any other wait. The map colours such a session the same way (below). A wait
+  speaks for the session's cards only until the user next prompts it: the turn a later prompt
+  starts is placed by what it says, like any other, so a wait the session forgot to clear never
+  hides a later decision. The wait itself stays listed until it is cleared or over.
 - **Rollouts.** `conn rollout start <name> --ships ABC-1` and `conn rollout finish <name>
   --outcome …`. A second start while a run is under way in a session that may still be running
   is refused. A wait on a rollout is over at its first finish after the wait began. A rollout

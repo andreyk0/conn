@@ -16,7 +16,7 @@ use super::sources::{
 use crate::events::{SessionEvents, StopEvent};
 use crate::gh::{Answer, Cache, PullRequestRef, Reading};
 use crate::gist::{self, GistView};
-use crate::ledger::{WaitOn, WaitState};
+use crate::ledger::{Wait, WaitOn, WaitState};
 use crate::links::{Extracted, extract};
 use crate::map;
 use crate::model::followups::{self, FollowUpsView};
@@ -112,12 +112,6 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
         .retain(&built.iter().map(|b| &b.view.session.id).collect());
 
     let mut cards: Vec<CardEntry> = built.iter_mut().filter_map(|b| b.entry.take()).collect();
-    if let Some(loaded) = inputs.ledger.value() {
-        for entry in &mut cards {
-            let wait = wait_standing(loaded.ledger.wait_of(&entry.session, inputs.now));
-            entry.standing = Standing::of(&entry.card, wait);
-        }
-    }
     // A queue: the card waiting longest first, so a new card joins at the end and nothing
     // already shown moves. A stable sort: cards that tie keep the order of their session ids.
     cards.sort_by_key(|entry| entry.card.since());
@@ -659,6 +653,33 @@ impl<'a> Facts<'a> {
 }
 
 /// Where a session stands by its wait in the ledger, if it declared one.
+/// Where the card stands in the coordination ledger; [`Standing::Normal`] before the ledger is
+/// read.
+fn standing(
+    inputs: &Inputs<'_>,
+    id: &SessionId,
+    card: &PendingCard,
+    last_human_prompt_at: Option<Instant>,
+) -> Standing {
+    let Some(loaded) = inputs.ledger.value() else {
+        return Standing::Normal;
+    };
+    let wait = loaded
+        .ledger
+        .wait_of(id, inputs.now)
+        .filter(|state| still_governs(state.wait(), last_human_prompt_at));
+    Standing::of(card, wait_standing(wait))
+}
+
+/// Whether a declared wait still speaks for the session's cards: only until the human next
+/// prompts the session. A prompt after the wait began asks for something the wait did not
+/// foresee, so the turn it starts is placed by what it says, like any other; a wait the session
+/// forgot to clear can then never hide a later decision. The wait itself stays in the ledger
+/// for the pages that list waits, until the session clears it or it is over.
+fn still_governs(wait: &Wait, last_human_prompt_at: Option<Instant>) -> bool {
+    last_human_prompt_at.is_none_or(|prompted| prompted <= wait.since)
+}
+
 fn wait_standing(state: Option<WaitState<'_>>) -> WaitStanding {
     match state {
         None => WaitStanding::None,
@@ -724,7 +745,7 @@ fn build_session(
         CardEntry {
             session: id.clone(),
             titles: titles.clone(),
-            standing: Standing::Normal,
+            standing: standing(inputs, id, card, facts.last_human_prompt_at),
             seen: seen_state(inputs.seen.value(), id, card),
             now_line: now_line(card, &facts.ends),
             links: links.clone(),
@@ -1570,16 +1591,17 @@ mod tests {
             then: Note::parse("carry on").unwrap(),
             ticket: None,
         };
+        // Each wait is declared after its session's last human prompt, so it speaks for the card.
         let ledger = Ledger::fold([
             // Session 2 (the human's turn) waits on checkout, which never finishes.
-            entry(2, "2026-10-28T09:00:00Z", wait("checkout")),
+            entry(2, "2026-10-28T10:01:00Z", wait("checkout")),
             // Session 1 (blocked on a question) waits too: it stays in the inbox.
-            entry(1, "2026-10-28T09:00:00Z", wait("checkout")),
+            entry(1, "2026-10-28T10:01:00Z", wait("checkout")),
             // Session 3 (the notification's turn) waited on portal, which has finished.
-            entry(3, "2026-10-28T09:00:00Z", wait("portal")),
+            entry(3, "2026-10-28T09:45:00Z", wait("portal")),
             entry(
                 4,
-                "2026-10-28T09:30:00Z",
+                "2026-10-28T10:00:00Z",
                 Act::RolloutFinish {
                     rollout: Slug::parse("portal").unwrap(),
                     outcome: Outcome::Shipped,
@@ -1618,6 +1640,57 @@ mod tests {
                 Claim::OnYou
             ]
         );
+    }
+
+    /// A wait the session declared before the human's latest prompt no longer speaks for its
+    /// card: the turn that prompt started is placed by what it says, so a wait the session
+    /// forgot to clear never hides a later decision. One declared after the prompt still does,
+    /// and a task notification after it is not a human prompt (session 3).
+    /// Mutation, each ran red: let every wait govern (the stale wait hides session 2's card);
+    /// let none govern (session 3's wait is lost).
+    #[test]
+    fn a_wait_declared_before_the_latest_prompt_no_longer_places_the_card() {
+        use crate::ledger::store::Loaded;
+        use crate::ledger::{Act, Entry, Ledger, Note, Slug, WaitOn};
+        let mut world = world();
+        let wait = |session: u8, at_text: &str| Entry {
+            at: at(at_text),
+            session: sid(session),
+            act: Act::Wait {
+                on: WaitOn::Rollout(Slug::parse("checkout").unwrap()),
+                then: Note::parse("carry on").unwrap(),
+                ticket: None,
+            },
+        };
+        // Session 2 was prompted at 09:00 and again at 10:00; session 3 at 09:30 only.
+        let ledger = Ledger::fold([
+            wait(2, "2026-10-28T09:30:00Z"),
+            wait(3, "2026-10-28T09:45:00Z"),
+        ]);
+        world.ledger = Source::Read {
+            at: at(NOW),
+            value: Loaded {
+                ledger,
+                bad_lines: Vec::new(),
+            },
+        };
+        let model = world.model();
+        let standing_of = |n| {
+            model
+                .cards
+                .iter()
+                .find(|entry| entry.session == sid(n))
+                .map(|entry| entry.standing.clone())
+        };
+        assert_eq!(standing_of(2), Some(Standing::Normal));
+        assert_eq!(
+            standing_of(3),
+            Some(Standing::Waiting(Waiting::Release {
+                rollout: Slug::parse("checkout").unwrap(),
+                run: ReleaseRun::NotStarted,
+            }))
+        );
+        assert_eq!(inbox_order(&model), [sid(1), sid(2)]);
     }
 
     /// A wait on a rollout nobody runs is a release not started, one somebody runs is running;

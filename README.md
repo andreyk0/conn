@@ -119,7 +119,8 @@ on it. The rest is
 counted under the queue ("Also on the Sessions page: 1 waiting on others, 1 FYI"): finished turns
 that only report or wait on others, a session whose declared wait (see "Who owns what") has not
 come, and quota holds. A declared wait that is over puts the card back in the queue; a question
-is yours whatever the session waits on.
+is yours whatever the session waits on; and once you prompt a waiting session, its next turn is
+placed by what it says, not by the wait it declared before.
 
 The **Sessions** page, next to the inbox, draws the same card for every live session in a fixed
 order (pinned first, then by when the process started), so a session is found where it was. Each
