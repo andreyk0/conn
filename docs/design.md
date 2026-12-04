@@ -189,13 +189,16 @@ mark:
 - **No movement the human did not cause**: the page reloads in place, keeping the scroll
   position anchored to the card at the top of the window; a page read from its top stays at its
   top, so a card arriving above is seen.
-- **Reload on change, not on a timer**: the poller announces each model build; a page's
-  server-sent event stream (`GET /events?page=<the page's path>`) sends, per build, the build
-  time and a fingerprint of the page rendered with every clock held to one instant. The page
-  carries its own fingerprint and reloads when the stream's differs, so a build that changed only
-  times does not reload it. What depends on the clock alone (ages, a deferred check falling due)
-  moves on a reload about once a minute. An open stream counts as viewing the page, as each
-  reload did.
+- **Reload on change, not on a timer**: the poller announces each model build on a server-sent
+  event stream (`GET /events`) that says only the build time. One tab per browser holds it (a
+  Web Lock) and passes each build to the others (a `BroadcastChannel`): a browser keeps at most
+  six HTTP/1.1 connections to a host, and a stream per tab would starve the tabs' own requests.
+  On each build a page asks `GET /fingerprint?page=<the page's path>` for the build time and a
+  fingerprint of the page rendered with every clock held to one instant, and asks once on load
+  for a build it may have missed. The page carries its own fingerprint and reloads when the
+  answer differs, so a build that changed only times does not reload it. What depends on the
+  clock alone (ages, a deferred check falling due) moves on a reload about once a minute. Asking
+  for a fingerprint counts as viewing the page, as each reload did.
 - **An empty inbox says so**: "Nothing needs you.", under the same calm rule as every page.
 
 ## What a session is doing

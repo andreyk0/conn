@@ -168,7 +168,9 @@ The tab's icon, an orange "c", carries a blue dot while the inbox holds anything
 that shows only its icon still says whether something waits.
 
 Every page follows the model live: conn rebuilds it every two seconds, and an open page hears of
-each build over a server-sent event stream (`/events`). The page reloads as soon as what it would
+each build over a server-sent event stream (`/events`), which one tab of the browser holds and
+passes on to the others, so many open tabs do not use up the browser's connections to conn.
+After each build a page asks whether it changed (`/fingerprint`), and reloads as soon as what it would
 show has changed and nothing you are doing would be lost (typing, an expanded card, "hold"), so a
 new card, and the icon's dot, arrive within a couple of seconds, in a hidden tab too. The ages it
 prints ("3 min ago") move on a slower reload, about once a minute.

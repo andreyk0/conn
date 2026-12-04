@@ -1,5 +1,5 @@
-// The page's script. It sends the write token with every change, reloads the page when its server
-// event stream says the page changed and nothing is being read or typed, copies resume commands and
+// The page's script. It sends the write token with every change, reloads the page when a model
+// build changed what it shows and nothing is being read or typed, copies resume commands and
 // opens local files in a pop-up. It writes text with `textContent` only; a file's markup comes from
 // its server-rendered page, as nodes.
 (() => {
@@ -194,34 +194,69 @@
     }
   };
 
-  // A file's own page is read at length and does not reload. Any other page listens to its event
-  // stream: each model build says when it was built, which moves the freshness dot, and what the
-  // page would now look like, as a fingerprint of its time-free rendering. A different fingerprint
-  // reloads the page as soon as nothing would be lost. EventSource reconnects by itself after the
-  // server restarts; the reload that follows brings the new launch's sign-in check with it.
+  // A file's own page is read at length and does not reload. Any other page follows the model's
+  // builds: after each it asks what it would now look like, as a fingerprint of its time-free
+  // rendering, and when it was built, which moves the freshness dot. A different fingerprint
+  // reloads the page as soon as nothing would be lost.
+  //
+  // One tab of the browser holds the site's build stream and tells the others: a browser keeps
+  // at most six connections open to one host, and a stream per tab would leave none for the
+  // tabs' own requests. The tab holding the `conn.events` lock is that one; when it closes or
+  // reloads, the lock passes to a waiting tab, which opens the stream again. EventSource
+  // reconnects by itself after the server restarts; the reload that follows brings the new
+  // launch's sign-in check with it.
   if ('reload' in document.body.dataset) {
     let changed = false;
     const reloadIfChanged = () => {
       if (changed && reading() === null) location.reload();
     };
-    const events = new EventSource(
-      '/events?page=' + encodeURIComponent(location.pathname + location.search),
-    );
-    events.addEventListener('model', (event) => {
-      let model;
-      try {
-        model = JSON.parse(event.data);
-      } catch (error) {
+    const page = encodeURIComponent(location.pathname + location.search);
+    // A build announced while the page is still asking about the last one is asked about once
+    // the answer is in.
+    let asking = false;
+    let again = false;
+    const check = async () => {
+      if (asking) {
+        again = true;
         return;
       }
-      if (dot && typeof model.built === 'number') dot.dataset.generatedAt = String(model.built);
-      const shown = document.body.dataset.fingerprint;
-      if (typeof model.fingerprint === 'string' && shown && model.fingerprint !== shown) {
-        changed = true;
+      asking = true;
+      try {
+        const reply = await fetch('/fingerprint?page=' + page);
+        if (!reply.ok) return;
+        const model = await reply.json();
+        if (dot && typeof model.built === 'number') dot.dataset.generatedAt = String(model.built);
+        const shown = document.body.dataset.fingerprint;
+        if (typeof model.fingerprint === 'string' && shown && model.fingerprint !== shown) {
+          changed = true;
+        }
+        showAge();
+        reloadIfChanged();
+      } catch (error) {
+        // The server is away; the next build, or the ages reload, asks again.
+      } finally {
+        asking = false;
+        if (again) {
+          again = false;
+          check();
+        }
       }
-      showAge();
-      reloadIfChanged();
-    });
+    };
+    const builds = 'BroadcastChannel' in window ? new BroadcastChannel('conn.builds') : null;
+    if (builds) builds.onmessage = check;
+    const listen = () =>
+      new EventSource('/events').addEventListener('build', () => {
+        builds?.postMessage('build');
+        check();
+      });
+    if (builds && navigator.locks) {
+      // Held until the tab goes away: the promise never settles.
+      navigator.locks.request('conn.events', () => new Promise(() => listen()));
+    } else {
+      listen();
+    }
+    // A build between this page's rendering and its first announcement is not missed.
+    check();
     setInterval(() => {
       if (reading() === null) location.reload();
     }, AGES_MS);

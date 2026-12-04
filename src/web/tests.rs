@@ -1266,16 +1266,12 @@ fn shown_fingerprint(reply: &Reply) -> String {
     rest.split('"').next().unwrap().to_owned()
 }
 
-/// The first event of `page`'s stream: its headers, and the event as sent. The stream does
+/// The first event of the build stream: its headers, and the event as sent. The stream does
 /// not end, so only its first frame is read.
-async fn first_event(site: &Site, page: &str) -> (HeaderMap, String) {
+async fn first_event(site: &Site) -> (HeaderMap, String) {
     use futures_util::StreamExt;
-    let path = format!(
-        "/events?page={}",
-        page.replace('/', "%2F").replace('?', "%3F")
-    );
     let request = Request::builder()
-        .uri(path)
+        .uri("/events")
         .header(HOST.0, HOST.1)
         .header(COOKIE.0, COOKIE.1)
         .body(Body::empty())
@@ -1291,27 +1287,38 @@ async fn first_event(site: &Site, page: &str) -> (HeaderMap, String) {
     (parts.headers, String::from_utf8(frame.to_vec()).unwrap())
 }
 
-/// A page carries the fingerprint of what it shows, and its event stream says the same
-/// fingerprint at once, with the model's build time; a session's stream says `null` once the
-/// session is gone.
-/// Mutation, each ran red: leave `data-fingerprint` off the body; send the event's `built` as
-/// the clock's now.
+/// A page carries the fingerprint of what it shows, and asking for the page's fingerprint
+/// says the same, with the model's build time; a session's says `null` once the session is
+/// gone. The build stream, one for the site, says a build at once.
+/// Mutation, each ran red: leave `data-fingerprint` off the body; send `built` as the clock's
+/// now. Dropping the stream's `mark_changed` stays green: the poller's own receiver has not seen
+/// its latest build, so a clone of it announces that build at once either way.
 #[tokio::test]
-async fn a_page_and_its_event_stream_agree_on_the_fingerprint() {
+async fn a_page_and_its_fingerprint_agree_and_the_build_stream_speaks_at_once() {
     let site = fixture_site("events").await;
     let reply = page(&site, "/sessions").await;
     let shown = shown_fingerprint(&reply);
     assert_eq!(shown.len(), 16, "{shown}");
-    let (headers, event) = first_event(&site, "/sessions").await;
-    assert_eq!(headers["content-type"], "text/event-stream");
+    let asked = page(&site, "/fingerprint?page=%2Fsessions").await;
+    assert_eq!(asked.headers["content-type"], "application/json");
     let built = fixture().generated_at.as_millisecond();
     assert_eq!(
-        event,
-        format!("event: model\ndata: {{\"built\":{built},\"fingerprint\":\"{shown}\"}}\n\n")
+        asked.body,
+        format!("{{\"built\":{built},\"fingerprint\":\"{shown}\"}}")
     );
+    let gone = page(
+        &site,
+        "/fingerprint?page=%2Fsessions%2F00000000-0000-4000-8000-0000000000ff",
+    )
+    .await;
+    assert!(gone.body.contains(r#""fingerprint":null"#), "{}", gone.body);
 
-    let (_, gone) = first_event(&site, "/sessions/00000000-0000-4000-8000-0000000000ff").await;
-    assert!(gone.contains(r#""fingerprint":null"#), "{gone}");
+    let (headers, event) = first_event(&site).await;
+    assert_eq!(headers["content-type"], "text/event-stream");
+    assert!(
+        event.starts_with("event: build\ndata: {\"built\":") && event.ends_with("}\n\n"),
+        "{event}"
+    );
 }
 
 /// Every pull request read again at `at`, with the answer it had: what the poller does to a

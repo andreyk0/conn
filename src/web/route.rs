@@ -118,9 +118,11 @@ pub enum Route {
     Post(PostRoute),
     /// A local markdown file, rendered; whether it may be shown is decided when it is read.
     File(LocalFile),
-    /// The stream that tells an open page about each build of the model, and what the page
-    /// would now show.
-    Events(Page),
+    /// The stream that tells the browser about each build of the model. One tab holds it and
+    /// passes each build on to the others, so the site's tabs hold one connection between them.
+    Events,
+    /// What a page would now show, as its fingerprint, for an open page to compare with its own.
+    Fingerprint(Page),
 }
 
 /// Why a path and method are not a [`Route`].
@@ -143,6 +145,7 @@ const ICON_PATH: &str = "/static/icon.svg";
 const ICON_WAITING_PATH: &str = "/static/icon-waiting.svg";
 const FILE_PATH: &str = "/file";
 const EVENTS_PATH: &str = "/events";
+const FINGERPRINT_PATH: &str = "/fingerprint";
 
 /// The `href` of a local file's page: its path, percent-encoded, in `path`.
 pub fn file_href(file: &LocalFile) -> String {
@@ -199,7 +202,8 @@ impl Route {
             ICON_PATH => Ok(Self::Asset(Asset::Icon(TabIcon::Calm))),
             ICON_WAITING_PATH => Ok(Self::Asset(Asset::Icon(TabIcon::Waiting))),
             FILE_PATH => Ok(Self::File(file_param(query)?)),
-            EVENTS_PATH => Ok(Self::Events(events_param(query)?)),
+            EVENTS_PATH => Ok(Self::Events),
+            FINGERPRINT_PATH => Ok(Self::Fingerprint(page_param(query)?)),
             _ => {
                 if let Some(raw) = path.strip_prefix("/sessions/") {
                     let id = SessionId::parse(raw).map_err(|e| RouteError::BadParameter {
@@ -242,9 +246,9 @@ fn search_query(query: Option<&str>) -> Result<Option<Query>, RouteError> {
     }
 }
 
-/// The page an event stream is for: `page`, a page's own path and query as the browser has
+/// The page a fingerprint is asked for: `page`, a page's own path and query as the browser has
 /// it (`/search?q=x`). Anything that is not a page is refused.
-fn events_param(query: Option<&str>) -> Result<Page, RouteError> {
+fn page_param(query: Option<&str>) -> Result<Page, RouteError> {
     let bad = |problem: String| RouteError::BadParameter {
         field: "page",
         problem,
@@ -261,9 +265,11 @@ fn events_param(query: Option<&str>) -> Result<Page, RouteError> {
     };
     match Route::resolve_get(path, page_query)? {
         Route::Page(page) => Ok(page),
-        Route::Asset(_) | Route::Post(_) | Route::File(_) | Route::Events(_) => {
-            Err(bad(format!("{path} is not a page")))
-        }
+        Route::Asset(_)
+        | Route::Post(_)
+        | Route::File(_)
+        | Route::Events
+        | Route::Fingerprint(_) => Err(bad(format!("{path} is not a page"))),
     }
 }
 
@@ -406,25 +412,27 @@ mod tests {
         );
     }
 
-    /// An event stream is for a page, named by its own path and query; an asset, a file, a
-    /// change or another stream is not one.
-    /// Mutation: accept every route in `events_param` (the asset resolves), or drop the split
-    /// at `?` (the search page loses its query).
+    /// The build stream is one for the whole site; a fingerprint is for a page, named by its
+    /// own path and query, and an asset, a file, the stream or another fingerprint is not one.
+    /// Mutation: accept every route in `page_param` (the asset resolves), or drop the split at
+    /// `?` (the search page loses its query).
     #[test]
-    fn an_event_stream_is_for_a_page_only() {
+    fn the_build_stream_is_one_and_a_fingerprint_is_for_a_page_only() {
+        assert_eq!(get("/events"), Ok(Route::Events));
         assert_eq!(
-            get("/events?page=%2Fsessions"),
-            Ok(Route::Events(Page::Sessions))
+            get("/fingerprint?page=%2Fsessions"),
+            Ok(Route::Fingerprint(Page::Sessions))
         );
         assert_eq!(
-            get("/events?page=%2Fsearch%3Fq%3Dbuild"),
-            Ok(Route::Events(Page::Search(Some(query("build")))))
+            get("/fingerprint?page=%2Fsearch%3Fq%3Dbuild"),
+            Ok(Route::Fingerprint(Page::Search(Some(query("build")))))
         );
         for refused in [
-            "/events",
-            "/events?page=%2Fstatic%2Fapp.js",
-            "/events?page=%2Fevents%3Fpage%3D%252F",
-            "/events?page=%2Fsessions%2Fnot-an-id",
+            "/fingerprint",
+            "/fingerprint?page=%2Fstatic%2Fapp.js",
+            "/fingerprint?page=%2Fevents",
+            "/fingerprint?page=%2Ffingerprint%3Fpage%3D%252F",
+            "/fingerprint?page=%2Fsessions%2Fnot-an-id",
         ] {
             assert!(
                 matches!(get(refused), Err(RouteError::BadParameter { .. })),
@@ -432,7 +440,7 @@ mod tests {
                 get(refused)
             );
         }
-        assert_eq!(get("/events?page=%2Fnope"), Err(RouteError::NotFound));
+        assert_eq!(get("/fingerprint?page=%2Fnope"), Err(RouteError::NotFound));
     }
 
     /// Mutation: skip `SessionId::parse`.
