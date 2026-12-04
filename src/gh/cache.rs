@@ -22,6 +22,14 @@ const DEFAULT_TTL: SignedDuration = SignedDuration::from_secs(120);
 /// kilobytes, so the bound is never what limits a card.
 const DEFAULT_ENTRIES_MAX: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
+/// How many pull requests are kept fresh at once: half of what the cache remembers. Those kept
+/// fresh are read again every TTL, and one no longer wanted stops being read, so within a TTL
+/// it is older than every wanted one and is what the cache forgets first; a wanted entry is
+/// never pushed out to make room for another, which would have it read again at once, and
+/// again, without end.
+pub const KEPT_FRESH_MAX: usize = DEFAULT_ENTRIES_MAX.get() / 2;
+const _: () = assert!(KEPT_FRESH_MAX < DEFAULT_ENTRIES_MAX.get());
+
 /// An answer and when it was read. "No such pull request" is an answer like a state is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observed {

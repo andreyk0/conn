@@ -267,6 +267,9 @@ pub struct GhHealth {
     pub failed: usize,
     /// Not asked yet.
     pub unread: usize,
+    /// Mentioned past the bound of how many are kept fresh: not read again, so shown as last
+    /// read or not read.
+    pub beyond: usize,
 }
 
 /// What a session has been called, by whoever called it. A page names a session by these and

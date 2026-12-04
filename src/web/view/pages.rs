@@ -297,6 +297,7 @@ pub(super) fn health(ctx: &Ctx<'_>) -> Markup {
             (count_row("pull requests stale", &health.gh.stale.to_string(), health.gh.stale > 0))
             (count_row("pull requests failed", &health.gh.failed.to_string(), health.gh.failed > 0))
             (count_row("pull requests not asked yet", &health.gh.unread.to_string(), false))
+            (count_row("pull requests past the bound, not read again", &health.gh.beyond.to_string(), health.gh.beyond > 0))
             (source_row(ctx, "seen.json", &health.seen, ""))
             @match &health.work_items {
                 Some(state) => (source_row(ctx, "Jira work items (acli)", state, "")),

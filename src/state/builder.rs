@@ -14,7 +14,7 @@ use super::sources::{
     Transcripts,
 };
 use crate::events::{SessionEvents, StopEvent};
-use crate::gh::{Answer, Cache, PullRequestRef, Reading};
+use crate::gh::{Answer, Cache, KEPT_FRESH_MAX, PullRequestRef, Reading};
 use crate::gist::{self, GistView};
 use crate::ledger::{Wait, WaitOn, WaitState};
 use crate::links::{Extracted, extract};
@@ -138,7 +138,7 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
             .count(),
     )
     .unwrap_or(u32::MAX);
-    let prs = live_pull_requests(sessions.iter().flat_map(|v| &v.links), &cards);
+    let prs = live_pull_requests(&cards, sessions.iter().flat_map(|v| &v.links));
     let gh = gh_health(&prs, inputs.gh);
     let coordination = coordination(inputs);
     let work_items = work_items(inputs, &sessions, &dormant, &coordination);
@@ -385,24 +385,38 @@ fn unidentified(listing: &Source<Vec<ListedSession>>) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// The pull requests the live sessions and the pending cards mention, distinct: the ones whose
-/// state is kept fresh.
+/// The pull requests the pending cards and the live sessions mention, distinct, the cards'
+/// first: the ones whose state is kept fresh, at most [`KEPT_FRESH_MAX`] of them.
+pub struct LivePullRequests {
+    pub kept_fresh: Vec<PullRequestRef>,
+    /// How many more were mentioned past the bound: shown as last read, or not read.
+    pub beyond: usize,
+}
+
 pub fn live_pull_requests<'l>(
-    sessions: impl Iterator<Item = &'l LinkView>,
     cards: &'l [CardEntry],
-) -> Vec<PullRequestRef> {
+    sessions: impl Iterator<Item = &'l LinkView>,
+) -> LivePullRequests {
     let mut seen = HashSet::new();
-    sessions
-        .chain(cards.iter().flat_map(|entry| &entry.links))
+    let mut kept_fresh: Vec<PullRequestRef> = cards
+        .iter()
+        .flat_map(|entry| &entry.links)
+        .chain(sessions)
         .filter_map(|view| pull_request_of(&view.link))
         .filter(|pr| seen.insert(pr.clone()))
-        .collect()
+        .collect();
+    let beyond = kept_fresh.len().saturating_sub(KEPT_FRESH_MAX);
+    kept_fresh.truncate(KEPT_FRESH_MAX);
+    LivePullRequests { kept_fresh, beyond }
 }
 
 /// How current the states of those pull requests are.
-fn gh_health(prs: &[PullRequestRef], cache: &Cache) -> GhHealth {
-    let mut health = GhHealth::default();
-    for pr in prs {
+fn gh_health(prs: &LivePullRequests, cache: &Cache) -> GhHealth {
+    let mut health = GhHealth {
+        beyond: prs.beyond,
+        ..GhHealth::default()
+    };
+    for pr in &prs.kept_fresh {
         match cache.reading(pr) {
             Reading::Unread => health.unread += 1,
             Reading::Value {
@@ -1173,16 +1187,52 @@ mod tests {
         cache.record(&pr(42), Ok(Answer::Found(state)), now);
         cache.record(&pr(43), Ok(Answer::NotFound), now);
         cache.record(&pr(44), Err(GhError::AuthRequired), now);
+        let prs = LivePullRequests {
+            kept_fresh: vec![pr(42), pr(43), pr(44), pr(45)],
+            beyond: 0,
+        };
         assert_eq!(
-            gh_health(&[pr(42), pr(43), pr(44), pr(45)], &cache),
+            gh_health(&prs, &cache),
             GhHealth {
                 fresh: 1,
                 not_found: 1,
                 stale: 0,
                 failed: 1,
                 unread: 1,
+                beyond: 0,
             }
         );
+    }
+
+    /// The pull requests kept fresh are bounded below what the cache remembers, the pending
+    /// cards' first, so however many the sessions mention the cache never pushes out one it
+    /// is asked to keep fresh (which had `gh` read the same ones again without end); the rest
+    /// are counted, not dropped silently.
+    /// Mutation, each ran red: drop the bound (all 300 kept fresh); take the sessions' first
+    /// (the card's pull request is past the bound).
+    #[test]
+    fn the_pull_requests_kept_fresh_are_bounded_and_the_cards_come_first() {
+        let pr = |n| PullRequestRef::new("example-org", "example-repo", n).unwrap();
+        let world = world();
+        let link = |number: u32| {
+            let link = Link::PullRequest {
+                owner: "example-org".to_owned(),
+                repo: "example-repo".to_owned(),
+                number,
+            };
+            LinkView {
+                url: link.url(&world.targets).unwrap(),
+                link,
+                pr: None,
+            }
+        };
+        let sessions: Vec<LinkView> = (1..=300).map(link).collect();
+        let mut card = world.model().cards.remove(0);
+        card.links = vec![link(1000)];
+        let live = live_pull_requests(std::slice::from_ref(&card), sessions.iter());
+        assert_eq!(live.kept_fresh.len(), KEPT_FRESH_MAX);
+        assert_eq!(live.beyond, 301 - KEPT_FRESH_MAX);
+        assert_eq!(live.kept_fresh.first(), Some(&pr(1000)));
     }
 
     // --- synthetic transcripts ---

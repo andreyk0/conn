@@ -1461,7 +1461,8 @@ async fn refresh_pull_requests(
         ticker.tick().await;
         let wanted: Vec<PullRequestRef> = {
             let model = model.read().await;
-            live_pull_requests(model.sessions.iter().flat_map(|v| &v.links), &model.cards)
+            live_pull_requests(&model.cards, model.sessions.iter().flat_map(|v| &v.links))
+                .kept_fresh
         };
         let now = Instant::now();
         let requested: HashSet<PullRequestRef> = {

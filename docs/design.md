@@ -560,7 +560,9 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
   - `claude agents --json --all` for the listing, every ten seconds.
   - `systemctl is-system-running`, only while a session that stopped a minute ago waits to
     leave the automatic save.
-  - `gh pr view` for pull-request states, two at a time and only those that are due.
+  - `gh pr view` for pull-request states, two at a time and only those that are due: at most
+    128 kept fresh, the pending cards' first, half of what the cache remembers so a wanted
+    one is never pushed out to make room; any past that are counted on the health page.
   - `acli jira workitem search` for the work items, when the list is ten minutes old or the human
     asks; while a page was viewed in the last hour, one at a time and at most every ten minutes
     each, `acli jira workitem search` for the work items with a blocking link,
