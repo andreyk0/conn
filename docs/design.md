@@ -52,8 +52,11 @@ session that started before the start text did.
 
 The session's page lists its answers under its card, newest first, each beside the user's latest
 prompt before it (the question in their own words, from the transcript, not stored). Every card of
-the session, on any page, carries "N new answers" linking there while some are unread. Opening the
-page reads them: that view still marks them new, the next does not (the mark is in `seen.json`).
+the session, on any page, carries "N new answers" linking there while some are unread. The page in
+view reads them: rendering it reads nothing, since an open tab nobody looks at re-renders on
+every change; the page says through when its answers are new, and its script sends the Done
+mark for the answers alone once the page is visible. That view still marks them new, the next
+does not (the mark is in `seen.json`).
 While a session has unread answers its pending card is in the inbox, whatever its claim or a
 Done said, since an answer is something the user asked for; it notifies like any card that enters
 the inbox. The card's Done reads the answers it showed too, and marks the card itself only while

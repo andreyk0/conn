@@ -1695,9 +1695,11 @@ async fn a_session_page_draws_its_card_unfolded() {
 
 /// A session's pinned answers are listed under its card on its page, newest first, the new
 /// ones marked, each beside the prompt it answered; its card elsewhere counts the new ones and
-/// links to them; opening the page marks them read in the seen store.
-/// Mutation, each ran red: drop the section; count read answers in the chip; skip the mark in
-/// `render_page`; mark through the oldest answer instead of the newest.
+/// links to them. Rendering the page reads nothing (a tab nobody looks at re-renders it on
+/// every change); the page says through when its answers are new, and the script's Done for
+/// the answers alone, sent once the page is in view, reads them.
+/// Mutation, each ran red: drop the section; count read answers in the chip; mark the answers
+/// read on render again; say the oldest answer's time instead of the newest.
 #[tokio::test]
 async fn a_session_page_lists_its_pinned_answers_and_reads_them() {
     use crate::model::{AnswerRead, HeldPrompt, PinnedAnswer};
@@ -1734,7 +1736,11 @@ async fn a_session_page_lists_its_pinned_answers_and_reads_them() {
     let own = page(&site, &format!("/sessions/{}", sid(2))).await;
     assert_has(
         &own,
-        r#"<section class="answers" id="answers"><h2>Questions &amp; answers (2)</h2><article class="answer unread"><div class="answer-head"><span class="tag new">new</span><strong>why two locks</strong>"#,
+        &format!(
+            r#"<section class="answers" id="answers" data-session="{}" data-read-through="{}"><h2>Questions &amp; answers (2)</h2><article class="answer unread"><div class="answer-head"><span class="tag new">new</span><strong>why two locks</strong>"#,
+            sid(2),
+            at(120)
+        ),
     );
     assert_has(&own, "You, 3 min ago: why are there two locks?");
     assert_has(&own, "Because <strong>two</strong> writers race.");
@@ -1742,12 +1748,21 @@ async fn a_session_page_lists_its_pinned_answers_and_reads_them() {
         &own,
         r#"<article class="answer"><div class="answer-head"><strong>what ships first</strong>"#,
     );
-    let seen = std::fs::read_to_string(
-        site.scratch
-            .join("state")
-            .join(crate::state::seen::SEEN_FILE),
+    let seen_file = site
+        .scratch
+        .join("state")
+        .join(crate::state::seen::SEEN_FILE);
+    let unread = std::fs::read_to_string(&seen_file).unwrap_or_default();
+    assert!(!unread.contains("\"answers\""), "{unread}");
+
+    let reply = post(
+        &site,
+        "/seen",
+        &format!("session={}&answers={}", sid(2), at(120)),
     )
-    .unwrap();
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let seen = std::fs::read_to_string(&seen_file).unwrap();
     assert!(
         seen.contains(&format!(
             "\"answers\": {{\n    \"{}\": \"{}\"",

@@ -529,7 +529,8 @@ impl Handle {
     }
 
     /// Marks what one "Done" on the session's card marks (the card, its answers or both) and
-    /// the ticket comments it showed, and saves.
+    /// the ticket comments it showed, and saves. A session's page in view sends the answers
+    /// alone, which is how they are read there.
     pub fn mark_seen(
         &self,
         session: SessionId,
@@ -563,11 +564,6 @@ impl Handle {
         self.shared.saves().delete(id)?;
         self.shared.wake.notify_one();
         Ok(())
-    }
-
-    /// The session's page showed its pinned answers up to `through`: they are read.
-    pub fn answers_shown(&self, session: SessionId, through: Instant) -> Result<(), SeenError> {
-        self.edit_seen(|seen| seen.mark_answers_read(session, through))
     }
 
     pub fn pin(&self, session: SessionId) -> Result<(), SeenError> {

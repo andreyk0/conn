@@ -361,6 +361,41 @@
     }, 1500);
   });
 
+  // A session's page reads its new pinned answers once it is in view, never when it is only
+  // rendered: a tab nobody looks at reloads on every change and must not read anything. The
+  // mark is the one Done sends for answers alone; it only ever moves forward, so sending it
+  // twice is harmless and a failure is tried again the next time the page comes into view.
+  const unreadAnswers = document.querySelector('section.answers[data-read-through]');
+  if (unreadAnswers) {
+    let read = false;
+    const readAnswers = async () => {
+      if (read || document.visibilityState !== 'visible') return;
+      read = true;
+      try {
+        const response = await fetch('/seen', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'X-Conn-Token': writeToken,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams({
+            session: unreadAnswers.dataset.session,
+            answers: unreadAnswers.dataset.readThrough,
+          }),
+        });
+        if (!response.ok) {
+          read = false;
+          flash(await response.text(), true);
+        }
+      } catch (error) {
+        read = false;
+      }
+    };
+    readAnswers();
+    document.addEventListener('visibilitychange', readAnswers);
+  }
+
   // A local HTML file: a page cannot link to file://, so its path is a button that asks the
   // server to have the desktop open it in the browser.
   document.addEventListener('click', async (event) => {

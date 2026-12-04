@@ -63,8 +63,8 @@ EOF
 A session pins its answer to something you asked it to explain or clarify with `conn answer`, so
 it can be found after the terminal scrolls past it: the session's page lists the answers under its
 card, and the session's card everywhere says how many you have not read yet. While it has unread
-answers its card is in the inbox, whatever else it waits on. Opening the page reads them, and so
-does the card's **Done**.
+answers its card is in the inbox, whatever else it waits on. Looking at the page reads them (a
+page open in a tab you are not looking at does not), and so does the card's **Done**.
 
 The **Owners** page ("Who owns what") opens with where the work collided: tickets and Slack
 threads more than one session wrote to over the last week, or tickets written to by a session

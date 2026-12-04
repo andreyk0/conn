@@ -197,10 +197,20 @@ pub(super) fn dormant(ctx: &Ctx<'_>) -> Markup {
 /// The answers the session pinned (`conn answer`), newest first: the session's words for the
 /// question, the human's prompt it answered, and the answer; the ones this view is the first
 /// to show are marked new. Nothing when it pinned none.
+/// The session's pinned answers, newest first. While the newest is unread the section says
+/// through when, and the page script marks them read once the page is in view: a page rendered
+/// in a tab nobody looks at (an event stream's reload) reads nothing.
 fn answers(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
+    let unread_through = view
+        .answers
+        .first()
+        .filter(|answer| answer.read == AnswerRead::Unread)
+        .map(|answer| answer.at.to_string());
     html! {
         @if !view.answers.is_empty() {
-            section.answers id="answers" {
+            section.answers id="answers"
+                data-session=[unread_through.as_ref().map(|_| view.session.id.to_string())]
+                data-read-through=[unread_through] {
                 h2 { "Questions & answers (" (view.answers.len()) ")" }
                 @for answer in &view.answers {
                     article class={ "answer" @if answer.read == AnswerRead::Unread { " unread" } } {
