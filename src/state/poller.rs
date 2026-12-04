@@ -43,7 +43,7 @@ use crate::gist::{self, Input as GistInput};
 use crate::jira::resolution::ClosedTickets;
 use crate::jira::{self, Jql};
 use crate::links::{Extractor, LinksError};
-use crate::model::{Model, ScanProgress, SourceState};
+use crate::model::{DoneMarks, Model, ScanProgress, SourceState};
 use crate::pam::gcloud::Justified;
 use crate::pam::ids::EntitlementName;
 use crate::pam::{Pam, RequestError};
@@ -520,15 +520,21 @@ impl Handle {
         Ok(())
     }
 
-    /// Marks the card of the session whose `since` is `card_since` seen, and saves.
+    /// Marks what one "Done" on the session's card marks (the card, its answers or both) and
+    /// the ticket comments it showed, and saves.
     pub fn mark_seen(
         &self,
         session: SessionId,
-        card_since: Instant,
+        marks: DoneMarks,
         tickets: Vec<TicketMark>,
     ) -> Result<(), SeenError> {
         self.edit_seen(|seen| {
-            seen.mark_seen(session, card_since);
+            if let Some(through) = marks.answers {
+                seen.mark_answers_read(session.clone(), through);
+            }
+            if let Some(card_since) = marks.card {
+                seen.mark_seen(session, card_since);
+            }
             for mark in tickets {
                 seen.mark_ticket_seen(mark.ticket, mark.through);
             }
@@ -2607,12 +2613,26 @@ mod tests {
         let session = SessionId::parse(ID).unwrap();
         let path = scratch.0.join("state/seen.json");
         std::fs::write(&path, format!("{{\"pinned\": [\"{ID}\"]}}")).unwrap();
+        let answered = at("2026-10-28T11:00:00Z");
+        let marks = DoneMarks {
+            card: Some(now),
+            answers: Some(answered),
+        };
         assert!(matches!(
-            handle.mark_seen(session.clone(), now, Vec::new()),
+            handle.mark_seen(session.clone(), marks, Vec::new()),
             Err(SeenError::NotRead(_))
         ));
         poller.reload_seen(now);
-        handle.mark_seen(session.clone(), now, Vec::new()).unwrap();
+        handle
+            .mark_seen(session.clone(), marks, Vec::new())
+            .unwrap();
+        assert_eq!(
+            SeenStore::load(&path)
+                .unwrap()
+                .answers_read_through(&session),
+            Some(answered),
+            "Done reads the answers it was sent"
+        );
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(
             written.contains("\"pinned\": [\n    \"0a1b2c3d"),

@@ -170,6 +170,7 @@ fn entry(view: &SessionView, seen: Seen, now_line: Option<&str>) -> CardEntry {
         gist: GistView::Pending,
         ask: None,
         card,
+        answers: crate::model::NewAnswers::of(&view.answers),
     }
 }
 
@@ -1560,6 +1561,51 @@ async fn a_session_page_lists_its_pinned_answers_and_reads_them() {
         )),
         "{seen}"
     );
+}
+
+/// A card waiting on others whose session pinned an answer the human has not read is in the
+/// inbox, not held hidden, with its new-answer chip; its Done reads the answers and leaves the
+/// card unmarked.
+/// Mutation, each ran red: drop the unread-answers arm of `CardEntry::place`; send `since` on
+/// every Done; leave out `answers`.
+#[tokio::test]
+async fn a_card_with_unread_answers_waits_in_the_inbox() {
+    use crate::model::{AnswerRead, NewAnswers, PinnedAnswer};
+    let mut model = fixture();
+    let answer = PinnedAnswer {
+        at: at(120),
+        question: Redacted::of("why two locks"),
+        answer: Redacted::of("Because two writers race."),
+        asked: None,
+        read: AnswerRead::Unread,
+    };
+    let view = model
+        .sessions
+        .iter_mut()
+        .find(|view| view.session.id == sid(2))
+        .unwrap();
+    view.answers = vec![answer];
+    let card = model
+        .cards
+        .iter_mut()
+        .find(|entry| entry.session == sid(2))
+        .unwrap();
+    card.ask = Some(Ask::Others);
+    card.answers = NewAnswers::Unread { newest: at(120) };
+    let site = site("answers-inbox", model, Vec::new()).await;
+    let inbox = page(&site, "/").await;
+    assert_has(&inbox, r#"<a href="/" class="active">Inbox (3)</a>"#);
+    assert_lacks(&inbox, "data-held");
+    let card = card_of(&inbox.body, 2);
+    assert!(card.contains("1 new answer</a>"), "{card}");
+    assert!(
+        card.contains(&format!(
+            r#"<input type="hidden" name="answers" value="{}">"#,
+            at(120)
+        )),
+        "{card}"
+    );
+    assert!(!card.contains(r#"name="since""#), "{card}");
 }
 
 /// The inbox card of session `n` in a page's `body`.

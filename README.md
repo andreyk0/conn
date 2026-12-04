@@ -62,8 +62,9 @@ EOF
 
 A session pins its answer to something you asked it to explain or clarify with `conn answer`, so
 it can be found after the terminal scrolls past it: the session's page lists the answers under its
-card, and the session's card everywhere says how many you have not read yet. Opening the page
-reads them.
+card, and the session's card everywhere says how many you have not read yet. While it has unread
+answers its card is in the inbox, whatever else it waits on. Opening the page reads them, and so
+does the card's **Done**.
 
 The **Owners** page ("Who owns what") opens with where the work collided: tickets and Slack
 threads more than one session wrote to over the last week, or tickets written to by a session
@@ -109,10 +110,11 @@ is
 
 - **blocked** on a question, a permission prompt or another wait only you can end; or
 - whose latest turn **ended** with no later prompt typed by you, and asks your decision or your
-  move (or has no gist yet, so it is shown until one says otherwise).
+  move (or has no gist yet, so it is shown until one says otherwise); or
+- that pinned an **answer** you have not read (see "Who owns what").
 
 A card leaves when you answer the session or press **Done**, or when its gist or its session's
-wait says it no longer needs you; the card you last clicked stays put, saying so, while you are
+wait says it no longer needs you and you have read its answers; the card you last clicked stays put, saying so, while you are
 on it. The rest is
 counted under the queue ("Also on the Sessions page: 1 waiting on others, 1 FYI"): finished turns
 that only report or wait on others, a session whose declared wait (see "Who owns what") has not

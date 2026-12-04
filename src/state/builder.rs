@@ -22,9 +22,9 @@ use crate::map;
 use crate::model::followups::{self, FollowUpsView};
 use crate::model::{
     AnswerRead, CardEntry, FollowFault, FollowFaults, GhHealth, Health, HeldPrompt, LAST_TURN_ENDS,
-    LinkView, Model, NOW_LINE_CHARS, Notifications, Pin, PinnedAnswer, ReleaseRun, ReviewsView,
-    ScanProgress, Scanned, Seen, SessionView, SourceState, Standing, Titles, WaitStanding, Waiting,
-    WorkItemsView, approvals, reviews_state, work_items_state,
+    LinkView, Model, NOW_LINE_CHARS, NewAnswers, Notifications, Pin, PinnedAnswer, ReleaseRun,
+    ReviewsView, ScanProgress, Scanned, Seen, SessionView, SourceState, Standing, Titles,
+    WaitStanding, Waiting, WorkItemsView, approvals, reviews_state, work_items_state,
 };
 use crate::pending::{
     Alive, Classified, Evidence, Listed, Listing, ListingOpinion, ProcessFacts, RegistryOpinion,
@@ -718,6 +718,7 @@ fn build_session(
         given: session.name.as_deref().map(Redacted::of),
         ai: session.ai_title.as_deref().map(Redacted::of),
     };
+    let answers = pinned_answers(inputs, id, &derived.prompts);
     let entry = classified.card.as_ref().map(|card| {
         let gist = GistView::of(inputs.gists.get(id), card.since());
         CardEntry {
@@ -730,6 +731,7 @@ fn build_session(
             ask: gist::ask(card, &gist),
             gist,
             card: card.clone(),
+            answers: NewAnswers::of(&answers),
         }
     });
     Some(Built {
@@ -749,7 +751,7 @@ fn build_session(
                 .map(|written| written.gist.text.clone()),
             resume: facts.resume,
             last_turn_ends: facts.ends,
-            answers: pinned_answers(inputs, id, &derived.prompts),
+            answers,
             session,
         },
     })
@@ -2357,13 +2359,13 @@ mod tests {
         assert_eq!(views.len(), 0);
         assert_eq!(count, 1);
     }
-    /// The built model joins a work item to the session whose prompt names its key, holds that
-    /// session's prompts redacted for search, and reports the source in health.
+
     /// A session's pinned answers come newest first, each beside the human's latest prompt
-    /// before it, read up to the page's mark; another session's are not its; the file's state
-    /// and bad lines reach health.
+    /// before it, read up to the page's mark; another session's are not its; its card knows it
+    /// has answers to read; the file's state and bad lines reach health.
     /// Mutation, each ran red: pair an answer with the first prompt instead of the latest
-    /// before it; keep the file's order; mark every answer read; drop the session filter.
+    /// before it; keep the file's order; mark every answer read; drop the session filter;
+    /// build every card with `NewAnswers::AllRead`.
     #[test]
     fn pinned_answers_are_newest_first_beside_the_prompt_they_answer() {
         use crate::answers::{Answer, AnswerText, Loaded};
@@ -2374,9 +2376,10 @@ mod tests {
                 &[
                     prompt("2026-10-28T10:00:00Z", "human", "why two locks?"),
                     prompt("2026-10-28T11:00:00Z", "human", "and the order?"),
+                    ended("2026-10-28T11:10:00Z"),
                 ],
             )
-            .live(1, Some(ProcessStatus::Busy));
+            .live(1, Some(ProcessStatus::Idle));
         let pinned = |n: u8, time: &str, question: &str| Answer {
             session: sid(n),
             at: at(time),
@@ -2424,10 +2427,19 @@ mod tests {
             ]
         );
         assert_eq!(view.unread_answers(), 1);
+        assert_eq!(
+            model.card(&sid(1)).map(|entry| entry.answers),
+            Some(NewAnswers::Unread {
+                newest: at("2026-10-28T11:05:00Z")
+            }),
+            "the card knows its session has answers to read"
+        );
         assert_eq!(model.health.answers, SourceState::Ok { at: at(NOW) });
         assert_eq!(model.health.answers_bad_lines, 1);
     }
 
+    /// The built model joins a work item to the session whose prompt names its key, holds that
+    /// session's prompts redacted for search, and reports the source in health.
     /// Mutation, each ran red: pass no active sessions to the join (the sessions list is
     /// empty), or leave `health.work_items` at `NeverRead`. Holding a prompt unredacted does
     /// not compile: `HeldPrompt::text` is `Redacted`.

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::gist::GistView;
-use crate::model::{CardEntry, Pin, Seen, SessionView, Standing, Titles};
+use crate::model::{CardEntry, NewAnswers, Pin, Seen, SessionView, Standing, Titles};
 use crate::types::{
     Activity, AskUserQuestion, AssistantText, BackgroundTasks, Host, Instant, LinkTargets,
     MultiSelect, PendingCard, Question, ResumeCommand, Session, SessionId, SessionKind, TurnEnd,
@@ -100,7 +100,7 @@ pub(crate) fn link_targets() -> LinkTargets {
 }
 
 /// The entry of `card` for the `n`th test session, as the builder makes it before the ledger
-/// places it: no title, links or gist, unseen, [`Standing::Normal`].
+/// places it: no title, links, gist or answers, unseen, [`Standing::Normal`].
 pub(crate) fn card_entry(n: u8, card: PendingCard) -> CardEntry {
     CardEntry {
         session: session_id(n),
@@ -112,6 +112,7 @@ pub(crate) fn card_entry(n: u8, card: PendingCard) -> CardEntry {
         gist: GistView::Pending,
         ask: None,
         card,
+        answers: NewAnswers::AllRead,
     }
 }
 

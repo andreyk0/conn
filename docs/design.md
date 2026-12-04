@@ -49,9 +49,14 @@ conn's hook adds at every session start and after a compaction tells each sessio
 The session's page lists its answers under its card, newest first, each beside the user's latest
 prompt before it (the question in their own words, from the transcript, not stored). Every card of
 the session, on any page, carries "N new answers" linking there while some are unread. Opening the
-page reads them: that view still marks them new, the next does not (the mark is in `seen.json`). A
-new answer moves no card and notifies no one. A failed read of the file and its unreadable lines
-are on the health page.
+page reads them: that view still marks them new, the next does not (the mark is in `seen.json`).
+While a session has unread answers its pending card is in the inbox, whatever its claim or a
+Done said, since an answer is something the user asked for; it notifies like any card that enters
+the inbox. The card's Done reads the answers it showed too, and marks the card itself only while
+the card is the human's, so a card held there only by its answers goes back to waiting on others
+and its wait ending still brings it back. A session with no pending card (one still working) is
+not in the inbox for its answers. A failed read of the file and its unreadable lines are on the
+health page.
 
 ## The coordination ledger
 
@@ -132,7 +137,8 @@ human once it ends, so the trigger never filters a card out; nor does it order o
 ## The inbox and the Sessions page
 
 The inbox is a queue of work for the human, emptied by doing it. A card is in it while it is
-**on the human** and not marked done:
+**on the human** and not marked done, or while its session has pinned answers the human has not
+read (see "Pinned answers"):
 
 - **On the human**: a question the session asked, open or ending its turn, or a wait only the
   human ends (a permission prompt, a sandbox request, an open dialog), whatever wait the session

@@ -329,6 +329,28 @@ pub enum AnswerRead {
     Unread,
 }
 
+/// Whether a session pinned answers its page has not shown: while it has, its card is in the
+/// inbox whatever else it says, since an answer is something the human asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewAnswers {
+    AllRead,
+    /// `newest` is the latest answer's time, what reading them marks through.
+    Unread {
+        newest: Instant,
+    },
+}
+
+impl NewAnswers {
+    /// From the session's answers, newest first: a read mark covers every answer up to it, so
+    /// some are unread exactly when the newest is.
+    pub fn of(answers: &[PinnedAnswer]) -> Self {
+        match answers.first() {
+            Some(newest) if newest.read == AnswerRead::Unread => Self::Unread { newest: newest.at },
+            Some(_) | None => Self::AllRead,
+        }
+    }
+}
+
 impl SessionView {
     /// How many of its pinned answers its page has not shown.
     pub fn unread_answers(&self) -> usize {
@@ -540,6 +562,8 @@ pub struct CardEntry {
     pub gist: GistView,
     /// What the card waits for; `None` until the card or its gist says.
     pub ask: Option<Ask>,
+    /// Whether its session pinned answers the human has not read.
+    pub answers: NewAnswers,
 }
 
 impl CardEntry {
@@ -547,14 +571,40 @@ impl CardEntry {
         Claim::of(&self.card, &self.standing, self.ask)
     }
 
-    /// Where it is shown: in the inbox while it is the human's now and not marked done.
+    /// Where it is shown: in the inbox while it is the human's now and not marked done, or
+    /// while its session has answers the human has not read, whatever the card says.
     pub const fn place(&self) -> Place {
-        match (self.claim(), self.seen) {
-            (Claim::OnYou, Seen::Unseen) => Place::Inbox,
-            (Claim::OnYou, Seen::Seen) => Place::Done,
-            (Claim::Elsewhere(why), _) => Place::Elsewhere(why),
+        match (self.claim(), self.seen, self.answers) {
+            (_, _, NewAnswers::Unread { .. })
+            | (Claim::OnYou, Seen::Unseen, NewAnswers::AllRead) => Place::Inbox,
+            (Claim::OnYou, Seen::Seen, NewAnswers::AllRead) => Place::Done,
+            (Claim::Elsewhere(why), _, NewAnswers::AllRead) => Place::Elsewhere(why),
         }
     }
+
+    /// What "Done" marks: the card while it is the human's, and the answers that hold it in the
+    /// inbox. A card that is not theirs is left unmarked, so that its wait ending still brings
+    /// it back.
+    pub const fn done_marks(&self) -> DoneMarks {
+        DoneMarks {
+            card: match self.claim() {
+                Claim::OnYou => Some(self.card.since()),
+                Claim::Elsewhere(_) => None,
+            },
+            answers: match self.answers {
+                NewAnswers::Unread { newest } => Some(newest),
+                NewAnswers::AllRead => None,
+            },
+        }
+    }
+}
+
+/// What one "Done" marks: the card that appeared at `card`, and the session's answers through
+/// `answers`. The action refuses one that marks neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoneMarks {
+    pub card: Option<Instant>,
+    pub answers: Option<Instant>,
 }
 
 /// Where a card is shown: the inbox, or only the Sessions page and why.
@@ -822,5 +872,41 @@ mod tests {
         assert_eq!(entry.place(), Place::Done);
         entry.ask = Some(Ask::Nothing);
         assert_eq!(entry.place(), Place::Elsewhere(Elsewhere::Report));
+    }
+
+    /// Unread answers hold any card in the inbox, one the human marked done or one that is not
+    /// theirs; Done then marks the answers, and the card only when it is theirs.
+    /// Mutation, each ran red: drop the unread-answers arm of `place`; mark the card whatever
+    /// its claim; leave the answers out of the marks.
+    #[test]
+    fn unread_answers_hold_a_card_in_the_inbox_until_read() {
+        let since = at(0);
+        let newest = at(30);
+        let mut entry = crate::testutil::card_entry(1, turn(1, TurnTrigger::Human, 0));
+        entry.ask = Some(Ask::Others);
+        entry.answers = NewAnswers::Unread { newest };
+        assert_eq!(entry.place(), Place::Inbox);
+        assert_eq!(
+            entry.done_marks(),
+            DoneMarks {
+                card: None,
+                answers: Some(newest)
+            },
+            "a card that is not the human's stays unmarked, so its wait ending brings it back"
+        );
+        entry.ask = Some(Ask::Decide);
+        entry.seen = Seen::Seen;
+        assert_eq!(entry.place(), Place::Inbox, "done before the answer came");
+        assert_eq!(
+            entry.done_marks(),
+            DoneMarks {
+                card: Some(since),
+                answers: Some(newest)
+            }
+        );
+        entry.answers = NewAnswers::AllRead;
+        assert_eq!(entry.place(), Place::Done);
+        entry.ask = Some(Ask::Others);
+        assert_eq!(entry.place(), Place::Elsewhere(Elsewhere::Others));
     }
 }

@@ -701,20 +701,22 @@ fn filter_text(name: &SessionName, view: Option<&SessionView>) -> String {
 }
 
 /// The button that marks an inbox card done: it leaves the inbox until the session waits anew
-/// (a later turn end or a new wait). The mark also covers the comments of the tickets the card shows.
+/// (a later turn end or a new wait) or pins another answer. The mark also covers the comments
+/// of the tickets the card shows, and the answers that held the card in the inbox.
 fn done_button(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
-    let since = entry.card.since().to_string();
+    let marks = entry.done_marks();
+    let since = marks.card.map(|at| at.to_string());
+    let answers = marks.answers.map(|at| at.to_string());
     let tickets = super::comments::seen_marks(ctx, &entry.session);
-    post_button(
-        PostRoute::Seen,
-        &[
-            ("session", entry.session.as_str()),
-            ("since", &since),
-            ("tickets", &tickets),
-        ],
-        "Done",
-        "",
-    )
+    let mut fields = vec![("session", entry.session.as_str())];
+    if let Some(since) = &since {
+        fields.push(("since", since));
+    }
+    if let Some(answers) = &answers {
+        fields.push(("answers", answers));
+    }
+    fields.push(("tickets", &tickets));
+    post_button(PostRoute::Seen, &fields, "Done", "")
 }
 
 /// The pending card's text, and the turn end before it, folded away in a list.
