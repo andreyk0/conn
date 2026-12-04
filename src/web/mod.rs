@@ -284,7 +284,7 @@ fn ctx<'a>(app: &'a App, model: &'a Model, clock: Clock) -> Ctx<'a> {
 }
 
 /// The page as it is sent: ages counted to the server's clock, carrying the fingerprint the
-/// event stream compares with.
+/// page script compares with `GET /fingerprint` after each build.
 fn live_ctx<'a>(app: &'a App, model: &'a Model, page: &route::Page) -> Ctx<'a> {
     let clock = Clock::Live {
         now: (app.inner.clock)(),
@@ -300,7 +300,9 @@ fn fingerprint(app: &App, model: &Model, page: &route::Page) -> Option<Fingerpri
         .map(|markup| Fingerprint::of(&markup))
 }
 
-/// Someone is looking at `page`: what reads only while a page is viewed keeps reading.
+/// A tab has `page` open, whether or not anyone is looking at it: what reads only while a page
+/// is viewed keeps reading. Viewed is not looked at: a session's answers are read only when
+/// its page is looked at, which the page script says (`POST /seen`).
 fn viewed(app: &App, page: &route::Page) {
     app.inner.handle.page_viewed();
     if *page == route::Page::Pam {

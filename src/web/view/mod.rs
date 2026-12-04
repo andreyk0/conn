@@ -80,7 +80,7 @@ pub(super) struct Ctx<'a> {
     pub now: Instant,
     /// When the model was built, as the page says it.
     pub built: Instant,
-    /// What the page shows, held to one instant: the page carries it, and the event stream
+    /// What the page shows, held to one instant: the page carries it, and `GET /fingerprint`
     /// says when it no longer matches. `None` while the fingerprint itself is drawn.
     pub fingerprint: Option<Fingerprint>,
     pub zone: &'a TimeZone,

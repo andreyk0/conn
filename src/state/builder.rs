@@ -14,7 +14,7 @@ use super::sources::{
     Transcripts,
 };
 use crate::events::{SessionEvents, StopEvent};
-use crate::gh::{Answer, Cache, KEPT_FRESH_MAX, PullRequestRef, Reading};
+use crate::gh::{Answer, Cache, PullRequestRef, Reading};
 use crate::gist::{self, GistView};
 use crate::ledger::{Wait, WaitOn, WaitState};
 use crate::links::{Extracted, extract};
@@ -138,7 +138,7 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
             .count(),
     )
     .unwrap_or(u32::MAX);
-    let prs = live_pull_requests(&cards, sessions.iter().flat_map(|v| &v.links));
+    let prs = live_pull_requests(&cards, sessions.iter().flat_map(|v| &v.links), inputs.gh);
     let gh = gh_health(&prs, inputs.gh);
     let coordination = coordination(inputs);
     let work_items = work_items(inputs, &sessions, &dormant, &coordination);
@@ -386,16 +386,27 @@ fn unidentified(listing: &Source<Vec<ListedSession>>) -> u32 {
 }
 
 /// The pull requests the pending cards and the live sessions mention, distinct, the cards'
-/// first: the ones whose state is kept fresh, at most [`KEPT_FRESH_MAX`] of them.
+/// first: the ones whose state is kept fresh, at most the cache's
+/// [`Cache::kept_fresh_max`] of them, and the rest.
 pub struct LivePullRequests {
     pub kept_fresh: Vec<PullRequestRef>,
-    /// How many more were mentioned past the bound: shown as last read, or not read.
-    pub beyond: usize,
+    /// Mentioned past the bound: shown as last read, or not read, and read again only when the
+    /// human asks.
+    pub beyond: Vec<PullRequestRef>,
+}
+
+impl LivePullRequests {
+    /// Whether a card or a live session mentions `pr`, within the bound or past it: a request
+    /// to read it again stands while it is.
+    pub fn mentions(&self, pr: &PullRequestRef) -> bool {
+        self.kept_fresh.contains(pr) || self.beyond.contains(pr)
+    }
 }
 
 pub fn live_pull_requests<'l>(
     cards: &'l [CardEntry],
     sessions: impl Iterator<Item = &'l LinkView>,
+    cache: &Cache,
 ) -> LivePullRequests {
     let mut seen = HashSet::new();
     let mut kept_fresh: Vec<PullRequestRef> = cards
@@ -405,15 +416,14 @@ pub fn live_pull_requests<'l>(
         .filter_map(|view| pull_request_of(&view.link))
         .filter(|pr| seen.insert(pr.clone()))
         .collect();
-    let beyond = kept_fresh.len().saturating_sub(KEPT_FRESH_MAX);
-    kept_fresh.truncate(KEPT_FRESH_MAX);
+    let beyond = kept_fresh.split_off(cache.kept_fresh_max().min(kept_fresh.len()));
     LivePullRequests { kept_fresh, beyond }
 }
 
 /// How current the states of those pull requests are.
 fn gh_health(prs: &LivePullRequests, cache: &Cache) -> GhHealth {
     let mut health = GhHealth {
-        beyond: prs.beyond,
+        beyond: prs.beyond.len(),
         ..GhHealth::default()
     };
     for pr in &prs.kept_fresh {
@@ -666,7 +676,6 @@ impl<'a> Facts<'a> {
     }
 }
 
-/// Where a session stands by its wait in the ledger, if it declared one.
 /// Where the card stands in the coordination ledger; [`Standing::Normal`] before the ledger is
 /// read.
 fn standing(
@@ -694,6 +703,7 @@ fn still_governs(wait: &Wait, last_human_prompt_at: Option<Instant>) -> bool {
     last_human_prompt_at.is_none_or(|prompted| prompted <= wait.since)
 }
 
+/// Where a session stands by its wait in the ledger, if it declared one.
 fn wait_standing(state: Option<WaitState<'_>>) -> WaitStanding {
     match state {
         None => WaitStanding::None,
@@ -1189,7 +1199,7 @@ mod tests {
         cache.record(&pr(44), Err(GhError::AuthRequired), now);
         let prs = LivePullRequests {
             kept_fresh: vec![pr(42), pr(43), pr(44), pr(45)],
-            beyond: 0,
+            beyond: Vec::new(),
         };
         assert_eq!(
             gh_health(&prs, &cache),
@@ -1207,9 +1217,10 @@ mod tests {
     /// The pull requests kept fresh are bounded below what the cache remembers, the pending
     /// cards' first, so however many the sessions mention the cache never pushes out one it
     /// is asked to keep fresh (which had `gh` read the same ones again without end); the rest
-    /// are counted, not dropped silently.
+    /// are counted, not dropped silently, and still mentioned, so a request to read one again
+    /// stands.
     /// Mutation, each ran red: drop the bound (all 300 kept fresh); take the sessions' first
-    /// (the card's pull request is past the bound).
+    /// (the card's pull request is past the bound); leave `beyond` out of `mentions`.
     #[test]
     fn the_pull_requests_kept_fresh_are_bounded_and_the_cards_come_first() {
         let pr = |n| PullRequestRef::new("example-org", "example-repo", n).unwrap();
@@ -1229,10 +1240,13 @@ mod tests {
         let sessions: Vec<LinkView> = (1..=300).map(link).collect();
         let mut card = world.model().cards.remove(0);
         card.links = vec![link(1000)];
-        let live = live_pull_requests(std::slice::from_ref(&card), sessions.iter());
-        assert_eq!(live.kept_fresh.len(), KEPT_FRESH_MAX);
-        assert_eq!(live.beyond, 301 - KEPT_FRESH_MAX);
+        let cache = Cache::default();
+        let live = live_pull_requests(std::slice::from_ref(&card), sessions.iter(), &cache);
+        assert_eq!(live.kept_fresh.len(), cache.kept_fresh_max());
+        assert_eq!(live.beyond.len(), 301 - cache.kept_fresh_max());
         assert_eq!(live.kept_fresh.first(), Some(&pr(1000)));
+        assert!(live.mentions(&pr(1000)) && live.mentions(&pr(300)));
+        assert!(!live.mentions(&pr(301)));
     }
 
     // --- synthetic transcripts ---

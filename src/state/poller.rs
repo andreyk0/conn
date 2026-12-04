@@ -27,7 +27,7 @@ use tokio::sync::{Notify, RwLock, Semaphore, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant as Tick, MissedTickBehavior};
 
-use super::builder::{Inputs, build, live_pull_requests};
+use super::builder::{Inputs, LivePullRequests, build, live_pull_requests};
 use super::links::{DerivedMemo, LinkEnv};
 use super::notify::Notifier;
 use super::seen::{SEEN_FILE, SeenError, SeenStore, TicketMark};
@@ -318,7 +318,8 @@ impl Handle {
     }
 
     /// Asks for the pull request to be read again at the next refresh pass, whatever its
-    /// entry's age. A pull request that is on no card by then is forgotten.
+    /// entry's age, even one past the bound of those kept fresh. A pull request that no card
+    /// and no live session mentions by then is forgotten.
     pub fn request_refresh(&self, pr: PullRequestRef) {
         self.shared
             .refresh_requested
@@ -1459,10 +1460,14 @@ async fn refresh_pull_requests(
     // A supervisor loop: it ends when the Handle drops and aborts it.
     loop {
         ticker.tick().await;
-        let wanted: Vec<PullRequestRef> = {
+        let live = {
             let model = model.read().await;
-            live_pull_requests(&model.cards, model.sessions.iter().flat_map(|v| &v.links))
-                .kept_fresh
+            let cache = shared.gh.lock().unwrap_or_else(PoisonError::into_inner);
+            live_pull_requests(
+                &model.cards,
+                model.sessions.iter().flat_map(|v| &v.links),
+                &cache,
+            )
         };
         let now = Instant::now();
         let requested: HashSet<PullRequestRef> = {
@@ -1470,12 +1475,12 @@ async fn refresh_pull_requests(
                 .refresh_requested
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            requested.retain(|pr| wanted.contains(pr));
+            requested.retain(|pr| live.mentions(pr));
             requested.clone()
         };
         let due: Vec<PullRequestRef> = {
             let cache = shared.gh.lock().unwrap_or_else(PoisonError::into_inner);
-            due_now(wanted, &requested, &cache, now)
+            due_now(live, &requested, &cache, now)
         };
         shared
             .refresh_requested
@@ -1987,15 +1992,17 @@ async fn comments_pass(jira: &WorkItems, runner: &dyn CommandRunner, started: In
 /// The pull requests to ask `gh` about now: those the human asked to read again, and those
 /// whose entry is due.
 fn due_now(
-    wanted: Vec<PullRequestRef>,
+    live: LivePullRequests,
     requested: &HashSet<PullRequestRef>,
     cache: &Cache,
     now: Instant,
 ) -> Vec<PullRequestRef> {
-    wanted
+    let kept_fresh = live
+        .kept_fresh
         .into_iter()
-        .filter(|pr| requested.contains(pr) || cache.is_due(pr, now))
-        .collect()
+        .filter(|pr| requested.contains(pr) || cache.is_due(pr, now));
+    let asked_for = live.beyond.into_iter().filter(|pr| requested.contains(pr));
+    kept_fresh.chain(asked_for).collect()
 }
 
 #[cfg(test)]
@@ -2394,8 +2401,10 @@ mod tests {
     }
 
     /// A pull request whose entry is fresh is left alone unless the human asked for it again;
-    /// one never asked is always due, and a request is kept until a pass takes it.
-    /// Mutation: drop `requested.contains(pr)` from `due_now` (the forced row is missing), or
+    /// one never asked is always due, and a request is kept until a pass takes it. One past
+    /// the bound is read only when asked for.
+    /// Mutation: drop `requested.contains(pr)` from `due_now` (the forced row is missing);
+    /// leave the ones past the bound out of `due_now` (the asked-for one past it is missing);
     /// make `request_refresh` a no-op (the handle row is empty).
     #[tokio::test]
     async fn a_requested_pull_request_is_due_before_its_entry_is() {
@@ -2409,12 +2418,20 @@ mod tests {
         let mut cache = Cache::default();
         cache.record(&pr(42), Ok(crate::gh::Answer::Found(state)), read_at);
         let soon = at("2026-10-28T12:00:10Z");
-        let wanted = || vec![pr(42), pr(43)];
+        let wanted = || LivePullRequests {
+            kept_fresh: vec![pr(42), pr(43)],
+            beyond: vec![pr(44), pr(45)],
+        };
 
         let none = HashSet::new();
         assert_eq!(due_now(wanted(), &none, &cache, soon), [pr(43)]);
         let forced: HashSet<_> = [pr(42)].into();
         assert_eq!(due_now(wanted(), &forced, &cache, soon), [pr(42), pr(43)]);
+        let past_the_bound: HashSet<_> = [pr(45)].into();
+        assert_eq!(
+            due_now(wanted(), &past_the_bound, &cache, soon),
+            [pr(43), pr(45)]
+        );
 
         let scratch = Scratch::new("refresh-request");
         let handle = start_with(scratch.config(), Arc::new(FakeRunner::default())).unwrap();

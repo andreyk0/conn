@@ -1744,7 +1744,7 @@ async fn a_session_page_lists_its_pinned_answers_and_reads_them() {
     assert_has(
         &own,
         &format!(
-            r#"<section class="answers" id="answers" data-session="{}" data-read-through="{}"><h2>Questions &amp; answers (2)</h2><article class="answer unread"><div class="answer-head"><span class="tag new">new</span><strong>why two locks</strong>"#,
+            r#"<section class="answers" id="answers"><h2>Questions &amp; answers (2)</h2><form class="read-answers" hidden method="post" action="/seen"><input type="hidden" name="session" value="{}"><input type="hidden" name="answers" value="{}"></form><article class="answer unread"><div class="answer-head"><span class="tag new">new</span><strong>why two locks</strong>"#,
             sid(2),
             at(120)
         ),

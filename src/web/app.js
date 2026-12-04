@@ -202,25 +202,24 @@
   // One tab of the browser holds the site's build stream and tells the others: a browser keeps
   // at most six connections open to one host, and a stream per tab would leave none for the
   // tabs' own requests. The tab holding the `conn.events` lock is that one; when it closes or
-  // reloads, the lock passes to a waiting tab, which opens the stream again. EventSource
-  // reconnects by itself after the server restarts; the reload that follows brings the new
-  // launch's sign-in check with it.
+  // reloads, the lock passes to a waiting tab, which opens the stream again. A restarted conn
+  // has new tokens: the stream is refused until the browser is signed in to the new launch
+  // (see `listen`).
   if ('reload' in document.body.dataset) {
     let changed = false;
     const reloadIfChanged = () => {
       if (changed && reading() === null) location.reload();
     };
     const page = encodeURIComponent(location.pathname + location.search);
-    // A build announced while the page is still asking about the last one is asked about once
-    // the answer is in.
-    let asking = false;
-    let again = false;
+    // 'idle', 'asking', or 'queued': a build announced while the page is still asking about the
+    // last one is asked about once the answer is in.
+    let ask = 'idle';
     const check = async () => {
-      if (asking) {
-        again = true;
+      if (ask !== 'idle') {
+        ask = 'queued';
         return;
       }
-      asking = true;
+      ask = 'asking';
       try {
         const reply = await fetch('/fingerprint?page=' + page);
         if (!reply.ok) return;
@@ -235,24 +234,40 @@
       } catch (error) {
         // The server is away; the next build, or the ages reload, asks again.
       } finally {
-        asking = false;
-        if (again) {
-          again = false;
-          check();
-        }
+        const queued = ask === 'queued';
+        ask = 'idle';
+        if (queued) check();
       }
     };
     const builds = 'BroadcastChannel' in window ? new BroadcastChannel('conn.builds') : null;
     if (builds) builds.onmessage = check;
+    // Settles when the stream closes for good: EventSource retries a dropped connection by
+    // itself, but not a refused one, as after conn restarts with new tokens and this tab's
+    // cookie is the old launch's.
     const listen = () =>
-      new EventSource('/events').addEventListener('build', () => {
-        builds?.postMessage('build');
-        check();
+      new Promise((closed) => {
+        const events = new EventSource('/events');
+        events.addEventListener('build', () => {
+          builds?.postMessage('build');
+          check();
+        });
+        events.addEventListener('error', () => {
+          if (events.readyState === EventSource.CLOSED) closed();
+        });
       });
+    // A tab whose stream was refused lets the lock go and asks for it again after a while, at
+    // the back of the queue: the tabs take turns trying, and the first try after the browser
+    // is signed in to the new launch (the cookie is the browser's, not the tab's) holds.
+    const RELISTEN_MS = 10000;
+    const lead = () =>
+      navigator.locks
+        .request('conn.events', listen)
+        .then(() => setTimeout(lead, RELISTEN_MS));
     if (builds && navigator.locks) {
-      // Held until the tab goes away: the promise never settles.
-      navigator.locks.request('conn.events', () => new Promise(() => listen()));
+      lead();
     } else {
+      // No other tab to tell: this one listens for itself, and a refused stream stays closed
+      // until the page reloads.
       listen();
     }
     // A build between this page's rendering and its first announcement is not missed.
@@ -399,28 +414,27 @@
     }, 1500);
   });
 
-  // A session's page reads its new pinned answers once it is in view, never when it is only
-  // rendered: a tab nobody looks at reloads on every change and must not read anything. The
-  // mark is the one Done sends for answers alone; it only ever moves forward, so sending it
-  // twice is harmless and a failure is tried again the next time the page comes into view.
-  const unreadAnswers = document.querySelector('section.answers[data-read-through]');
-  if (unreadAnswers) {
+  // A session's page reads its new pinned answers once it is looked at, never when it is only
+  // rendered: a tab nobody looks at reloads on every change and must not read anything. Looked
+  // at is the tab shown in the window that has the focus; a window shown behind the terminal
+  // still counts as visible, so visible alone is not enough. The form holds the mark Done sends
+  // for answers alone; it only ever moves forward, so sending it twice is harmless and a
+  // failure is tried again the next time the page is looked at.
+  const readForm = document.querySelector('form.read-answers');
+  if (readForm) {
     let read = false;
     const readAnswers = async () => {
-      if (read || document.visibilityState !== 'visible') return;
+      if (read || document.visibilityState !== 'visible' || !document.hasFocus()) return;
       read = true;
       try {
-        const response = await fetch('/seen', {
+        const response = await fetch(readForm.action, {
           method: 'POST',
           credentials: 'same-origin',
           headers: {
             'X-Conn-Token': writeToken,
             'Content-Type': 'application/x-www-form-urlencoded',
           },
-          body: new URLSearchParams({
-            session: unreadAnswers.dataset.session,
-            answers: unreadAnswers.dataset.readThrough,
-          }),
+          body: new URLSearchParams(new FormData(readForm)),
         });
         if (!response.ok) {
           read = false;
@@ -432,6 +446,7 @@
     };
     readAnswers();
     document.addEventListener('visibilitychange', readAnswers);
+    window.addEventListener('focus', readAnswers);
   }
 
   // A local HTML file: a page cannot link to file://, so its path is a button that asks the
@@ -491,7 +506,8 @@
   // The card last clicked is outlined, so coming back from its terminal finds it again, and
   // shows its long body whole while every other card's is cut (the stylesheet's `.clip`). It
   // is kept per tab across the page's reloads; storage that is blocked only loses the outline
-  // and the unfolding.
+  // and the unfolding. It follows the session, not the card (unlike the held card below): the
+  // human is working with that session, and its next turn is what they come back to read.
   const ACTIVE_KEY = 'conn.inbox.active';
   const markActive = (id) => {
     for (const card of document.querySelectorAll('article.card.active')) {

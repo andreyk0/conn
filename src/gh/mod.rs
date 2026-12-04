@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::types::Link;
 use crate::util::runner::{CommandRunner, ToolError, run_tool};
 
-pub use cache::{Cache, Failed, KEPT_FRESH_MAX, Observed, Reading};
+pub use cache::{Cache, Failed, Observed, Reading};
 pub use state::{Checks, PrLifecycle, PrState, Readiness, ReviewDecision, parse_pr_state};
 
 const GH: &str = "gh";

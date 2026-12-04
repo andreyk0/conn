@@ -193,12 +193,16 @@ mark:
   event stream (`GET /events`) that says only the build time. One tab per browser holds it (a
   Web Lock) and passes each build to the others (a `BroadcastChannel`): a browser keeps at most
   six HTTP/1.1 connections to a host, and a stream per tab would starve the tabs' own requests.
+  A holder whose stream is refused (conn restarted with new tokens) lets the lock go and queues
+  for it again; the tabs take turns, and the first try after the browser is signed in to the
+  new launch holds.
   On each build a page asks `GET /fingerprint?page=<the page's path>` for the build time and a
   fingerprint of the page rendered with every clock held to one instant, and asks once on load
   for a build it may have missed. The page carries its own fingerprint and reloads when the
   answer differs, so a build that changed only times does not reload it. What depends on the
   clock alone (ages, a deferred check falling due) moves on a reload about once a minute. Asking
-  for a fingerprint counts as viewing the page, as each reload did.
+  for a fingerprint counts as viewing the page, as a reload does: viewed means open in a tab,
+  looked at or not.
 - **An empty inbox says so**: "Nothing needs you.", under the same calm rule as every page.
 
 ## What a session is doing
@@ -565,7 +569,8 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
     leave the automatic save.
   - `gh pr view` for pull-request states, two at a time and only those that are due: at most
     128 kept fresh, the pending cards' first, half of what the cache remembers so a wanted
-    one is never pushed out to make room; any past that are counted on the health page.
+    one is never pushed out to make room; any past that are counted on the health page and
+    read only when the human asks (↻).
   - `acli jira workitem search` for the work items, when the list is ten minutes old or the human
     asks; while a page was viewed in the last hour, one at a time and at most every ten minutes
     each, `acli jira workitem search` for the work items with a blocking link,

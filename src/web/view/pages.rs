@@ -14,7 +14,7 @@ use crate::model::{
     SessionView, SourceState,
 };
 use crate::types::{SessionId, TurnEnd};
-use crate::web::route::Page;
+use crate::web::route::{Page, PostRoute};
 
 /// The most dormant sessions the page lists; the rest are counted, not drawn.
 const DORMANT_SHOWN_MAX: usize = 500;
@@ -195,11 +195,10 @@ pub(super) fn dormant(ctx: &Ctx<'_>) -> Markup {
 // --- one session ---
 
 /// The answers the session pinned (`conn answer`), newest first: the session's words for the
-/// question, the human's prompt it answered, and the answer; the ones this view is the first
-/// to show are marked new. Nothing when it pinned none.
-/// The session's pinned answers, newest first. While the newest is unread the section says
-/// through when, and the page script marks them read once the page is in view: a page rendered
-/// in a tab nobody looks at (an event stream's reload) reads nothing.
+/// question, the human's prompt it answered, and the answer; the unread ones are marked new.
+/// Nothing when it pinned none. While the newest is unread the section says through when, and
+/// the page script marks them read once the page is looked at: a page rendered in a tab nobody
+/// looks at (the reload after a build) reads nothing.
 fn answers(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
     let unread_through = view
         .answers
@@ -208,10 +207,15 @@ fn answers(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
         .map(|answer| answer.at.to_string());
     html! {
         @if !view.answers.is_empty() {
-            section.answers id="answers"
-                data-session=[unread_through.as_ref().map(|_| view.session.id.to_string())]
-                data-read-through=[unread_through] {
+            section.answers id="answers" {
                 h2 { "Questions & answers (" (view.answers.len()) ")" }
+                @if let Some(through) = &unread_through {
+                    // Sent by the page script, never by a button.
+                    form.read-answers hidden method="post" action=(PostRoute::Seen.path()) {
+                        input type="hidden" name="session" value=(view.session.id.as_str());
+                        input type="hidden" name="answers" value=(through);
+                    }
+                }
                 @for answer in &view.answers {
                     article class={ "answer" @if answer.read == AnswerRead::Unread { " unread" } } {
                         div.answer-head {
@@ -297,7 +301,7 @@ pub(super) fn health(ctx: &Ctx<'_>) -> Markup {
             (count_row("pull requests stale", &health.gh.stale.to_string(), health.gh.stale > 0))
             (count_row("pull requests failed", &health.gh.failed.to_string(), health.gh.failed > 0))
             (count_row("pull requests not asked yet", &health.gh.unread.to_string(), false))
-            (count_row("pull requests past the bound, not read again", &health.gh.beyond.to_string(), health.gh.beyond > 0))
+            (count_row("pull requests past the bound, read only when asked", &health.gh.beyond.to_string(), health.gh.beyond > 0))
             (source_row(ctx, "seen.json", &health.seen, ""))
             @match &health.work_items {
                 Some(state) => (source_row(ctx, "Jira work items (acli)", state, "")),
