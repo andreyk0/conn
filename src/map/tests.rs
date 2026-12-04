@@ -271,7 +271,6 @@ fn an_anchor_carries_where_its_ticket_or_pull_request_stands() {
             answer: Answer::Found(failing),
             read_at: secs(0),
         },
-        age: crate::types::Age::from_secs(0),
         failure: None,
     };
     let work_items = WorkItemsView::Listed {

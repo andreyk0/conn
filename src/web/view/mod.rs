@@ -37,11 +37,52 @@ use crate::types::{Instant, LinkTargets, LocalFile, SessionId};
 use crate::util::redact::Redacted;
 use fmt::ago;
 
+/// The times a page is drawn against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Clock {
+    /// The page as it is sent: ages counted to `now`, the model's build time as it is, and
+    /// the fingerprint of the same page drawn [`Clock::Held`].
+    Live {
+        now: Instant,
+        fingerprint: Option<Fingerprint>,
+    },
+    /// The page as its fingerprint reads it: every time it would count from held at one
+    /// instant, so two models that differ only in when they were built draw the same, and
+    /// what changes it is what the page shows. An age that crosses a minute does not count;
+    /// the page's slow reload catches that up.
+    Held,
+}
+
+/// A digest of a page drawn [`Clock::Held`]: equal for two models exactly when the page would
+/// show the same thing. Stable within one launch of the server, which is all a page needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Fingerprint(u64);
+
+impl Fingerprint {
+    pub(super) fn of(page: &Markup) -> Self {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        page.0.hash(&mut hasher);
+        Self(hasher.finish())
+    }
+}
+
+impl std::fmt::Display for Fingerprint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+
 /// What a page is rendered from.
 pub(super) struct Ctx<'a> {
     pub model: &'a Model,
     /// When the page is viewed, for every "n min ago".
     pub now: Instant,
+    /// When the model was built, as the page says it.
+    pub built: Instant,
+    /// What the page shows, held to one instant: the page carries it, and the event stream
+    /// says when it no longer matches. `None` while the fingerprint itself is drawn.
+    pub fingerprint: Option<Fingerprint>,
     pub zone: &'a TimeZone,
     pub extractor: &'a Extractor,
     pub targets: &'a LinkTargets,
@@ -57,16 +98,22 @@ pub(super) struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     pub(super) const fn new(
         model: &'a Model,
-        now: Instant,
+        clock: Clock,
         zone: &'a TimeZone,
         extractor: &'a Extractor,
         targets: &'a LinkTargets,
         default_owner: Option<&'a str>,
         write_token: &'a Token<Write>,
     ) -> Self {
+        let (now, built, fingerprint) = match clock {
+            Clock::Live { now, fingerprint } => (now, model.generated_at, fingerprint),
+            Clock::Held => (Instant::UNIX_EPOCH, Instant::UNIX_EPOCH, None),
+        };
         Self {
             model,
             now,
+            built,
+            fingerprint,
             zone,
             extractor,
             targets,
@@ -251,7 +298,8 @@ fn layout(ctx: &Ctx<'_>, current: Nav, title: &str, body: &Markup) -> Markup {
         (DOCTYPE)
         html lang="en" {
             (head(ctx, title))
-            body data-write-token=(ctx.write_token.as_str()) data-reload {
+            body data-write-token=(ctx.write_token.as_str()) data-reload
+                data-fingerprint=[ctx.fingerprint.map(|print| print.to_string())] {
                 (header(ctx, current))
                 main {
                     div #flash.flash role="status" hidden {}
@@ -314,7 +362,7 @@ fn file_dialog() -> Markup {
 
 fn header(ctx: &Ctx<'_>, current: Nav) -> Markup {
     let model = ctx.model;
-    let age = secs_since(model.generated_at, ctx.now);
+    let age = secs_since(ctx.built, ctx.now);
     let problems = problems(model);
     let unseen = model.inbox_count();
     let due = match &model.followups {
@@ -339,10 +387,10 @@ fn header(ctx: &Ctx<'_>, current: Nav) -> Markup {
                     // past it, red while "hold" is ticked. The script keeps it current from
                     // `data-generated-at`, so a page that has not reloaded shows its real age;
                     // the age and any reason the page is not reloading are its title.
-                    @let age_text = format!("as of {}", ago(model.generated_at, ctx.now));
+                    @let age_text = format!("as of {}", ago(ctx.built, ctx.now));
                     span #freshness
                         class={ "dot " @if age > STALE_AFTER_SECS { "stale" } @else { "fresh" } }
-                        data-generated-at=(model.generated_at.as_millisecond())
+                        data-generated-at=(ctx.built.as_millisecond())
                         data-fresh-secs=(STALE_AFTER_SECS)
                         role="img"
                         title=(age_text)

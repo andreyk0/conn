@@ -1,4 +1,4 @@
-//! The last answers `gh` gave, with the age that lets a card show a stale value as stale.
+//! The last answers `gh` gave, with the read time that lets a card show a stale value as stale.
 //!
 //! A failed read never erases the last good value and never passes for one: the entry
 //! keeps both, and [`Reading`] hands both to the renderer. Time is passed in, so the
@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use jiff::SignedDuration;
 
 use super::{Answer, GhError, PullRequestRef};
-use crate::types::{Age, Instant};
+use crate::types::Instant;
 
 /// How long an answer, good or not, is served before it is asked for again.
 const DEFAULT_TTL: SignedDuration = SignedDuration::from_secs(120);
@@ -42,10 +42,10 @@ pub enum Reading {
     /// Never asked.
     Unread,
     /// A good answer; if a later attempt failed, that failure is `failure` and is shown
-    /// beside the value, whose age is how stale it is.
+    /// beside the value, whose read time says how stale it is. The age is the viewer's to
+    /// count, so a reading that has not changed is the same reading on every build.
     Value {
         observed: Observed,
-        age: Age,
         failure: Option<Failed>,
     },
     /// Asked, and no attempt has succeeded.
@@ -136,7 +136,7 @@ impl Cache {
         }
     }
 
-    pub fn reading(&self, pr: &PullRequestRef, now: Instant) -> Reading {
+    pub fn reading(&self, pr: &PullRequestRef) -> Reading {
         match self.entries.get(pr) {
             // `record` always sets one of the two, so an empty entry is never stored.
             None
@@ -148,7 +148,6 @@ impl Cache {
                 good: Some(observed),
                 failure,
             }) => Reading::Value {
-                age: Age::between(observed.read_at, now),
                 observed: observed.clone(),
                 failure: failure.clone(),
             },
@@ -202,25 +201,20 @@ mod tests {
     #[test]
     fn nothing_recorded_is_unread_and_due() {
         let cache = Cache::default();
-        assert!(matches!(cache.reading(&pr(), t(0)), Reading::Unread));
+        assert!(matches!(cache.reading(&pr()), Reading::Unread));
         assert!(cache.is_due(&pr(), t(0)));
     }
 
     #[test]
-    fn a_good_answer_is_served_with_its_age_until_the_ttl_passes() {
+    fn a_good_answer_is_served_with_its_read_time_until_the_ttl_passes() {
         let cache = cache_with_good_at_t0();
         assert!(!cache.is_due(&pr(), t(119)));
         assert!(cache.is_due(&pr(), t(120)));
-        let Reading::Value {
-            observed,
-            age,
-            failure,
-        } = cache.reading(&pr(), t(300))
-        else {
+        let Reading::Value { observed, failure } = cache.reading(&pr()) else {
             panic!("a recorded good answer reads as a value");
         };
         assert_eq!(observed.answer, found());
-        assert_eq!(age, Age::Minutes(5));
+        assert_eq!(observed.read_at, t(0));
         assert!(failure.is_none());
     }
 
@@ -230,14 +224,12 @@ mod tests {
         cache.record(&pr(), Err(timeout()), t(130));
         let Reading::Value {
             observed,
-            age,
             failure: Some(failed),
-        } = cache.reading(&pr(), t(140))
+        } = cache.reading(&pr())
         else {
             panic!("the good answer survives a failed refresh, with the failure");
         };
         assert_eq!(observed.read_at, t(0));
-        assert_eq!(age, Age::Minutes(2));
         assert!(matches!(
             failed.error,
             GhError::Tool(ToolError::TimedOut { .. })
@@ -259,7 +251,7 @@ mod tests {
         cache.record(&pr(), Ok(Answer::NotFound), t(130));
         let Reading::Value {
             observed, failure, ..
-        } = cache.reading(&pr(), t(131))
+        } = cache.reading(&pr())
         else {
             panic!("an answer reads as a value");
         };
@@ -275,7 +267,7 @@ mod tests {
         cache.record(&pr(), Ok(found()), t(260));
         let Reading::Value {
             observed, failure, ..
-        } = cache.reading(&pr(), t(261))
+        } = cache.reading(&pr())
         else {
             panic!("a recorded good answer reads as a value");
         };
@@ -287,7 +279,7 @@ mod tests {
     fn a_failure_with_no_good_answer_is_a_failure_not_a_blank() {
         let mut cache = Cache::default();
         cache.record(&pr(), Err(GhError::AuthRequired), t(0));
-        let Reading::Failure(failed) = cache.reading(&pr(), t(5)) else {
+        let Reading::Failure(failed) = cache.reading(&pr()) else {
             panic!("only a failure was recorded");
         };
         assert!(matches!(failed.error, GhError::AuthRequired));
@@ -312,16 +304,13 @@ mod tests {
         // Refreshing 1 makes 2 the oldest attempt.
         cache.record(&pr_number(1), Err(timeout()), t(30));
         cache.record(&pr_number(3), Ok(found()), t(40));
+        assert!(matches!(cache.reading(&pr_number(2)), Reading::Unread));
         assert!(matches!(
-            cache.reading(&pr_number(2), t(41)),
-            Reading::Unread
-        ));
-        assert!(matches!(
-            cache.reading(&pr_number(1), t(41)),
+            cache.reading(&pr_number(1)),
             Reading::Value { .. }
         ));
         assert!(matches!(
-            cache.reading(&pr_number(3), t(41)),
+            cache.reading(&pr_number(3)),
             Reading::Value { .. }
         ));
         assert_eq!(cache.entries.len(), 2);
@@ -331,6 +320,6 @@ mod tests {
     fn entries_are_per_pull_request() {
         let cache = cache_with_good_at_t0();
         let other = PullRequestRef::new("example-org", "example-repo", 43).unwrap();
-        assert!(matches!(cache.reading(&other, t(1)), Reading::Unread));
+        assert!(matches!(cache.reading(&other), Reading::Unread));
     }
 }

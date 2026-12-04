@@ -11,6 +11,8 @@ publish = false
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "form", "json"] }
 clap = { version = "4.6", features = ["derive"] }
+# A page's event stream is a stream of the model's builds; axum already depends on it.
+futures-util = { version = "0.3", default-features = false }
 # The per-launch token comes from the operating system's random source.
 getrandom = "0.4"
 jiff = { version = "0.2", features = ["serde"] }

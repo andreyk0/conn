@@ -268,7 +268,7 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound>
 pub(super) fn health(ctx: &Ctx<'_>) -> Markup {
     let health = &ctx.model.health;
     html! {
-        p.muted { "Model built " (clock(ctx.zone, ctx.model.generated_at)) " (" (ago(ctx.model.generated_at, ctx.now)) ")." }
+        p.muted { "Model built " (clock(ctx.zone, ctx.built)) " (" (ago(ctx.built, ctx.now)) ")." }
         table {
             tr { th { "Source" } th { "State" } th { "When" } th { "Detail" } }
             (source_row(ctx, "listing (claude agents)", &health.listing, ""))

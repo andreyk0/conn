@@ -381,10 +381,9 @@ pub(super) fn pr_age(reading: &Reading, now: Instant) -> Option<String> {
     match reading {
         Reading::Unread | Reading::Value { failure: None, .. } => None,
         Reading::Value {
-            age,
+            observed,
             failure: Some(_),
-            ..
-        } => Some(format!("{age} old")),
+        } => Some(format!("{} old", Age::between(observed.read_at, now))),
         Reading::Failure(failed) => Some(ago(failed.at, now)),
     }
 }
@@ -394,11 +393,8 @@ pub(super) fn pr_age(reading: &Reading, now: Instant) -> Option<String> {
 pub(super) fn pr_reading_text(reading: &Reading, now: Instant) -> String {
     match reading {
         Reading::Unread => "not read yet".to_owned(),
-        Reading::Value {
-            observed,
-            age,
-            failure,
-        } => {
+        Reading::Value { observed, failure } => {
+            let age = Age::between(observed.read_at, now);
             let answer = match &observed.answer {
                 Answer::Found(state) => {
                     let lifecycle = match state.state {

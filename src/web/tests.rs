@@ -35,9 +35,9 @@ use crate::model::{
 use crate::state::{self, Handle};
 use crate::testutil::{Scratch, ago as at, session_id as sid};
 use crate::types::{
-    Activity, Age, AskUserQuestion, AssistantText, BackgroundTasks, Instant, JiraKey, JiraPrefix,
-    Link, ListingStatus, MultiSelect, PendingCard, Question, QuestionOption, ResumeCommand,
-    SafeUrl, Session, SessionKind, TurnEnd, TurnTrigger, WaitingFor,
+    Activity, AskUserQuestion, AssistantText, BackgroundTasks, Instant, JiraKey, JiraPrefix, Link,
+    ListingStatus, MultiSelect, PendingCard, Question, QuestionOption, ResumeCommand, SafeUrl,
+    Session, SessionKind, TurnEnd, TurnTrigger, WaitingFor,
 };
 use crate::util::redact::Redacted;
 use crate::util::runner::{Exit, FakeRunner, Output, ToolError};
@@ -110,7 +110,6 @@ fn good_reading(failure: Option<Failed>) -> Reading {
             answer: Answer::Found(pr_state()),
             read_at: at(180),
         },
-        age: Age::from_secs(180),
         failure,
     }
 }
@@ -285,7 +284,6 @@ fn fixture() -> Model {
                     answer: Answer::NotFound,
                     read_at: at(180),
                 },
-                age: Age::from_secs(180),
                 failure: None,
             }),
         ),
@@ -908,7 +906,7 @@ async fn the_inbox_renders_every_kind_of_card_and_escapes_and_redacts() {
     assert_lacks(&reply, "Not everything was read");
     assert_has(
         &reply,
-        r#"<body data-write-token="wtk-fedcba9876543210" data-reload>"#,
+        r#"<body data-write-token="wtk-fedcba9876543210" data-reload data-fingerprint=""#,
     );
     assert_lacks(&reply, READ_TOKEN);
     // Cards in the model's order; the one marked done is not drawn, only counted.
@@ -1256,6 +1254,115 @@ async fn an_empty_inbox_is_calm_only_if_everything_was_read() {
         r#"<div class="healthline">Not everything was read: listing (failed), transcript scan (3 of 12 read). <a href="/health">Details on the health page.</a></div>"#,
     );
     assert_has(&reply, r#"title="as of 16 s ago""#);
+}
+
+/// The fingerprint a page carries on its `<body>`.
+fn shown_fingerprint(reply: &Reply) -> String {
+    let (_, rest) = reply
+        .body
+        .split_once(r#"data-fingerprint=""#)
+        .unwrap_or_else(|| panic!("no fingerprint in:\n{}", reply.body));
+    rest.split('"').next().unwrap().to_owned()
+}
+
+/// The first event of `page`'s stream: its headers, and the event as sent. The stream does
+/// not end, so only its first frame is read.
+async fn first_event(site: &Site, page: &str) -> (HeaderMap, String) {
+    use futures_util::StreamExt;
+    let path = format!(
+        "/events?page={}",
+        page.replace('/', "%2F").replace('?', "%3F")
+    );
+    let request = Request::builder()
+        .uri(path)
+        .header(HOST.0, HOST.1)
+        .header(COOKIE.0, COOKIE.1)
+        .body(Body::empty())
+        .unwrap();
+    let response = site.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (parts, body) = response.into_parts();
+    let frame = tokio::time::timeout(Duration::from_secs(10), body.into_data_stream().next())
+        .await
+        .expect("no event in ten seconds")
+        .unwrap()
+        .unwrap();
+    (parts.headers, String::from_utf8(frame.to_vec()).unwrap())
+}
+
+/// A page carries the fingerprint of what it shows, and its event stream says the same
+/// fingerprint at once, with the model's build time; a session's stream says `null` once the
+/// session is gone.
+/// Mutation, each ran red: leave `data-fingerprint` off the body; send the event's `built` as
+/// the clock's now.
+#[tokio::test]
+async fn a_page_and_its_event_stream_agree_on_the_fingerprint() {
+    let site = fixture_site("events").await;
+    let reply = page(&site, "/sessions").await;
+    let shown = shown_fingerprint(&reply);
+    assert_eq!(shown.len(), 16, "{shown}");
+    let (headers, event) = first_event(&site, "/sessions").await;
+    assert_eq!(headers["content-type"], "text/event-stream");
+    let built = fixture().generated_at.as_millisecond();
+    assert_eq!(
+        event,
+        format!("event: model\ndata: {{\"built\":{built},\"fingerprint\":\"{shown}\"}}\n\n")
+    );
+
+    let (_, gone) = first_event(&site, "/sessions/00000000-0000-4000-8000-0000000000ff").await;
+    assert!(gone.contains(r#""fingerprint":null"#), "{gone}");
+}
+
+/// Every pull request read again at `at`, with the answer it had: what the poller does to a
+/// reading past its TTL.
+fn read_again(links: &mut [LinkView], at: Instant) {
+    for reading in links.iter_mut().filter_map(|link| link.pr.as_mut()) {
+        match reading {
+            Reading::Value { observed, failure } => {
+                observed.read_at = at;
+                if let Some(failed) = failure {
+                    failed.at = at;
+                }
+            }
+            Reading::Failure(failed) => failed.at = at,
+            Reading::Unread => {}
+        }
+    }
+}
+
+/// The fingerprint is what the page shows, not when: a model built later, whose pull
+/// requests were read again with the same answers, keeps it, so an open page does not reload
+/// on every build, and a model that shows something new changes it.
+/// Mutation, each ran red: hold the clock at the model's build time instead of a fixed
+/// instant (the later build changes it); store a reading's age in the model again, counted
+/// at build time (the read-again chips change it); fingerprint a constant (the new card
+/// does not change it).
+#[tokio::test]
+async fn the_fingerprint_moves_with_what_the_page_shows_and_not_with_time() {
+    let first = fixture_site("print-first").await;
+    let mut later = fixture();
+    later.generated_at = at(30);
+    for card in &mut later.cards {
+        read_again(&mut card.links, at(30));
+    }
+    for session in &mut later.sessions {
+        read_again(&mut session.links, at(30));
+    }
+    let later = site("print-later", later, Vec::new()).await;
+    let mut fewer = fixture();
+    fewer.cards.pop();
+    let fewer = site("print-fewer", fewer, Vec::new()).await;
+    for path in ["/", "/sessions", "/health"] {
+        let shown = shown_fingerprint(&page(&first, path).await);
+        assert_eq!(
+            shown,
+            shown_fingerprint(&page(&later, path).await),
+            "{path}"
+        );
+        if path == "/" {
+            assert_ne!(shown, shown_fingerprint(&page(&fewer, path).await));
+        }
+    }
 }
 
 /// The Sessions page is one list of cards in the model's order, ungrouped, with what the
@@ -2340,7 +2447,6 @@ async fn a_chip_says_which_session_owns_its_ticket() {
             }),
             read_at: at(180),
         },
-        age: Age::from_secs(180),
         failure: None,
     };
     let links = vec![

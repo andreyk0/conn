@@ -164,8 +164,13 @@ card appeared. A card marked done leaves the inbox and stays on the Sessions pag
 next turn end or wait is a new card, back in the inbox.
 
 The tab's icon, an orange "c", carries a blue dot while the inbox holds anything, so a pinned tab
-that shows only its icon still says whether something waits (a hidden tab reloads about once a
-minute, so the dot can lag that much).
+that shows only its icon still says whether something waits.
+
+Every page follows the model live: conn rebuilds it every two seconds, and an open page hears of
+each build over a server-sent event stream (`/events`). The page reloads as soon as what it would
+show has changed and nothing you are doing would be lost (typing, an expanded card, "hold"), so a
+new card, and the icon's dot, arrive within a couple of seconds, in a hidden tab too. The ages it
+prints ("3 min ago") move on a slower reload, about once a minute.
 
 An empty inbox says "Nothing needs you." only when every source was read and every session
 could be classified. Otherwise it says what was not read, and a session whose state could not be

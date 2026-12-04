@@ -145,7 +145,7 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
     )
     .unwrap_or(u32::MAX);
     let prs = live_pull_requests(sessions.iter().flat_map(|v| &v.links), &cards);
-    let gh = gh_health(&prs, inputs.gh, inputs.now);
+    let gh = gh_health(&prs, inputs.gh);
     let coordination = coordination(inputs);
     let work_items = work_items(inputs, &sessions, &dormant, &coordination);
     let map = map::build(&map::Sources {
@@ -406,10 +406,10 @@ pub fn live_pull_requests<'l>(
 }
 
 /// How current the states of those pull requests are.
-fn gh_health(prs: &[PullRequestRef], cache: &Cache, now: Instant) -> GhHealth {
+fn gh_health(prs: &[PullRequestRef], cache: &Cache) -> GhHealth {
     let mut health = GhHealth::default();
     for pr in prs {
-        match cache.reading(pr, now) {
+        match cache.reading(pr) {
             Reading::Unread => health.unread += 1,
             Reading::Value {
                 observed,
@@ -849,7 +849,7 @@ fn link_views(extracted: &Extracted, inputs: &Inputs<'_>, unrenderable: &mut u32
         .iter()
         .filter_map(|link| match link.url(inputs.links.targets) {
             Ok(url) => Some(LinkView {
-                pr: pull_request_of(link).map(|pr| inputs.gh.reading(&pr, inputs.now)),
+                pr: pull_request_of(link).map(|pr| inputs.gh.reading(&pr)),
                 link: link.clone(),
                 url,
             }),
@@ -1153,7 +1153,7 @@ mod tests {
         cache.record(&pr(43), Ok(Answer::NotFound), now);
         cache.record(&pr(44), Err(GhError::AuthRequired), now);
         assert_eq!(
-            gh_health(&[pr(42), pr(43), pr(44), pr(45)], &cache, now),
+            gh_health(&[pr(42), pr(43), pr(44), pr(45)], &cache),
             GhHealth {
                 fresh: 1,
                 not_found: 1,
@@ -2483,7 +2483,6 @@ mod tests {
                 items: vec![item],
                 read_at: at(NOW),
             },
-            age: crate::types::Age::from_secs(0),
             failure: None,
         };
         let model = world.model();

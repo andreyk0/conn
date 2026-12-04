@@ -266,6 +266,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "futures-util",
  "getrandom",
  "insta",
  "jiff",

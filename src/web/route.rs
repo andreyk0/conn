@@ -118,6 +118,9 @@ pub enum Route {
     Post(PostRoute),
     /// A local markdown file, rendered; whether it may be shown is decided when it is read.
     File(LocalFile),
+    /// The stream that tells an open page about each build of the model, and what the page
+    /// would now show.
+    Events(Page),
 }
 
 /// Why a path and method are not a [`Route`].
@@ -139,6 +142,7 @@ const SCRIPT_PATH: &str = "/static/app.js";
 const ICON_PATH: &str = "/static/icon.svg";
 const ICON_WAITING_PATH: &str = "/static/icon-waiting.svg";
 const FILE_PATH: &str = "/file";
+const EVENTS_PATH: &str = "/events";
 
 /// The `href` of a local file's page: its path, percent-encoded, in `path`.
 pub fn file_href(file: &LocalFile) -> String {
@@ -195,6 +199,7 @@ impl Route {
             ICON_PATH => Ok(Self::Asset(Asset::Icon(TabIcon::Calm))),
             ICON_WAITING_PATH => Ok(Self::Asset(Asset::Icon(TabIcon::Waiting))),
             FILE_PATH => Ok(Self::File(file_param(query)?)),
+            EVENTS_PATH => Ok(Self::Events(events_param(query)?)),
             _ => {
                 if let Some(raw) = path.strip_prefix("/sessions/") {
                     let id = SessionId::parse(raw).map_err(|e| RouteError::BadParameter {
@@ -234,6 +239,31 @@ fn search_query(query: Option<&str>) -> Result<Option<Query>, RouteError> {
         Ok(query) => Ok(Some(query)),
         Err(QueryError::Blank) => Ok(None),
         Err(error @ QueryError::TooLong { .. }) => Err(bad(error.to_string())),
+    }
+}
+
+/// The page an event stream is for: `page`, a page's own path and query as the browser has
+/// it (`/search?q=x`). Anything that is not a page is refused.
+fn events_param(query: Option<&str>) -> Result<Page, RouteError> {
+    let bad = |problem: String| RouteError::BadParameter {
+        field: "page",
+        problem,
+    };
+    let pairs: Vec<(String, String)> =
+        serde_urlencoded::from_str(query.unwrap_or_default()).map_err(|e| bad(e.to_string()))?;
+    let (_, text) = pairs
+        .into_iter()
+        .find(|(name, _)| name == "page")
+        .ok_or_else(|| bad("missing".to_owned()))?;
+    let (path, page_query) = match text.split_once('?') {
+        Some((path, page_query)) => (path, Some(page_query)),
+        None => (text.as_str(), None),
+    };
+    match Route::resolve_get(path, page_query)? {
+        Route::Page(page) => Ok(page),
+        Route::Asset(_) | Route::Post(_) | Route::File(_) | Route::Events(_) => {
+            Err(bad(format!("{path} is not a page")))
+        }
     }
 }
 
@@ -374,6 +404,35 @@ mod tests {
             Route::resolve(&Method::POST, "/nope", None),
             Err(RouteError::NotFound)
         );
+    }
+
+    /// An event stream is for a page, named by its own path and query; an asset, a file, a
+    /// change or another stream is not one.
+    /// Mutation: accept every route in `events_param` (the asset resolves), or drop the split
+    /// at `?` (the search page loses its query).
+    #[test]
+    fn an_event_stream_is_for_a_page_only() {
+        assert_eq!(
+            get("/events?page=%2Fsessions"),
+            Ok(Route::Events(Page::Sessions))
+        );
+        assert_eq!(
+            get("/events?page=%2Fsearch%3Fq%3Dbuild"),
+            Ok(Route::Events(Page::Search(Some(query("build")))))
+        );
+        for refused in [
+            "/events",
+            "/events?page=%2Fstatic%2Fapp.js",
+            "/events?page=%2Fevents%3Fpage%3D%252F",
+            "/events?page=%2Fsessions%2Fnot-an-id",
+        ] {
+            assert!(
+                matches!(get(refused), Err(RouteError::BadParameter { .. })),
+                "{refused}: {:?}",
+                get(refused)
+            );
+        }
+        assert_eq!(get("/events?page=%2Fnope"), Err(RouteError::NotFound));
     }
 
     /// Mutation: skip `SessionId::parse`.

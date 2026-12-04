@@ -21,6 +21,8 @@
 //! `/map`, `/owners`, `/work-items`, `/followups`, `/pam`, `/search?q=<text>` (a GET, so a search can be bookmarked;
 //! `q` is at most 200 characters), `/health`, `/file?path=<absolute .md path>`; files:
 //! `/static/style.css`, `/static/app.js`, `/static/icon.svg`, `/static/icon-waiting.svg`;
+//! a page's event stream: `GET /events?page=<the page's path and query>`, server-sent `model`
+//! events `{"built": <ms>, "fingerprint": <hex or null>}` against the page's `data-fingerprint`;
 //! changes, all POST with a form body: the paths of [`route::PostRoute`], each carrying the
 //! write token read from the page's `data-write-token` in the `X-Conn-Token` header. The
 //! sign-in is `GET /?t=<read token>`, answered with the cookie
@@ -45,6 +47,7 @@ use axum::http::header::{
     CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, LOCATION, SET_COOKIE,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use jiff::tz::TimeZone;
 use tokio::net::TcpListener;
@@ -60,7 +63,7 @@ use crate::saves::SavesError;
 use crate::state::{Handle, SaveNowError};
 use crate::types::{Instant, LinkTargets, LocalFile};
 use crate::util::runner::CommandRunner;
-use view::{Ctx, NotFound};
+use view::{Clock, Ctx, Fingerprint, NotFound};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WebError {
@@ -236,6 +239,7 @@ async fn respond(
                 Ok(Route::Asset(asset)) => serve_asset(asset),
                 Ok(Route::Post(route)) => change(app, route, headers, body).await,
                 Ok(Route::File(file)) => show_file(app, file).await,
+                Ok(Route::Events(page)) => events(app, page),
                 Err(error) => route_error(&error),
             }
         }
@@ -264,10 +268,10 @@ fn sign_in(token: &Token<Read>) -> Response {
     response
 }
 
-fn ctx<'a>(app: &'a App, model: &'a Model) -> Ctx<'a> {
+fn ctx<'a>(app: &'a App, model: &'a Model, clock: Clock) -> Ctx<'a> {
     Ctx::new(
         model,
-        (app.inner.clock)(),
+        clock,
         &app.inner.zone,
         &app.inner.extractor,
         &app.inner.targets,
@@ -276,13 +280,78 @@ fn ctx<'a>(app: &'a App, model: &'a Model) -> Ctx<'a> {
     )
 }
 
-async fn render_page(app: &App, page: &route::Page) -> Response {
+/// The page as it is sent: ages counted to the server's clock, carrying the fingerprint the
+/// event stream compares with.
+fn live_ctx<'a>(app: &'a App, model: &'a Model, page: &route::Page) -> Ctx<'a> {
+    let clock = Clock::Live {
+        now: (app.inner.clock)(),
+        fingerprint: fingerprint(app, model, page),
+    };
+    ctx(app, model, clock)
+}
+
+/// What `page` shows of `model`, every time held still; `None` for a page that is not there.
+fn fingerprint(app: &App, model: &Model, page: &route::Page) -> Option<Fingerprint> {
+    view::render(&ctx(app, model, Clock::Held), page)
+        .ok()
+        .map(|markup| Fingerprint::of(&markup))
+}
+
+/// Someone is looking at `page`: what reads only while a page is viewed keeps reading.
+fn viewed(app: &App, page: &route::Page) {
     app.inner.handle.page_viewed();
     if *page == route::Page::Pam {
         app.inner.handle.pam_viewed();
     }
+}
+
+/// The event stream of an open page: a `model` event at once and one after each build of the
+/// model, each carrying the build's time and the page's fingerprint. The page reloads when the
+/// fingerprint is not its own and keeps its freshness from the time. While the stream is open
+/// the page counts as viewed, as each reload counted it before.
+fn events(app: &App, page: route::Page) -> Response {
+    let start = (app.clone(), page, app.inner.handle.builds(), Wait::No);
+    let stream = futures_util::stream::unfold(start, |(app, page, mut builds, wait)| async move {
+        if wait == Wait::ForBuild && builds.changed().await.is_err() {
+            return None;
+        }
+        viewed(&app, &page);
+        let event = {
+            let model = app.inner.model.read().await;
+            model_event(&app, &model, &page)
+        };
+        Some((
+            Ok::<_, std::convert::Infallible>(event),
+            (app, page, builds, Wait::ForBuild),
+        ))
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// Whether the event stream speaks at once or after the next build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    No,
+    ForBuild,
+}
+
+/// What a page is told about `model`: when it was built, and the page's fingerprint of it
+/// (`null` once the page is gone, as a session's page is when the session is).
+fn model_event(app: &App, model: &Model, page: &route::Page) -> Event {
+    let fingerprint = fingerprint(app, model, page).map(|print| print.to_string());
+    let data = serde_json::json!({
+        "built": model.generated_at.as_millisecond(),
+        "fingerprint": fingerprint,
+    });
+    Event::default().event("model").data(data.to_string())
+}
+
+async fn render_page(app: &App, page: &route::Page) -> Response {
+    viewed(app, page);
     let model = app.inner.model.read().await;
-    let ctx = ctx(app, &model);
+    let ctx = live_ctx(app, &model, page);
     match view::render(&ctx, page) {
         Ok(markup) => {
             // Opening a session's page reads its pinned answers: this view still marks the
@@ -325,7 +394,12 @@ async fn show_file(app: &App, file: LocalFile) -> Response {
         }
     };
     let model = app.inner.model.read().await;
-    view::file(&ctx(app, &model), &file, &text).into_response()
+    // A file's page does not reload, so it carries no fingerprint.
+    let clock = Clock::Live {
+        now: (app.inner.clock)(),
+        fingerprint: None,
+    };
+    view::file(&ctx(app, &model, clock), &file, &text).into_response()
 }
 
 const fn file_status(error: &file::FileError) -> StatusCode {

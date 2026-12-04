@@ -1,13 +1,15 @@
-// The page's script. It sends the write token with every change, reloads the page while nothing is
-// being read or typed, copies resume commands and opens local files in a pop-up. It writes text
-// with `textContent` only; a file's markup comes from its server-rendered page, as nodes.
+// The page's script. It sends the write token with every change, reloads the page when its server
+// event stream says the page changed and nothing is being read or typed, copies resume commands and
+// opens local files in a pop-up. It writes text with `textContent` only; a file's markup comes from
+// its server-rendered page, as nodes.
 (() => {
   'use strict';
 
   const writeToken = document.body.dataset.writeToken || '';
   const hold = document.getElementById('hold');
   const flashBox = document.getElementById('flash');
-  const RELOAD_MS = 10000;
+  // The stream reloads a page whose content changed; this reload only moves the ages it prints.
+  const AGES_MS = 60000;
 
   const flash = (text, bad) => {
     if (!flashBox) return;
@@ -190,12 +192,41 @@
     }
   };
 
-  // A file's own page is read at length and does not reload.
+  // A file's own page is read at length and does not reload. Any other page listens to its event
+  // stream: each model build says when it was built, which moves the freshness dot, and what the
+  // page would now look like, as a fingerprint of its time-free rendering. A different fingerprint
+  // reloads the page as soon as nothing would be lost. EventSource reconnects by itself after the
+  // server restarts; the reload that follows brings the new launch's sign-in check with it.
   if ('reload' in document.body.dataset) {
+    let changed = false;
+    const reloadIfChanged = () => {
+      if (changed && reading() === null) location.reload();
+    };
+    const events = new EventSource(
+      '/events?page=' + encodeURIComponent(location.pathname + location.search),
+    );
+    events.addEventListener('model', (event) => {
+      let model;
+      try {
+        model = JSON.parse(event.data);
+      } catch (error) {
+        return;
+      }
+      if (dot && typeof model.built === 'number') dot.dataset.generatedAt = String(model.built);
+      const shown = document.body.dataset.fingerprint;
+      if (typeof model.fingerprint === 'string' && shown && model.fingerprint !== shown) {
+        changed = true;
+      }
+      showAge();
+      reloadIfChanged();
+    });
     setInterval(() => {
       if (reading() === null) location.reload();
-    }, RELOAD_MS);
-    setInterval(showAge, 1000);
+    }, AGES_MS);
+    setInterval(() => {
+      showAge();
+      reloadIfChanged();
+    }, 1000);
     // A hidden tab's timers are slowed to about once a minute; coming back reloads at once.
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && reading() === null) location.reload();

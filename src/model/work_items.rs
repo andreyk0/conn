@@ -574,7 +574,7 @@ mod tests {
     use super::*;
     use crate::jira::{Failed, Observed, Person, Status, StatusCategory};
     use crate::testutil::{ago, link_targets, session_id as id, session_view};
-    use crate::types::{Activity, Age, JiraKey, JiraPrefix};
+    use crate::types::{Activity, JiraKey, JiraPrefix};
 
     fn key(prefix: &str, n: u32) -> JiraKey {
         JiraKey::new(
@@ -625,7 +625,6 @@ mod tests {
                 items,
                 read_at: ago(300),
             },
-            age: Age::Minutes(5),
             failure,
         }
     }

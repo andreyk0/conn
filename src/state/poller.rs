@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::SignedDuration;
-use tokio::sync::{Notify, RwLock, Semaphore, mpsc};
+use tokio::sync::{Notify, RwLock, Semaphore, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant as Tick, MissedTickBehavior};
 
@@ -155,7 +155,7 @@ impl WorkItems {
 
     /// The keys of the items in the last good list, as Jira wrote them.
     fn open_keys(&self) -> Vec<String> {
-        match self.lock().reading(Instant::now()) {
+        match self.lock().reading() {
             jira::Reading::Value { observed, .. } => observed
                 .items
                 .iter()
@@ -292,6 +292,8 @@ impl Shared {
 /// user owns.
 pub struct Handle {
     model: Arc<RwLock<Model>>,
+    /// When the model in `model` was built, changed as each new one is put there.
+    built: watch::Receiver<Instant>,
     shared: Arc<Shared>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -307,6 +309,12 @@ impl Drop for Handle {
 impl Handle {
     pub fn model(&self) -> &Arc<RwLock<Model>> {
         &self.model
+    }
+
+    /// Wakes with each model the poller puts in place, about every two seconds; its value is
+    /// when that model was built.
+    pub fn builds(&self) -> watch::Receiver<Instant> {
+        self.built.clone()
     }
 
     /// Asks for the pull request to be read again at the next refresh pass, whatever its
@@ -620,11 +628,14 @@ pub fn start(config: Config) -> Result<Handle, StartError> {
 /// [`start`], with the runner of external programs supplied.
 pub fn start_with(config: Config, runner: Arc<dyn CommandRunner>) -> Result<Handle, StartError> {
     let shared = Arc::new(Shared::new(config)?);
-    let model = Arc::new(RwLock::new(Model::unread(Instant::now())));
+    let unread = Model::unread(Instant::now());
+    let (announce, built) = watch::channel(unread.generated_at);
+    let model = Arc::new(RwLock::new(unread));
     let tasks = vec![
         tokio::spawn(run(
             Poller::new(Arc::clone(&shared), Arc::clone(&runner)),
             Arc::clone(&model),
+            announce,
         )),
         tokio::spawn(refresh_pull_requests(
             Arc::clone(&shared),
@@ -653,6 +664,7 @@ pub fn start_with(config: Config, runner: Arc<dyn CommandRunner>) -> Result<Hand
     ];
     Ok(Handle {
         model,
+        built,
         shared,
         tasks,
     })
@@ -740,7 +752,7 @@ impl Cadence {
     }
 }
 
-async fn run(mut poller: Poller, model: Arc<RwLock<Model>>) {
+async fn run(mut poller: Poller, model: Arc<RwLock<Model>>, announce: watch::Sender<Instant>) {
     let mut ticker = tokio::time::interval(POLL_EVERY);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut listing = Cadence::starting_now(LISTING_EVERY);
@@ -765,7 +777,11 @@ async fn run(mut poller: Poller, model: Arc<RwLock<Model>>) {
         next.health.notifications = poller.notifier.state().clone();
         autosave(&poller.shared, &*poller.runner, &next, now).await;
         next.saves = poller.shared.saves().view().clone();
+        let built = next.generated_at;
         *model.write().await = next;
+        // Every build is announced, changed or not: a page's freshness follows the builds,
+        // and each page decides for itself whether what it shows changed.
+        announce.send_replace(built);
     }
 }
 
@@ -874,7 +890,7 @@ impl Poller {
     pub fn rebuild(&self, now: Instant) -> Model {
         let shared = &self.shared;
         let gh = shared.gh.lock().unwrap_or_else(PoisonError::into_inner);
-        let work_items = shared.jira.as_ref().map(|jira| jira.lock().reading(now));
+        let work_items = shared.jira.as_ref().map(|jira| jira.lock().reading());
         let reviews = shared
             .reviews
             .as_ref()
@@ -1820,7 +1836,7 @@ async fn read_jira_relations(
             }
             relations().linked.record(outcome, Instant::now());
         }
-        let epics = open_epics(&shared, now);
+        let epics = open_epics(&shared);
         let due = {
             let model = model.read().await;
             let coordination = &model.coordination;
@@ -1846,11 +1862,11 @@ async fn read_jira_relations(
 }
 
 /// The epics among the work items as last read; none before a good read.
-fn open_epics(shared: &Shared, now: Instant) -> Vec<JiraKey> {
+fn open_epics(shared: &Shared) -> Vec<JiraKey> {
     let Some(jira) = &shared.jira else {
         return Vec::new();
     };
-    match jira.lock().reading(now) {
+    match jira.lock().reading() {
         jira::Reading::Value { observed, .. } => observed
             .items
             .iter()
@@ -2607,6 +2623,7 @@ mod tests {
         let now = at("2026-10-28T12:00:00Z");
         let handle = Handle {
             model: Arc::new(RwLock::new(Model::unread(now))),
+            built: watch::channel(now).1,
             shared,
             tasks: Vec::new(),
         };

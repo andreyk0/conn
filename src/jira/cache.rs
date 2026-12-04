@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::JiraError;
 use super::item::{Level, Person, Status, WorkItem, WorkItemKey};
-use crate::types::{Age, Instant, JiraPrefix};
+use crate::types::{Instant, JiraPrefix};
 use crate::util::fs::write_private;
 
 /// The file in the state directory that holds the last good list.
@@ -64,10 +64,9 @@ pub enum Reading {
     /// Never asked, and nothing saved.
     Unread,
     /// A good list; if a later attempt failed, that failure is `failure` and is shown beside
-    /// the list, whose age is how stale it is.
+    /// the list, whose read time says how stale it is.
     Value {
         observed: Observed,
-        age: Age,
         failure: Option<Failed>,
     },
     /// Asked, and no attempt has succeeded.
@@ -238,11 +237,10 @@ impl Cache {
         }
     }
 
-    pub fn reading(&self, now: Instant) -> Reading {
+    pub fn reading(&self) -> Reading {
         match (&self.good, &self.failure) {
             (None, None) => Reading::Unread,
             (Some(observed), failure) => Reading::Value {
-                age: Age::between(observed.read_at, now),
                 observed: observed.clone(),
                 failure: failure.clone(),
             },
@@ -344,7 +342,7 @@ mod tests {
     fn nothing_recorded_is_unread_and_due() {
         let dir = Scratch::new("unread");
         let cache = Cache::load(&dir, &prefixes(), secs(0));
-        assert!(matches!(cache.reading(secs(0)), Reading::Unread));
+        assert!(matches!(cache.reading(), Reading::Unread));
         assert!(cache.is_due(secs(0)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -356,16 +354,11 @@ mod tests {
         let cache = cache_with_good_at_t0(&dir);
         assert!(!cache.is_due(secs(599)));
         assert!(cache.is_due(secs(600)));
-        let Reading::Value {
-            observed,
-            age,
-            failure,
-        } = cache.reading(secs(900))
-        else {
+        let Reading::Value { observed, failure } = cache.reading() else {
             panic!("a recorded good list reads as a value");
         };
         assert_eq!(observed.items, items());
-        assert_eq!(age, Age::Minutes(15));
+        assert_eq!(observed.read_at, secs(0));
         assert!(failure.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -378,15 +371,13 @@ mod tests {
         cache.record(Err(timeout()), secs(610)).unwrap();
         let Reading::Value {
             observed,
-            age,
             failure: Some(failed),
-        } = cache.reading(secs(620))
+        } = cache.reading()
         else {
             panic!("the good list survives a failed refresh, with the failure");
         };
         assert_eq!(observed.read_at, secs(0));
         assert_eq!(observed.items.len(), 3);
-        assert_eq!(age, Age::Minutes(10));
         assert_eq!(failed.error, JiraError::Timeout);
         assert_eq!(failed.at, secs(610));
         // The failed attempt starts a new TTL window.
@@ -405,7 +396,7 @@ mod tests {
         cache.record(Ok(vec![]), secs(1300)).unwrap();
         let Reading::Value {
             observed, failure, ..
-        } = cache.reading(secs(1301))
+        } = cache.reading()
         else {
             panic!("a recorded good list reads as a value");
         };
@@ -427,7 +418,7 @@ mod tests {
                 secs(0),
             )
             .unwrap();
-        let Reading::Failure(failed) = cache.reading(secs(5)) else {
+        let Reading::Failure(failed) = cache.reading() else {
             panic!("only a failure was recorded");
         };
         assert!(matches!(failed.error, JiraError::NotAuthenticated { .. }));
@@ -465,17 +456,11 @@ mod tests {
         drop(cache_with_good_at_t0(&dir));
         assert!(dir.join(FILE_NAME).is_file());
         let restarted = Cache::load(&dir, &prefixes(), secs(700));
-        let Reading::Value {
-            observed,
-            age,
-            failure,
-        } = restarted.reading(secs(700))
-        else {
+        let Reading::Value { observed, failure } = restarted.reading() else {
             panic!("the saved list is the restarted cache's value");
         };
         assert_eq!(observed.items, items());
         assert_eq!(observed.read_at, secs(0));
-        assert_eq!(age, Age::Minutes(11));
         assert!(failure.is_none());
         // The file's age counts: the list read at 0 is past its TTL at 700.
         assert!(restarted.is_due(secs(700)));
@@ -492,7 +477,7 @@ mod tests {
         let saved = r#"{"read_at":"2026-01-01T00:00:00Z","items":[{"key":"EX-1","summary":"s","status":{"name":"To Do","category":"ToDo"},"issue_type":"Epic","priority":null,"creator":null,"assignee":null,"updated":null,"created":null,"description":null}]}"#;
         std::fs::write(dir.join(FILE_NAME), saved).unwrap();
         let loaded = Cache::load(&dir, &prefixes(), secs(0));
-        let Reading::Value { observed, .. } = loaded.reading(secs(0)) else {
+        let Reading::Value { observed, .. } = loaded.reading() else {
             panic!("an older file is still the saved list");
         };
         assert_eq!(observed.items.first().unwrap().level, Level::Item);
@@ -506,7 +491,7 @@ mod tests {
         let dir = Scratch::new("reclassify");
         drop(cache_with_good_at_t0(&dir));
         let restarted = Cache::load(&dir, &[], secs(1));
-        let Reading::Value { observed, .. } = restarted.reading(secs(1)) else {
+        let Reading::Value { observed, .. } = restarted.reading() else {
             panic!("saved list");
         };
         assert_eq!(
@@ -523,7 +508,7 @@ mod tests {
         let dir = Scratch::new("corrupt");
         std::fs::write(dir.join(FILE_NAME), b"{ not what was written").unwrap();
         let mut cache = Cache::load(&dir, &prefixes(), secs(5));
-        let Reading::Failure(failed) = cache.reading(secs(6)) else {
+        let Reading::Failure(failed) = cache.reading() else {
             panic!("a corrupt file is a failure, not an empty cache");
         };
         let JiraError::CacheFile(CacheFileError::Corrupt { moved_to, .. }) = &failed.error else {
@@ -551,7 +536,7 @@ mod tests {
             "a save leaves the set-aside file alone"
         );
         assert!(matches!(
-            cache.reading(secs(11)),
+            cache.reading(),
             Reading::Value { failure: None, .. }
         ));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -563,7 +548,7 @@ mod tests {
         let dir = Scratch::new("shape");
         std::fs::write(dir.join(FILE_NAME), b"[]").unwrap();
         let cache = Cache::load(&dir, &prefixes(), secs(0));
-        let Reading::Failure(failed) = cache.reading(secs(0)) else {
+        let Reading::Failure(failed) = cache.reading() else {
             panic!("wrong shape is a failure");
         };
         assert!(matches!(
@@ -586,7 +571,7 @@ mod tests {
             matches!(saved, Err(CacheFileError::Write { .. })),
             "{saved:?}"
         );
-        assert!(matches!(cache.reading(secs(2)), Reading::Value { .. }));
+        assert!(matches!(cache.reading(), Reading::Value { .. }));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
