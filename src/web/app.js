@@ -63,9 +63,13 @@
     dot.setAttribute('aria-label', text);
   };
 
+  // A pending card, as opposed to its session: the session's id and when the card appeared.
+  // A session's next card is another card.
+  const keyOf = (card) => card.id + '@' + card.dataset.since;
+
   // --- what changed since the human last looked away ---
   //
-  // Each pending card is `id@since`. When the window loses focus or is hidden, the cards then
+  // Each pending card is its `keyOf`. When the window loses focus or is hidden, the cards then
   // on the page are what the human last saw; on every load after that, a card not among them
   // is marked new, and a line says how many came and went and since when. The record moves
   // only when they look away again, so the marks stay while they read. A card they mark done
@@ -73,7 +77,6 @@
   // stays (the Sessions page) it is still the card they saw, not a new one.
   const looked = (() => {
     const KEY = 'conn.looked.' + location.pathname;
-    const keyOf = (card) => card.id + '@' + card.dataset.since;
     // A card held for the human after it left the inbox is not one of the inbox's own.
     const cards = () =>
       [...document.querySelectorAll('article.card[data-since]')].filter((card) => !card.closest('[data-held]'));
@@ -469,10 +472,15 @@
   }
   // The inbox card the human is on, the one they clicked last there, stays in the inbox where
   // it was after it no longer needs them: the server draws such a card hidden in its place, and
-  // only this one is shown. A card clicked on another page was never in the inbox to keep.
+  // only this one is shown. A card clicked on another page was never in the inbox to keep. It is
+  // the card, not its session: the session's next card is one the human has not seen, and is
+  // not kept.
   const HELD_KEY = 'conn.inbox.held';
   try {
-    const held = document.getElementById(sessionStorage.getItem(HELD_KEY) ?? '')?.closest('[data-held]');
+    const kept = sessionStorage.getItem(HELD_KEY);
+    const held = [...document.querySelectorAll('[data-held] article.card[data-since]')]
+      .find((card) => keyOf(card) === kept)
+      ?.closest('[data-held]');
     if (held) held.hidden = false;
   } catch (error) {
     // No storage: a card that leaves the inbox leaves it.
@@ -483,7 +491,12 @@
     markActive(card.id);
     try {
       sessionStorage.setItem(ACTIVE_KEY, card.id);
-      if (location.pathname === '/') sessionStorage.setItem(HELD_KEY, card.id);
+      // A card with no time (a review request) is never held, and clicking it moves the human off
+      // the one that was.
+      if (location.pathname === '/') {
+        if ('since' in card.dataset) sessionStorage.setItem(HELD_KEY, keyOf(card));
+        else sessionStorage.removeItem(HELD_KEY);
+      }
     } catch (error) {
       // No storage: the outline lasts until the next reload.
     }
