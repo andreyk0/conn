@@ -6,8 +6,8 @@
 //! are exactly: the seen and pinned marks (`seen.json`), a request to read a pull request's
 //! state or the Jira work items again, raising a terminal window the compositor already
 //! shows, approving a review request, making or deleting a saved set of sessions, asking PAM
-//! for a grant, and asking for the PAM inventory to be read again. Every other module of the
-//! site only reads the model.
+//! for a grant, asking for the PAM inventory to be read again, and asking the desktop to open a
+//! local HTML file in the browser. Every other module of the site only reads the model.
 //!
 //! A request body is parsed once, at the boundary, into an [`Action`]; [`perform`] is the one
 //! function that acts on one, through [`crate::state::Handle`].
@@ -29,8 +29,9 @@ use crate::saves::{SaveId, SavesError};
 use crate::sessions::windows::{TitleMatch, WindowMatch, find_window, focus_window, pinned_suffix};
 use crate::state::seen::{SeenError, TicketMark};
 use crate::state::{Handle, NoJira, ReviewActionError, SaveNowError};
-use crate::types::{Instant, JiraKey, Link, SessionId};
-use crate::util::runner::CommandRunner;
+use crate::types::{FileKind, FileRoots, Instant, JiraKey, Link, LocalFile, SessionId};
+use crate::util::runner::{CommandRunner, RunError};
+use crate::web::file::{self, FileError};
 
 /// The form fields of a request, every value text.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -138,6 +139,12 @@ pub enum Action {
     },
     /// Read the PAM inventory again now.
     RefreshPam,
+    /// Ask the desktop to open a local HTML file, which a page cannot link to as `file://`.
+    /// Parsed as an `.html` path under the roots as written; the resolved file is checked
+    /// when it is opened.
+    OpenFile {
+        file: LocalFile,
+    },
 }
 
 impl Action {
@@ -192,8 +199,24 @@ impl Action {
                 justification: justification_field(fields)?,
             },
             PostRoute::RefreshPam => Self::RefreshPam,
+            PostRoute::OpenFile => Self::OpenFile {
+                file: html_file_field(fields, extractor)?,
+            },
         })
     }
+}
+
+/// An `.html` path under the roots as written: what a page offers to open.
+fn html_file_field(fields: &Fields, extractor: &Extractor) -> Result<LocalFile, FieldError> {
+    extractor
+        .local_file(fields.required("path")?.trim())
+        .filter(|file| file.kind() == FileKind::Html)
+        .ok_or_else(|| FieldError {
+            field: "path",
+            problem: Problem::Invalid(
+                "not an absolute .html path under the config's files.roots".to_owned(),
+            ),
+        })
 }
 
 fn entitlement_field(fields: &Fields) -> Result<EntitlementName, FieldError> {
@@ -425,14 +448,38 @@ pub enum ActionError {
     Saves(#[from] SavesError),
     #[error(transparent)]
     Pam(#[from] RequestError),
+    /// The file asked for may not be opened, or could not be looked at.
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("the file check stopped before it finished")]
+    FileCheckStopped,
+    /// The opener could not be started; nothing was opened.
+    #[error("cannot run the desktop's opener: {0}")]
+    Open(RunError),
 }
 
 /// What the actions touch: the state's handle for what the human owns, the model to check
-/// sessions against, and the runner the compositor is asked through.
+/// sessions against, the runner the compositor and the desktop's opener are asked through,
+/// and the roots local files are opened from.
 pub struct Effects<'a> {
     pub handle: &'a Handle,
     pub model: &'a tokio::sync::RwLock<Model>,
     pub runner: &'a Arc<dyn CommandRunner>,
+    pub roots: &'a FileRoots,
+}
+
+/// Asks the desktop to open `file` once its resolved path is checked; the opener runs on
+/// after the answer, as long as the browser it starts.
+async fn open_file(effects: &Effects<'_>, file: LocalFile) -> Result<(), ActionError> {
+    let roots = effects.roots.clone();
+    let resolved = tokio::task::spawn_blocking(move || file::openable(&roots, &file))
+        .await
+        .map_err(|_| ActionError::FileCheckStopped)??;
+    let path = resolved.to_string_lossy();
+    effects
+        .runner
+        .launch(super::OPENER, &[&path])
+        .map_err(ActionError::Open)
 }
 
 /// Carries out one action.
@@ -484,6 +531,7 @@ pub async fn perform(effects: &Effects<'_>, action: Action) -> Result<Done, Acti
             )?;
         }
         Action::RefreshPam => handle.request_pam_inventory()?,
+        Action::OpenFile { file } => open_file(effects, file).await?,
     }
     Ok(Done::Changed)
 }

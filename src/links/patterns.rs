@@ -140,11 +140,11 @@ impl Patterns {
             docs: Regex::new(&docs)?,
             // A path runs to whitespace, a quote, a backtick, an angle bracket or a bracket,
             // and starts after one or at the start of the text.
-            local_file: Regex::new(r#"(?:^|[\s(\["'`<])(/[^\s"'`<>()\[\]]+\.md)\b"#)?,
+            local_file: Regex::new(r#"(?:^|[\s(\["'`<])(/[^\s"'`<>()\[\]]+\.(?:md|html?))\b"#)?,
         })
     }
 
-    /// Absolute paths ending in `.md`: the span of the path itself, without the character
+    /// Absolute paths ending in `.md`, `.html` or `.htm`: the span of the path itself, without the character
     /// before it. Whether one is a file the site shows is the caller's question.
     pub(super) fn local_files<'t>(&self, text: &'t str) -> impl Iterator<Item = regex::Match<'t>> {
         self.local_file

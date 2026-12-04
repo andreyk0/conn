@@ -294,6 +294,9 @@ const fn kind_of(route: PostRoute) -> &'static str {
         | PostRoute::DeleteSave
         | PostRoute::RequestGrant
         | PostRoute::RefreshPam => "change",
+        // A link's click posts it, not a form (see `fmt::file_link`); a form would only be
+        // told it was done.
+        PostRoute::OpenFile => "open",
     }
 }
 

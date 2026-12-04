@@ -70,10 +70,12 @@ pub enum PostRoute {
     DeleteSave,
     RequestGrant,
     RefreshPam,
+    /// Asks the desktop to open a local HTML file in the browser.
+    OpenFile,
 }
 
 impl PostRoute {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Seen,
         Self::Pin,
         Self::Unpin,
@@ -86,6 +88,7 @@ impl PostRoute {
         Self::DeleteSave,
         Self::RequestGrant,
         Self::RefreshPam,
+        Self::OpenFile,
     ];
 
     pub const fn path(self) -> &'static str {
@@ -102,6 +105,7 @@ impl PostRoute {
             Self::DeleteSave => "/delete-save",
             Self::RequestGrant => "/pam/request",
             Self::RefreshPam => "/pam/refresh",
+            Self::OpenFile => "/open-file",
         }
     }
 }
@@ -342,6 +346,7 @@ mod tests {
             ("/work-items/refresh", PostRoute::RefreshWorkItems),
             ("/pam/request", PostRoute::RequestGrant),
             ("/pam/refresh", PostRoute::RefreshPam),
+            ("/open-file", PostRoute::OpenFile),
         ];
         for (path, expected) in posts {
             assert_eq!(

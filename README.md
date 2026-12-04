@@ -136,7 +136,8 @@ viewed in the last hour; the Sessions page shows each session's latest gist on i
 Each card shows the assistant's text as markdown, the links in it as chips (pull requests with
 their state, Jira keys, Slack threads, documents), and buttons to open the session's terminal,
 mark the card done or pin the session. A path to a local `.md` file under the config's
-`[files] roots` (a scratchpad brief, a plan) opens the file, rendered, in a pop-up.
+`[files] roots` (a scratchpad brief, a plan) opens the file, rendered, in a pop-up; a path to a
+local `.html` file there opens it in your default browser, through `xdg-open`.
 
 With a `[reviews]` section, pull requests someone asked you to approve in the listed Slack
 conversations are inbox cards too, marked apart from sessions and placed after them.

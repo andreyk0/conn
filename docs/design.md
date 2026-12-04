@@ -496,6 +496,16 @@ as written lies under a root (checked before the file system is asked anything) 
 symbolic links resolve to is still a `.md` file under a resolved root, a regular file, UTF-8 and at
 most 2 MiB. Its text is redacted and drawn by the same markdown renderer.
 
+A path to an `.html` (or `.htm`) file under the roots, written the same ways, is drawn as a button
+that looks like a link. A page cannot link to a `file://` URL (the browser refuses to leave `http`
+for it), and serving the file would put HTML that maud never escaped on the site's origin, so the
+server never reads it: the click POSTs `/open-file` with the path (the write token, as any
+change), the server makes the same checks as for a `.md` file (under a root as written and as
+resolved, still `.html`, a regular file), and launches the desktop's opener (`xdg-open`) on the
+resolved path, which opens it in the default browser as a `file://` page with its relative
+images and styles. The file page of a `.md` file carries no write token, so such a button works
+in the file's pop-up but not on its page of its own.
+
 ## Access
 
 The server binds 127.0.0.1 only. Two tokens are generated at each launch, each of its own type, so

@@ -1,4 +1,5 @@
-//! Local markdown files a session mentions, and the directories the site may show them from.
+//! Local files a session mentions (markdown and HTML documents), and the directories the site
+//! may show or open them from.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -6,21 +7,42 @@ use std::path::{Path, PathBuf};
 /// The longest path accepted; Linux's `PATH_MAX`.
 const PATH_BYTES_MAX: usize = 4096;
 
-/// The extension of the only files the site shows.
-const MARKDOWN_EXTENSION: &str = "md";
+/// What a local file is, by its extension, which decides what the site does with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileKind {
+    /// `.md`: the site renders it, through the same markdown drawing as session text.
+    Markdown,
+    /// `.html` or `.htm`: the site never serves it, and asks the desktop to open it in the
+    /// browser instead, since a page on the site cannot link to a `file://` URL.
+    Html,
+}
 
-/// An absolute path to a markdown file, written plainly.
+impl FileKind {
+    /// The kind a path's extension names, if any.
+    pub fn of(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()? {
+            "md" => Some(Self::Markdown),
+            "html" | "htm" => Some(Self::Html),
+            _ => None,
+        }
+    }
+}
+
+/// An absolute path to a markdown or HTML file, written plainly.
 ///
 /// Witnesses the shape of the text alone: absolute, every component a name (no `.` or `..`),
-/// ending in `.md`, with no control character, at most [`PATH_BYTES_MAX`] bytes. Whether the
-/// file exists, where its symbolic links lead and whether it lies under a [`FileRoots`] are
-/// questions for whoever reads it.
+/// ending in an extension [`FileKind`] knows, with no control character, at most
+/// [`PATH_BYTES_MAX`] bytes. Whether the file exists, where its symbolic links lead and
+/// whether it lies under a [`FileRoots`] are questions for whoever reads or opens it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LocalFile(PathBuf);
+pub struct LocalFile {
+    path: PathBuf,
+    kind: FileKind,
+}
 
-/// The text is not a plain absolute path to a markdown file.
+/// The text is not a plain absolute path to a markdown or HTML file.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("not an absolute path to a .md file without . or .. components: {0:?}")]
+#[error("not an absolute path to a .md or .html file without . or .. components: {0:?}")]
 pub struct LocalFileError(String);
 
 impl LocalFile {
@@ -28,22 +50,27 @@ impl LocalFile {
         let path = Path::new(text);
         let plain = is_plain_absolute(text)
             && text.len() <= PATH_BYTES_MAX
-            && !text.chars().any(char::is_control)
-            && is_markdown(path);
-        if plain {
-            Ok(Self(path.to_path_buf()))
-        } else {
-            Err(LocalFileError(text.to_owned()))
+            && !text.chars().any(char::is_control);
+        match FileKind::of(path) {
+            Some(kind) if plain => Ok(Self {
+                path: path.to_path_buf(),
+                kind,
+            }),
+            Some(_) | None => Err(LocalFileError(text.to_owned())),
         }
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.path
+    }
+
+    pub const fn kind(&self) -> FileKind {
+        self.kind
     }
 
     /// The last component, which is how a person names the file.
     pub fn file_name(&self) -> String {
-        self.0
+        self.path
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned())
     }
@@ -51,13 +78,8 @@ impl LocalFile {
 
 impl fmt::Display for LocalFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0.display())
+        write!(f, "{}", self.path.display())
     }
-}
-
-/// Whether a path names a markdown file by its extension.
-pub fn is_markdown(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == MARKDOWN_EXTENSION)
 }
 
 /// The directories local files are shown from; empty shows none.
@@ -104,14 +126,21 @@ fn is_plain_absolute(text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Mutation: map `.htm` or `.html` to no kind, or to `Markdown` (red).
     #[test]
-    fn a_plain_absolute_markdown_path_is_a_local_file() {
-        for ok in [
-            "/a.md",
-            "/run/user/1000/x/scratchpad/plan-brief.md",
-            "/h/a b/c.md",
+    fn a_plain_absolute_markdown_or_html_path_is_a_local_file() {
+        for (ok, kind) in [
+            ("/a.md", FileKind::Markdown),
+            (
+                "/run/user/1000/x/scratchpad/plan-brief.md",
+                FileKind::Markdown,
+            ),
+            ("/h/a b/c.md", FileKind::Markdown),
+            ("/h/doc.html", FileKind::Html),
+            ("/h/doc.htm", FileKind::Html),
         ] {
-            assert_eq!(LocalFile::parse(ok).unwrap().path(), Path::new(ok));
+            let file = LocalFile::parse(ok).unwrap();
+            assert_eq!((file.path(), file.kind()), (Path::new(ok), kind));
         }
     }
 
@@ -127,6 +156,8 @@ mod tests {
             "/a//b.md",
             "/a.txt",
             "/a.mdx",
+            "/a.xhtml",
+            "/a/../b.html",
             "/a.md/",
             "/",
             "/a\u{7}.md",

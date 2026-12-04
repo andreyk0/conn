@@ -130,7 +130,8 @@ pub enum SignIn {
     PrintAndOpen,
 }
 
-/// The desktop's opener: it hands an `http` URL to the default browser.
+/// The desktop's opener: it hands the sign-in URL, and a local HTML file a page asks to open,
+/// to the default browser.
 const OPENER: &str = "xdg-open";
 
 /// Starts the poller's handle serving on `127.0.0.1:port` until interrupted.
@@ -330,7 +331,7 @@ async fn show_file(app: &App, file: LocalFile) -> Response {
 const fn file_status(error: &file::FileError) -> StatusCode {
     use file::FileError;
     match error {
-        FileError::OutsideRoots(_) | FileError::NotMarkdown { .. } => StatusCode::FORBIDDEN,
+        FileError::OutsideRoots(_) | FileError::WrongKind { .. } => StatusCode::FORBIDDEN,
         FileError::Missing(_) => StatusCode::NOT_FOUND,
         FileError::NotAFile(_) | FileError::TooLarge { .. } | FileError::NotText(_) => {
             StatusCode::UNPROCESSABLE_ENTITY
@@ -368,6 +369,7 @@ async fn change(app: &App, route: PostRoute, headers: &HeaderMap, body: &Bytes) 
         handle: &app.inner.handle,
         model: &app.inner.model,
         runner: &app.inner.runner,
+        roots: app.inner.extractor.roots(),
     };
     match perform(&effects, action).await {
         Ok(done) => axum::Json(done.to_json()).into_response(),
@@ -397,20 +399,22 @@ fn action_status(error: &ActionError) -> StatusCode {
         ActionError::Review(ReviewActionError::Approve(ApproveError::GitHub { .. })) => {
             StatusCode::BAD_GATEWAY
         }
+        // The opener not starting is the desktop's to fix, like a store not read yet.
         ActionError::Seen(SeenError::NotRead(_))
-        | ActionError::SaveNow(SaveNowError::StillReading) => StatusCode::SERVICE_UNAVAILABLE,
+        | ActionError::SaveNow(SaveNowError::StillReading)
+        | ActionError::Open(_) => StatusCode::SERVICE_UNAVAILABLE,
         ActionError::Seen(
             SeenError::Unreadable { .. }
             | SeenError::Unwritable { .. }
             | SeenError::Malformed { .. },
         )
-        | ActionError::Review(ReviewActionError::Unrecorded(_)) => {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        | ActionError::Review(ReviewActionError::Unrecorded(_))
+        | ActionError::FileCheckStopped => StatusCode::INTERNAL_SERVER_ERROR,
         ActionError::SaveNow(SaveNowError::Saves(error)) | ActionError::Saves(error) => {
             saves_status(error)
         }
         ActionError::Pam(error) => pam_status(error),
+        ActionError::File(error) => file_status(error),
     }
 }
 

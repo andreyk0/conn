@@ -377,7 +377,7 @@ mod tests {
     }
 
     /// Every element the renderer can draw.
-    const DRAWN: [&str; 21] = [
+    const DRAWN: [&str; 22] = [
         "p",
         "h3",
         "h4",
@@ -399,6 +399,8 @@ mod tests {
         "br",
         "hr",
         "input",
+        // A local HTML file's path, which opens it through the desktop.
+        "button",
     ];
 
     /// Pieces that are dangerous, or that markdown reads in its own way.
@@ -543,6 +545,22 @@ mod tests {
         assert_eq!(
             html("[`/home/dev/a.md`](https://example.com/x)"),
             r#"<p><a href="https://example.com/x" target="_blank" rel="noopener noreferrer"><code>/home/dev/a.md</code></a></p>"#
+        );
+    }
+
+    /// An HTML file's path, as a code span or in prose, is a button that opens it through the
+    /// desktop, with no `href`: a page cannot link to `file://`, and the site never serves it.
+    /// Mutation: draw it as a markdown file's link (red, an `href` to `/file`).
+    #[test]
+    fn a_local_html_path_is_a_button_that_opens_it() {
+        let html = |source: &str| html_of(source).markup.into_string();
+        assert_eq!(
+            html("I've written the doc: `/home/dev/a/doc.html`. Also /home/dev/b.htm"),
+            "<p>I've written the doc: \
+             <button class=\"file-open\" type=\"button\" data-path=\"/home/dev/a/doc.html\" \
+             title=\"Open /home/dev/a/doc.html in the browser\"><code>/home/dev/a/doc.html</code></button>. \
+             Also <button class=\"file-open\" type=\"button\" data-path=\"/home/dev/b.htm\" \
+             title=\"Open /home/dev/b.htm in the browser\">/home/dev/b.htm</button></p>"
         );
     }
 

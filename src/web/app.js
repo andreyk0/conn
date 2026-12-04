@@ -331,6 +331,29 @@
     }, 1500);
   });
 
+  // A local HTML file: a page cannot link to file://, so its path is a button that asks the
+  // server to have the desktop open it in the browser.
+  document.addEventListener('click', async (event) => {
+    const button = event.target instanceof Element ? event.target.closest('button.file-open') : null;
+    if (!button) return;
+    const path = button.dataset.path;
+    try {
+      const response = await fetch('/open-file', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'X-Conn-Token': writeToken,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ path }),
+      });
+      if (response.ok) flash('Opening ' + path + ' in the browser.', false);
+      else flash(await response.text(), true);
+    } catch (error) {
+      flash('The request failed: ' + error, true);
+    }
+  });
+
   // A button that carries its own text to copy (a PAM grant's Slack ask), and the line said
   // once it is copied.
   document.addEventListener('click', async (event) => {

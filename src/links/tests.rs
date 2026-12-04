@@ -712,20 +712,24 @@ fn files_in(input: &str) -> Vec<String> {
 }
 
 /// A path under a root is a file segment wherever prose puts it; one outside the roots, not
-/// absolute, not `.md` or with `..` is text. Files are not links, so `extract` leaves them
-/// out. Mutation: drop the roots check in `local_file` (`/elsewhere` is found), or push files
-/// into `extract` (the `found` assertion).
+/// absolute, not `.md` or `.html` or with `..` is text. Files are not links, so `extract`
+/// leaves them out. Mutation: drop the roots check in `local_file` (`/elsewhere` is found),
+/// push files into `extract` (the `found` assertion), or match `.md` alone (the `.html` and
+/// `.htm` rows).
 #[test]
-fn a_markdown_path_under_a_root_is_a_file() {
+fn a_markdown_or_html_path_under_a_root_is_a_file() {
     let input = "brief at /run/scratch/s/plan-brief.md, see (/home/dev/a/b.md) and \
-        \"/home/dev/q.md\"; not /elsewhere/x.md, /home/dev/x.txt, /home/dev/../etc/p.md, \
-        home/dev/r.md or /home/dev/v.mdx";
+        \"/home/dev/q.md\"; the doc: `/home/dev/doc.html`. Also /home/dev/old.htm; \
+        not /elsewhere/x.md, /home/dev/x.txt, /home/dev/../etc/p.md, \
+        home/dev/r.md, /home/dev/v.mdx or /home/dev/w.xhtml";
     assert_eq!(
         files_in(input),
         [
             "/run/scratch/s/plan-brief.md",
             "/home/dev/a/b.md",
-            "/home/dev/q.md"
+            "/home/dev/q.md",
+            "/home/dev/doc.html",
+            "/home/dev/old.htm"
         ]
     );
     assert_eq!(

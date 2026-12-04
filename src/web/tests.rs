@@ -821,6 +821,63 @@ async fn a_local_file_is_a_page_of_its_own_and_only_under_a_root() {
     assert_lacks(&unsigned, "Brief");
 }
 
+/// An HTML file under a root is handed to the desktop's opener by its resolved path, and is
+/// never served; one outside the roots, a markdown file, or a path that is not one is refused
+/// before anything runs.
+/// Mutation, each ran red: launch the path as written, skipping `file::openable` (the alias
+/// runs unresolved); accept a `.md` path in `html_file_field` (refused later, as 403).
+#[tokio::test]
+async fn an_html_file_is_opened_by_the_desktop_and_never_served() {
+    let start = Output {
+        exit: Exit::Success,
+        stdout: Vec::new(),
+        stderr: String::new(),
+    };
+    let site = site("open-file", fixture(), vec![Ok(start)]).await;
+    let root = site.scratch.join("files");
+    std::fs::write(root.join("doc.html"), "<p>doc</p>").unwrap();
+    std::fs::write(site.scratch.join("outside.html"), "<p>no</p>").unwrap();
+    std::os::unix::fs::symlink(root.join("doc.html"), root.join("alias.html")).unwrap();
+    let body = |path: &Path| {
+        format!(
+            "path={}",
+            percent_encoding::utf8_percent_encode(
+                &path.to_string_lossy(),
+                percent_encoding::NON_ALPHANUMERIC
+            )
+        )
+    };
+    let opened = post(&site, "/open-file", &body(&root.join("alias.html"))).await;
+    assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
+    let resolved = std::fs::canonicalize(root.join("doc.html")).unwrap();
+    assert_eq!(
+        site.runner.lines(),
+        [format!("xdg-open {}", resolved.display())]
+    );
+    for (path, status) in [
+        (site.scratch.join("outside.html"), StatusCode::BAD_REQUEST),
+        (root.join("brief.md"), StatusCode::BAD_REQUEST),
+        (root.join("none.html"), StatusCode::NOT_FOUND),
+    ] {
+        let refused = post(&site, "/open-file", &body(&path)).await;
+        assert_eq!(
+            refused.status,
+            status,
+            "{}: {}",
+            path.display(),
+            refused.body
+        );
+    }
+    assert_eq!(site.runner.lines().len(), 1, "nothing else ran");
+    assert_eq!(
+        page(&site, &format!("/file?{}", body(&root.join("doc.html"))))
+            .await
+            .status,
+        StatusCode::FORBIDDEN,
+        "the site never serves an HTML file"
+    );
+}
+
 // --- pages ---
 
 /// The inbox: cards in the model's order, the blocked wait, the question with its numbered

@@ -19,7 +19,7 @@ mod turn;
 
 pub use activity::{Activity, ActivityKind, BgState, ListingStatus, WaitingFor};
 pub use age::{Age, secs_since};
-pub use file::{FileRootError, FileRoots, LocalFile, LocalFileError, is_markdown};
+pub use file::{FileKind, FileRootError, FileRoots, LocalFile, LocalFileError};
 pub use ids::{Pid, ProjectDirName, ProjectDirNameError, SessionId, SessionIdError};
 pub use link::{
     Host, HostError, Identifier, JiraKey, JiraPrefix, JiraPrefixError, Link, LinkParseError,

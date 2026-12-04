@@ -7,15 +7,15 @@
 //! `Redacted` through [`redact`], the one call of the constructor in the view. `maud` escapes
 //! whatever a template interpolates. External `href`s are written only by [`external_link`],
 //! from a [`SafeUrl`]; the site's own by [`local_link`], from a [`Page`], and by
-//! [`file_link`], from a [`LocalFile`].
+//! [`file_link`], from a [`LocalFile`], which for an HTML file writes no `href` at all.
 
 use jiff::tz::TimeZone;
 use maud::{Markup, Render, html};
 
 use crate::gh::{Answer, Checks, Observed, PrLifecycle, Readiness, Reading, ReviewDecision};
 use crate::types::{
-    Activity, ActivityKind, Age, AskUserQuestion, Instant, LocalFile, MultiSelect, PendingCard,
-    SafeUrl, TurnTrigger, WaitingFor, secs_since,
+    Activity, ActivityKind, Age, AskUserQuestion, FileKind, Instant, LocalFile, MultiSelect,
+    PendingCard, SafeUrl, TurnTrigger, WaitingFor, secs_since,
 };
 use crate::util::redact::Redacted;
 use crate::web::route::{Page, file_href};
@@ -39,10 +39,21 @@ pub(super) fn local_link(page: &Page, label: &Redacted<String>) -> Markup {
     html! { a href=(page.to_string()) { (label) } }
 }
 
-/// A link to a local file the site shows: the page's script opens it in a pop-up, and a
-/// modified click or a script-less page opens the file's own page.
+/// A local file, made something to click. Markdown is a link the site shows: the page's script
+/// opens it in a pop-up, and a modified click or a script-less page opens the file's own page.
+/// HTML is never served, and a page cannot link to a `file://` URL, so it is a button that
+/// looks like a link, whose click asks the desktop to open the file in the browser.
 pub(super) fn file_link(file: &LocalFile, label: &Markup) -> Markup {
-    html! { a.file-link href=(file_href(file)) title=(redact(&file.to_string())) { (label) } }
+    let path = redact(&file.to_string());
+    match file.kind() {
+        FileKind::Markdown => {
+            html! { a.file-link href=(file_href(file)) title=(path) { (label) } }
+        }
+        FileKind::Html => html! {
+            button.file-open type="button" data-path=(file.to_string())
+                title={ "Open " (path) " in the browser" } { (label) }
+        },
+    }
 }
 
 /// A link out, opened in a new tab without handing over the opener.
