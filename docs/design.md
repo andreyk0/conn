@@ -45,6 +45,10 @@ the session does after it. Only the session knows which of its words answer a qu
 answer often lands mid-turn, and not every prompt is a question), so it says so: `conn answer`
 appends the question in a few words and the answer, as markdown, to `answers.jsonl`. The text
 conn's hook adds at every session start and after a compaction tells each session when to run it.
+A card shows only a turn's last message (Claude Code's `last_assistant_message`), and the user
+replies from the card, so the session pins first and ends its turn on the answer itself, never on
+"I pinned it"; the start text says so, and so does `conn answer`'s own output, which reaches a
+session that started before the start text did.
 
 The session's page lists its answers under its card, newest first, each beside the user's latest
 prompt before it (the question in their own words, from the transcript, not stored). Every card of

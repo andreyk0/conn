@@ -41,8 +41,10 @@ owner; leave the ticket to it.
 defer ABC-123 --until <time> --check \"<what to check then>\"`, so nobody checks it before then.
 - When you answer something the user asked you to explain, clarify or justify (not a decision \
 you asked them for), also pin it: `conn answer --question \"<what was asked, in a few words>\"` \
-with the answer on stdin, written to stand on its own. The user finds it on this session's page \
-after the terminal has scrolled past it. Pin answers only, never status or progress.";
+with the answer on stdin, written to stand on its own, before you give it; then end your turn \
+with the answer itself, never with a note that you pinned it, since the card the user replies from \
+shows only your last message. The user finds the pin on this session's page after the terminal \
+has scrolled past it. Pin answers only, never status or progress.";
 
 /// The text for `session` at this moment, or nothing to say.
 pub fn text(

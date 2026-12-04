@@ -320,6 +320,11 @@ pub async fn dispatch(command: Command) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What `conn answer` tells the session once the answer is pinned.
+const PINNED: &str = "Pinned on this session's page in conn. End your turn with the answer \
+    itself, not a note that you pinned it: the user replies from a card that shows only your \
+    last message.";
+
 /// `conn answer`: the answer on stdin, pinned for the session running the command.
 fn pin_answer(question: Note, actor: Actor) -> anyhow::Result<()> {
     use std::io::Read as _;
@@ -348,10 +353,9 @@ fn pin_answer(question: Note, actor: Actor) -> anyhow::Result<()> {
             answer,
         },
     )?;
-    writeln!(
-        std::io::stdout(),
-        "Pinned on this session's page in conn; the user sees it there."
-    )?;
+    // Read by the session that pinned it, at the moment it decides what to say last: the inbox
+    // card the user replies from shows only a turn's last message.
+    writeln!(std::io::stdout(), "{PINNED}")?;
     Ok(())
 }
 
@@ -597,6 +601,13 @@ mod tests {
         );
         assert!(parse(&["answer"]).is_err(), "a question is required");
         assert!(parse(&["answer", "--question", "  "]).is_err());
+    }
+
+    /// What the session reads right after pinning tells it to end on the answer: the card
+    /// shows only its last message. Mutation: go back to only confirming the pin (red).
+    #[test]
+    fn pinning_tells_the_session_to_end_on_the_answer() {
+        assert!(PINNED.contains("End your turn with the answer"), "{PINNED}");
     }
 
     #[test]
