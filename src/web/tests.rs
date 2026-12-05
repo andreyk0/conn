@@ -3062,72 +3062,80 @@ async fn an_unreachable_compositor_is_reported_as_unavailable() {
     assert_has(&reply, "niri is not installed or not on PATH");
 }
 
-// --- conn next ---
+// --- conn next, prev, first and last ---
 
-/// Which card `conn next` raises, over the fixture's inbox (1, then 3, then 2; 4 is marked
-/// done): the one after the focused terminal's card, wrapping round; the first from anywhere
-/// else; a card whose session has no terminal is passed over.
-/// Mutation, each ran red: start after nothing (the focused card itself); stop at the end
-/// instead of wrapping; drop the terminal filter; count the ordinal from 0.
+/// Which card `conn next` and `conn prev` raise, over the fixture's inbox (1, then 3, then 2;
+/// 4 is marked done): the one after or before the focused terminal's card, wrapping round; the
+/// first or the last from anywhere else; a card whose session has no terminal is passed over.
+/// Mutation, each ran red: start at the focused card itself (either way); stop at the end
+/// instead of wrapping (either way); start a previous walk from nowhere at the first card;
+/// drop the terminal filter; count the ordinal from 0.
 #[test]
-fn next_card_is_the_one_after_the_focused_terminal_wrapping_round() {
-    use crate::model::Next;
-    let raised = |model: &Model, focused: Option<u8>| match model
-        .next_card(focused.map(sid).as_ref())
+fn the_walk_takes_the_card_beside_the_focused_terminal_wrapping_round() {
+    use crate::model::{Walk, Way};
+    // The card raised, as "session ordinal/of": every fixture id starts with the same block,
+    // so the session is told by its last digit.
+    let raised = |model: &Model, focused: Option<u8>, way: Way| match model
+        .walk(focused.map(sid).as_ref(), way)
     {
-        Next::Card { entry, ordinal, of } => format!("{} {ordinal}/{of}", entry.session.short()),
-        Next::Empty => "empty".to_owned(),
-        Next::NoTerminal { of } => format!("no terminal of {of}"),
+        Walk::Card { entry, ordinal, of } => {
+            let id = entry.session.as_str();
+            format!("{} {ordinal}/{of}", id.get(id.len() - 1..).unwrap())
+        }
+        Walk::Empty => "empty".to_owned(),
+        Walk::NoTerminal { of } => format!("no terminal of {of}"),
     };
     let model = fixture();
-    for (focused, expected) in [
-        (None, "00000000 1/3"),
-        (Some(1), "00000000 2/3"),
-        (Some(3), "00000000 3/3"),
-        (Some(2), "00000000 1/3"),
-        (Some(4), "00000000 1/3"),
-        (Some(5), "00000000 1/3"),
-    ] {
-        assert_eq!(raised(&model, focused), expected, "focused {focused:?}");
-    }
-    // Every fixture id starts with the same block, so the session itself is checked here.
-    let session_of =
-        |model: &Model, focused: Option<u8>| match model.next_card(focused.map(sid).as_ref()) {
-            Next::Card { entry, .. } => Some(entry.session.clone()),
-            Next::Empty | Next::NoTerminal { .. } => None,
-        };
-    for (focused, expected) in [
-        (None, 1),
-        (Some(1), 3),
-        (Some(3), 2),
-        (Some(2), 1),
-        (Some(4), 1),
+    // The inbox holds sessions 1, 3 and 2, in that order; 4 and 5 have no card in it.
+    for (focused, next, previous) in [
+        (None, "1 1/3", "2 3/3"),
+        (Some(1), "3 2/3", "2 3/3"),
+        (Some(3), "2 3/3", "1 1/3"),
+        (Some(2), "1 1/3", "3 2/3"),
+        (Some(4), "1 1/3", "2 3/3"),
+        (Some(5), "1 1/3", "2 3/3"),
     ] {
         assert_eq!(
-            session_of(&model, focused),
-            Some(sid(expected)),
-            "focused {focused:?}"
+            raised(&model, focused, Way::Next),
+            next,
+            "next from {focused:?}"
+        );
+        assert_eq!(
+            raised(&model, focused, Way::Previous),
+            previous,
+            "previous from {focused:?}"
         );
     }
 
-    let mut no_terminal_for_3 = fixture();
-    for view in &mut no_terminal_for_3.sessions {
-        if view.session.id == sid(3) {
-            view.session.kind = SessionKind::Headless;
+    // The fixture with session `id` running headless, in no terminal.
+    let headless = |id: u8| {
+        let mut model = fixture();
+        for view in &mut model.sessions {
+            if view.session.id == sid(id) {
+                view.session.kind = SessionKind::Headless;
+            }
         }
-    }
-    assert_eq!(session_of(&no_terminal_for_3, Some(1)), Some(sid(2)));
-    assert_eq!(raised(&no_terminal_for_3, Some(1)), "00000000 3/3");
+        model
+    };
+    assert_eq!(raised(&headless(3), Some(1), Way::Next), "2 3/3");
+    assert_eq!(raised(&headless(3), Some(2), Way::Previous), "1 1/3");
+    // Passing over a card at either end wraps round to the other.
+    assert_eq!(raised(&headless(2), Some(3), Way::Next), "1 1/3");
+    assert_eq!(raised(&headless(1), Some(3), Way::Previous), "2 3/3");
 
     let mut none_in_a_terminal = fixture();
     for view in &mut none_in_a_terminal.sessions {
         view.session.kind = SessionKind::Headless;
     }
-    assert_eq!(raised(&none_in_a_terminal, None), "no terminal of 3");
+    for way in [Way::Next, Way::Previous] {
+        assert_eq!(raised(&none_in_a_terminal, None, way), "no terminal of 3");
+    }
 
     let mut empty = fixture();
     empty.cards.clear();
-    assert_eq!(raised(&empty, None), "empty");
+    for way in [Way::Next, Way::Previous] {
+        assert_eq!(raised(&empty, None, way), "empty");
+    }
 }
 
 /// The windows the compositor lists for `conn next`: session 1's terminal focused last, and a
@@ -3156,7 +3164,7 @@ fn serve_control(site: &Site) -> PathBuf {
 /// was focused (session 1 is raised again).
 #[tokio::test]
 async fn conn_next_raises_the_next_cards_terminal_over_the_socket() {
-    use super::control::{NextReply, ask_next};
+    use super::control::{Reply, Request, ask};
     let site = site(
         "next",
         fixture(),
@@ -3170,10 +3178,10 @@ async fn conn_next_raises_the_next_cards_terminal_over_the_socket() {
     )
     .await;
     let state_dir = serve_control(&site);
-    let raised = ask_next(&state_dir).await.unwrap();
+    let raised = ask(&state_dir, Request::Next).await.unwrap();
     assert_eq!(
         raised,
-        NextReply::Raised {
+        Reply::Raised {
             name: "Schema question · 00000000".to_owned(),
             ordinal: 2,
             of: 3,
@@ -3192,8 +3200,8 @@ async fn conn_next_raises_the_next_cards_terminal_over_the_socket() {
         ]
     );
     // The fixture's own windows: session 1's terminal focused last, none for session 3.
-    let not_raised = ask_next(&state_dir).await.unwrap();
-    let NextReply::NotRaised {
+    let not_raised = ask(&state_dir, Request::Next).await.unwrap();
+    let Reply::NotRaised {
         name,
         ordinal,
         detail,
@@ -3211,6 +3219,35 @@ async fn conn_next_raises_the_next_cards_terminal_over_the_socket() {
     );
 }
 
+/// `conn first` raises the longest waiting card's terminal without asking which terminal was
+/// focused: one listing, to find the card's window, then the focus.
+/// Mutation: walk from the focused terminal (red: three calls, and session 3's window).
+#[tokio::test]
+async fn conn_first_raises_the_longest_waiting_card_whatever_is_focused() {
+    use super::control::{Reply, Request, ask};
+    let site = site("first", fixture(), vec![ok(NEXT_WINDOWS), ok("")]).await;
+    let state_dir = serve_control(&site);
+    let raised = ask(&state_dir, Request::First).await.unwrap();
+    assert!(
+        matches!(
+            raised,
+            Reply::Raised {
+                ordinal: 1,
+                of: 3,
+                ..
+            }
+        ),
+        "{raised:?}"
+    );
+    assert_eq!(
+        site.runner.lines(),
+        [
+            "niri msg --json windows",
+            "niri msg action focus-window --id 11"
+        ]
+    );
+}
+
 /// With no server the command says so; a socket file a dead server left is replaced; the
 /// file goes when the server stops; only its user can reach it; a request that is not one is
 /// dropped and the next one is still answered; a server that closes without a reply is told
@@ -3220,7 +3257,7 @@ async fn conn_next_raises_the_next_cards_terminal_over_the_socket() {
 /// empty reply as a malformed one.
 #[tokio::test]
 async fn the_control_socket_is_one_per_server_and_goes_with_it() {
-    use super::control::{AskError, NextReply, SOCKET, ask_next};
+    use super::control::{AskError, Reply, Request, SOCKET, ask};
     use std::os::unix::fs::PermissionsExt;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let mut model = fixture();
@@ -3228,7 +3265,7 @@ async fn the_control_socket_is_one_per_server_and_goes_with_it() {
     let site = site("control", model, Vec::new()).await;
     let state_dir = site.scratch.join("state");
     assert!(matches!(
-        ask_next(&state_dir).await,
+        ask(&state_dir, Request::Next).await,
         Err(AskError::NotServing { .. })
     ));
 
@@ -3236,7 +3273,7 @@ async fn the_control_socket_is_one_per_server_and_goes_with_it() {
     let stale = std::os::unix::net::UnixListener::bind(state_dir.join(SOCKET)).unwrap();
     drop(stale);
     assert!(matches!(
-        ask_next(&state_dir).await,
+        ask(&state_dir, Request::Next).await,
         Err(AskError::NotServing { .. })
     ));
 
@@ -3251,7 +3288,10 @@ async fn the_control_socket_is_one_per_server_and_goes_with_it() {
             .await
             .unwrap();
     });
-    assert!(matches!(ask_next(&state_dir).await, Err(AskError::NoReply)));
+    assert!(matches!(
+        ask(&state_dir, Request::Next).await,
+        Err(AskError::NoReply)
+    ));
     hang_up.await.unwrap();
 
     let state_dir = serve_control(&site);
@@ -3266,7 +3306,7 @@ async fn the_control_socket_is_one_per_server_and_goes_with_it() {
         .unwrap();
     bad.write_all(b"\"raise everything\"\n").await.unwrap();
     drop(bad);
-    assert_eq!(ask_next(&state_dir).await.unwrap(), NextReply::Empty);
+    assert_eq!(ask(&state_dir, Request::Next).await.unwrap(), Reply::Empty);
     assert_eq!(
         site.runner.lines().len(),
         0,

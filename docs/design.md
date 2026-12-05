@@ -562,14 +562,15 @@ forbids caching, framing and sniffing, and its content security policy allows th
 style sheet and scripts and its own origin and nothing else. A change is a form post whose fields are parsed into a
 typed action at the boundary; a field that fails names itself in the 400.
 
-`conn next` reaches the server another way: the Unix socket `serve.sock` in the state directory,
-one JSON line each way. It takes no token, because the directory is the user's alone (`0700`)
-and the socket says so too (`0600`): who can reach it can already read every file the server
-keeps. It admits one request, which raises the next inbox card's terminal, as an "Open terminal"
-click does. The server replaces a socket file left by a dead server at start (it holds the
+`conn next`, `prev`, `first` and `last` reach the server another way: the Unix socket
+`serve.sock` in the state directory, one JSON line each way. It takes no token, because the
+directory is the user's alone (`0700`) and the socket says so too (`0600`): who can reach it can
+already read every file the server keeps. It admits one kind of request, which raises an inbox
+card's terminal (the next, the previous, the first or the last), as an "Open terminal" click
+does. The server replaces a socket file left by a dead server at start (it holds the
 directory's lock, so none other is alive) and removes its own when it stops on Ctrl-C; one a
-killed server leaves answers nobody, which `conn next` reports as no server, until the next start
-replaces it.
+killed server leaves answers nobody, which the commands report as no server, until the next
+start replaces it.
 
 ## What it does to the world
 
@@ -620,7 +621,7 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
     while a page was viewed in the last hour. A refusal as too frequent (HTTP 429) backs off:
     each one in a row doubles the wait, up to sixteen minutes, and a longer `Retry-After` is
     honoured up to an hour; a successful read restores the minute.
-  - `niri msg` to find a window and to focus it, on the human's click or `conn next`, and to list the windows
+  - `niri msg` to find a window and to focus it, on the human's click or key (`conn next` and its kin), and to list the windows
     when a page asks for the terminal last in (`GET /terminal`), which it does when the browser
     window gets the focus or the tab is shown, never on a timer; `notify-send` with a count
     and no session text, at most one a minute; `xdg-open` with the sign-in URL under `--open`.

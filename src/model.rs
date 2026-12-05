@@ -581,9 +581,18 @@ impl Claim {
     }
 }
 
-/// What [`Model::next_card`] found.
+/// Which way [`Model::walk`] goes through the inbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// Towards the newer cards, from the longest waiting.
+    Next,
+    /// Towards the longer waiting cards, from the newest.
+    Previous,
+}
+
+/// What [`Model::walk`] found.
 #[derive(Debug, Clone, Copy)]
-pub enum Next<'m> {
+pub enum Walk<'m> {
     /// The inbox holds no card on the human.
     Empty,
     /// `of` cards are in the inbox, and none of their sessions runs in a terminal.
@@ -735,37 +744,45 @@ impl Model {
             .filter(|entry| entry.place() == Place::Inbox)
     }
 
-    /// The inbox card `conn next` raises: among the cards whose session runs in a terminal,
-    /// the first after `focused`'s card in the inbox's order, wrapping round to the longest
-    /// waiting; the longest waiting when `focused` has no card there. The caller passes the
-    /// terminal focused last, so pressing it again, from the terminal it raised or from the
-    /// browser after it, moves on to the next card. Review requests are not sessions and have
-    /// no terminal.
-    pub fn next_card(&self, focused: Option<&SessionId>) -> Next<'_> {
+    /// The inbox card `conn next` and `conn prev` raise: among the cards whose session runs in
+    /// a terminal, the first beside `focused`'s card in the inbox's order, the `way` given,
+    /// wrapping round at the end; when `focused` has no card there, the longest waiting
+    /// ([`Way::Next`]) or the newest ([`Way::Previous`]). The caller passes the terminal focused
+    /// last, so pressing it again, from the terminal it raised or from the browser after it,
+    /// moves on. Review requests are not sessions and have no terminal.
+    pub fn walk(&self, focused: Option<&SessionId>, way: Way) -> Walk<'_> {
         let inbox: Vec<&CardEntry> = self.inbox().collect();
         let of = inbox.len();
-        if of == 0 {
-            return Next::Empty;
-        }
+        let Some(last) = of.checked_sub(1) else {
+            return Walk::Empty;
+        };
         let in_terminal = |entry: &CardEntry| {
             self.session(&entry.session)
                 .is_some_and(|view| view.session.runs_in_terminal())
         };
-        let start = focused
-            .and_then(|id| inbox.iter().position(|entry| entry.session == *id))
-            .map_or(0, |index| index + 1);
-        // Every index once, from `start` on, wrapping round.
-        (0..of)
-            .map(|step| (start + step) % of)
+        let at = focused.and_then(|id| inbox.iter().position(|entry| entry.session == *id));
+        // Every index once, from the first one the way gives on, wrapping round.
+        let order: Vec<usize> = match way {
+            Way::Next => {
+                let start = at.map_or(0, |index| (index + 1) % of);
+                (0..of).map(|step| (start + step) % of).collect()
+            }
+            Way::Previous => {
+                let start = at.map_or(last, |index| (index + last) % of);
+                (0..of).map(|step| (start + of - step) % of).collect()
+            }
+        };
+        order
+            .into_iter()
             .find_map(|index| {
                 let entry = *inbox.get(index)?;
-                in_terminal(entry).then_some(Next::Card {
+                in_terminal(entry).then_some(Walk::Card {
                     entry,
                     ordinal: index + 1,
                     of,
                 })
             })
-            .unwrap_or(Next::NoTerminal { of })
+            .unwrap_or(Walk::NoTerminal { of })
     }
 
     /// How many things the inbox holds: the cards on the human and the review requests.

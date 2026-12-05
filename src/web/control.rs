@@ -1,5 +1,5 @@
-//! The control socket: how `conn next`, bound to a key in the compositor, asks the running
-//! server to raise the terminal of the next card in the inbox.
+//! The control socket: how `conn next`, `prev`, `first` and `last`, bound to keys in the
+//! compositor, ask the running server to raise the terminal of a card in the inbox.
 //!
 //! Only the server holds the inbox, so the command asks it rather than building one. The
 //! socket is `serve.sock` in the state directory, which is the user's alone (`0700`), so
@@ -22,7 +22,7 @@ use tokio::net::{UnixListener, UnixStream};
 use super::App;
 use super::action::{self, Effects, FocusOutcome};
 use crate::gist::GistView;
-use crate::model::Next;
+use crate::model::{Walk, Way};
 use crate::sessions::windows::{self, session_title};
 use crate::util::fs::FILE_MODE;
 
@@ -35,8 +35,8 @@ const REQUEST_BYTES_MAX: u64 = 1024;
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// How long a client may take to send its request.
 const REQUEST_WAIT: Duration = Duration::from_secs(5);
-/// How long `conn next` waits for the reply: the server runs the compositor's tool three times
-/// (the windows, to tell the focused one; the windows again, to find the card's; the focus),
+/// How long a client waits for the reply: the server runs the compositor's tool at most three
+/// times (the windows, to tell the focused one; the windows again, to find the card's; the focus),
 /// each bounded by [`windows::TIMEOUT`], and has a little more to do besides.
 const REPLY_WAIT: Duration = windows::TIMEOUT
     .saturating_mul(3)
@@ -46,14 +46,42 @@ const REPLY_WAIT: Duration = windows::TIMEOUT
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
-    /// Raise the terminal of the inbox card after the one whose terminal is focused.
+    /// Raise the terminal of the inbox card after the one whose terminal was focused last.
     Next,
+    /// Raise the terminal of the inbox card before the one whose terminal was focused last.
+    Previous,
+    /// Raise the terminal of the longest waiting inbox card.
+    First,
+    /// Raise the terminal of the newest inbox card.
+    Last,
 }
 
-/// What the server did about [`Request::Next`].
+/// Where a walk through the inbox starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// Beside the card whose terminal was focused last.
+    Focused,
+    /// At the end the way begins from: the first card going forward, the last going back.
+    End,
+}
+
+impl Request {
+    /// The walk it asks for: [`Request::First`] is a walk forward from the end, and
+    /// [`Request::Last`] one backward.
+    fn walk(self) -> (Start, Way) {
+        match self {
+            Self::Next => (Start::Focused, Way::Next),
+            Self::Previous => (Start::Focused, Way::Previous),
+            Self::First => (Start::End, Way::Next),
+            Self::Last => (Start::End, Way::Previous),
+        }
+    }
+}
+
+/// What the server did about a [`Request`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum NextReply {
+pub enum Reply {
     /// The card's terminal is raised; it is the `ordinal`th of the inbox's `of`, from 1.
     Raised {
         name: String,
@@ -73,8 +101,8 @@ pub enum NextReply {
     },
 }
 
-impl NextReply {
-    /// The line `conn next` prints.
+impl Reply {
+    /// The line the command prints.
     pub fn words(&self) -> String {
         match self {
             Self::Raised { name, ordinal, of } => {
@@ -103,7 +131,7 @@ pub enum ServeError {
     Bind { path: PathBuf, source: io::Error },
 }
 
-/// Why `conn next` got no answer.
+/// Why a client got no answer.
 #[derive(Debug, thiserror::Error)]
 pub enum AskError {
     /// No socket, or one nobody listens on: no server runs over the state directory, or the
@@ -215,7 +243,10 @@ async fn answer(stream: UnixStream, app: &App) {
         }
     };
     let reply = match request {
-        Ok(Request::Next) => next(app).await,
+        Ok(request) => {
+            let (start, way) = request.walk();
+            walk(app, start, way).await
+        }
         Err(error) => {
             tracing::warn!(%error, "a control request is not one");
             return;
@@ -234,28 +265,31 @@ async fn answer(stream: UnixStream, app: &App) {
     }
 }
 
-/// Raises the terminal of the card [`crate::model::Model::next_card`] picks after the one
-/// whose terminal was focused last. A compositor that cannot say which was focused starts
-/// from the first card; raising it then reports the same trouble.
-async fn next(app: &App) -> NextReply {
+/// Raises the terminal of the card [`crate::model::Model::walk`] picks `way` from `start`. A
+/// compositor that cannot say which terminal was focused starts the walk from the end;
+/// raising the card then reports the same trouble.
+async fn walk(app: &App, start: Start, way: Way) -> Reply {
     let parts = &app.inner;
     // With no card to raise, whichever terminal is focused does not matter: the compositor is
     // not asked.
-    match parts.model.read().await.next_card(None) {
-        Next::Empty => return NextReply::Empty,
-        Next::NoTerminal { of } => return NextReply::NoTerminal { of },
-        Next::Card { .. } => {}
+    match parts.model.read().await.walk(None, way) {
+        Walk::Empty => return Reply::Empty,
+        Walk::NoTerminal { of } => return Reply::NoTerminal { of },
+        Walk::Card { .. } => {}
     }
-    let focused = action::last_terminal(&parts.model, &*parts.runner)
-        .await
-        .ok()
-        .flatten();
+    let focused = match start {
+        Start::Focused => action::last_terminal(&parts.model, &*parts.runner)
+            .await
+            .ok()
+            .flatten(),
+        Start::End => None,
+    };
     let (session, name, ordinal, of) = {
         let model = parts.model.read().await;
-        match model.next_card(focused.as_ref()) {
-            Next::Empty => return NextReply::Empty,
-            Next::NoTerminal { of } => return NextReply::NoTerminal { of },
-            Next::Card { entry, ordinal, of } => {
+        match model.walk(focused.as_ref(), way) {
+            Walk::Empty => return Reply::Empty,
+            Walk::NoTerminal { of } => return Reply::NoTerminal { of },
+            Walk::Card { entry, ordinal, of } => {
                 // Named as the hook titles a session, from the card's own gist: the window
                 // shows the same short id, though its headline may be an earlier gist's, the
                 // hook having set it at the last prompt.
@@ -285,11 +319,11 @@ async fn next(app: &App) -> NextReply {
         roots: parts.extractor.roots(),
     };
     let detail = match action::focus(&effects, &session).await {
-        Ok(FocusOutcome::Focused) => return NextReply::Raised { name, ordinal, of },
+        Ok(FocusOutcome::Focused) => return Reply::Raised { name, ordinal, of },
         Ok(outcome) => outcome.words().1,
         Err(error) => error.to_string(),
     };
-    NextReply::NotRaised {
+    Reply::NotRaised {
         name,
         ordinal,
         of,
@@ -297,8 +331,8 @@ async fn next(app: &App) -> NextReply {
     }
 }
 
-/// Asks the server over `state_dir` to raise the next card's terminal.
-pub async fn ask_next(state_dir: &Path) -> Result<NextReply, AskError> {
+/// Asks the server over `state_dir` to do what `request` says.
+pub async fn ask(state_dir: &Path, request: Request) -> Result<Reply, AskError> {
     let path = state_dir.join(SOCKET);
     let stream = UnixStream::connect(&path).await.map_err(|source| {
         // No file, or a file nobody listens on: a server that never ran, or one that died
@@ -317,9 +351,9 @@ pub async fn ask_next(state_dir: &Path) -> Result<NextReply, AskError> {
         }
     })?;
     let (reader, mut writer) = stream.into_split();
-    let mut request = serde_json::to_string(&Request::Next).map_err(AskError::Malformed)?;
-    request.push('\n');
-    writer.write_all(request.as_bytes()).await?;
+    let mut line = serde_json::to_string(&request).map_err(AskError::Malformed)?;
+    line.push('\n');
+    writer.write_all(line.as_bytes()).await?;
     let mut line = String::new();
     let read = tokio::time::timeout(REPLY_WAIT, BufReader::new(reader).read_line(&mut line))
         .await

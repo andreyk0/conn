@@ -165,10 +165,11 @@ export class World {
     await writeFile(path.join(project, `${id}.jsonl`), records.map((r) => JSON.stringify(r) + '\n').join(''));
   }
 
-  /// Runs `conn next` in this world: its exit code and what it printed.
-  next() {
+  /// Runs `conn <walk>` in this world (`next`, `prev`, `first` or `last`): its exit code and what
+  /// it printed.
+  walk(walk = 'next') {
     return new Promise((resolve) => {
-      execFile(BINARY, ['next'], { env: this.#env() }, (error, stdout, stderr) => {
+      execFile(BINARY, [walk], { env: this.#env() }, (error, stdout, stderr) => {
         resolve({ code: error ? error.code : 0, stdout, stderr });
       });
     });

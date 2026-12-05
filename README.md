@@ -166,38 +166,6 @@ you were last in carries a blue bar down its right side: when the browser window
 the page asks niri which terminal was focused last, so coming back from a terminal marks the
 session you just left.
 
-### Keys
-
-The pages take a few keys, shown in a bar at the bottom by `?` (which the tab remembers):
-
-- `j` and `k` choose the next and the previous card, as a click does; `o` raises the chosen
-  card's terminal and `r` opens its reply.
-- In a reply, `Escape` leaves the text box for the ↩ marks: `j` and `k` move between the lines,
-  and `r` or `Enter` opens a reply under the line. `Ctrl+Enter` sends, from a text box or a
-  mark, and `Escape` from a mark goes back to the cards.
-
-A key does nothing while you type in a text box, so `o`, `j`, `k` and `r` are text there, and
-nothing with `Ctrl`, `Alt` or `Meta` held is taken, apart from `Ctrl+Enter`. `Escape` leaves a
-box only where that loses nothing: a reply's boxes, kept as a draft, and a box you have not
-changed (a search box's first `Escape` clears it, the next one leaves it).
-
-### From a compositor key: `conn next`
-
-```
-conn next
-```
-
-raises the terminal of the next card in the inbox: the one after the card whose terminal was
-focused last, wrapping round to the first, skipping sessions that do not run in a terminal
-(a card whose window cannot be found is not skipped: it is named, with why). It asks the
-running `conn serve`, over the socket `serve.sock` in the state directory, and prints the card's
-name and place ("Schema question · 1a2b3c4d (2 of 3 in the inbox)"); with nothing to raise it
-says why and exits 1. Bound to a key in niri, it walks the inbox without the browser:
-
-```
-binds { Mod+N { spawn "conn" "next"; } }
-```
-
 The header's right side shows the plan's rate-limit windows (five hours, the week, and any
 model's own weekly allowance) as small meters, amber from 75% and red from 90%, each followed by
 when it resets (↻3h 5m for the five hours, ↻Fri 15:00 for a week). They are read once a minute while a conn page was viewed in the last hour, with
@@ -223,6 +191,48 @@ An empty inbox says "Nothing needs you." only when every source was read and eve
 could be classified. Otherwise it says what was not read, and a session whose state could not be
 told is counted ("N sessions could not be classified") with a link to `/sessions`, which shows the
 reason for each.
+
+### Keys
+
+The pages take a few keys, shown in a bar at the bottom by `?` (which the tab remembers):
+
+- `j` and `k` choose the next and the previous card, as a click does; `o` raises the chosen
+  card's terminal and `r` opens its reply.
+- In a reply, `Escape` leaves the text box for the ↩ marks: `j` and `k` move between the lines,
+  and `r` or `Enter` opens a reply under the line. `Ctrl+Enter` sends, from a text box or a
+  mark, and `Escape` from a mark goes back to the cards.
+
+A key does nothing while you type in a text box, so `o`, `j`, `k` and `r` are text there, and
+nothing with `Ctrl`, `Alt` or `Meta` held is taken, apart from `Ctrl+Enter`. `Escape` leaves a
+box only where that loses nothing: a reply's boxes, kept as a draft, and a box you have not
+changed (a search box's first `Escape` clears it, the next one leaves it).
+
+### From compositor keys: `conn next`, `prev`, `first`, `last`
+
+```
+conn next    # the card after the one whose terminal was focused last
+conn prev    # the card before it
+conn first   # the card waiting longest
+conn last    # the newest card
+```
+
+each raises the terminal of a card in the inbox, skipping sessions that do not run in a terminal
+(a card whose window cannot be found is not skipped: it is named, with why). `next` and `prev`
+start from the terminal focused last, wherever the focus is now, and wrap round; from a terminal
+with no card, they start at the first or the last card. They ask the running `conn serve`, over
+the socket `serve.sock` in the state directory, and print the card's name and place ("Schema
+question · 1a2b3c4d (2 of 3 in the inbox)"); with nothing to raise they say why and exit 1.
+Bound to keys in niri, they walk the inbox without the browser; as on the page, `j` goes down
+the inbox, towards the newer cards, so `Shift+J` goes to the bottom:
+
+```
+binds {
+    Mod+J       { spawn "conn" "next"; }
+    Mod+K       { spawn "conn" "prev"; }
+    Mod+Shift+J { spawn "conn" "last"; }
+    Mod+Shift+K { spawn "conn" "first"; }
+}
+```
 
 ### The map
 

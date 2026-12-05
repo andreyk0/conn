@@ -14,8 +14,9 @@
 //!
 //! Access is loopback only, with two tokens generated at launch, one to read and one to write:
 //! see [`auth`]. The one line the process prints is the sign-in URL, which carries the read
-//! token. `conn next` reaches the server through the state directory instead, over the
-//! [`control`] socket, which admits one request: raise the next inbox card's terminal.
+//! token. `conn next`, `prev`, `first` and `last` reach the server through the state directory
+//! instead, over the [`control`] socket, which admits one kind of request: raise an inbox
+//! card's terminal.
 //!
 //! **The URL scheme, the cookie, the `data-write-token` attribute and the `X-Conn-Token` header
 //! are a contract with the browser.** Pages: `/`, `/sessions`, `/sessions/<id>`, `/dormant`,
@@ -164,7 +165,7 @@ const OPENER: &str = "xdg-open";
 
 /// Starts the poller's handle serving on `127.0.0.1:port` until interrupted.
 ///
-/// Binds first, the port and then the control socket `conn next` asks ([`control`]), then
+/// Binds first, the port and then the control socket `conn next` and its kin ask ([`control`]), then
 /// prints the one line of output: the sign-in URL; then opens it, if asked.
 pub async fn serve(
     port: std::num::NonZeroU16,

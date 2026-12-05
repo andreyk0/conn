@@ -20,7 +20,7 @@ use crate::ledger::command::{Context as LedgerContext, IfOwned, Request, Session
 use crate::ledger::{Note, Outcome, Slug, Subject, WaitOn};
 use crate::types::{Instant, JiraKey, SessionId};
 use crate::util::runner::{CommandRunner, TokioRunner};
-use crate::web::SignIn;
+use crate::web::{SignIn, control};
 use crate::{events, ledger, replay, snapshot, state, web};
 
 #[derive(Debug, Parser)]
@@ -128,9 +128,20 @@ pub enum Command {
     },
     /// Raise the terminal of the next card in the inbox: the card after the one whose terminal
     /// was focused last, wherever the focus is now, wrapping round; the one waiting longest
-    /// when that terminal has no card. Asks the running `conn serve`; bind it to a key in the
-    /// compositor.
+    /// when that terminal has no card. Skips cards with no terminal. Asks the running
+    /// `conn serve`; bind it to a key in the compositor.
     Next,
+    /// Raise the terminal of the previous card in the inbox: the card before the one whose
+    /// terminal was focused last, wherever the focus is now, wrapping round; the newest when
+    /// that terminal has no card. Skips cards with no terminal. Asks the running `conn serve`;
+    /// bind it to a key in the compositor.
+    Prev,
+    /// Raise the terminal of the inbox card waiting longest. Skips cards with no terminal.
+    /// Asks the running `conn serve`; bind it to a key in the compositor.
+    First,
+    /// Raise the terminal of the newest inbox card. Skips cards with no terminal. Asks the
+    /// running `conn serve`; bind it to a key in the compositor.
+    Last,
     /// Pin your answer to something the user asked you to explain or clarify, read from stdin:
     /// the session's page lists it, so it can be found after the terminal scrolls past it.
     Answer {
@@ -301,6 +312,9 @@ fn is_hook(command: &Command) -> bool {
         | Command::Rollout { .. }
         | Command::Defer { .. }
         | Command::Next
+        | Command::Prev
+        | Command::First
+        | Command::Last
         | Command::Answer { .. } => false,
     }
 }
@@ -322,23 +336,28 @@ pub async fn dispatch(command: Command) -> anyhow::Result<()> {
         | Command::Rollout { .. }
         | Command::Defer { .. } => run_ledger(command)?,
         Command::Answer { question, actor } => pin_answer(question, actor)?,
-        Command::Next => next().await?,
+        Command::Next => walk(control::Request::Next).await?,
+        Command::Prev => walk(control::Request::Previous).await?,
+        Command::First => walk(control::Request::First).await?,
+        Command::Last => walk(control::Request::Last).await?,
     }
     Ok(())
 }
 
-/// `conn next`: asks the server to raise the next inbox card's terminal and prints what it
-/// did; fails when no terminal was raised, so a key binding's script can tell.
-async fn next() -> anyhow::Result<()> {
-    use crate::web::control::{NextReply, ask_next};
+/// `conn next`, `prev`, `first` and `last`: asks the server to raise the terminal of the inbox
+/// card the request names and prints what it did; fails when no terminal was raised, so a key
+/// binding's script can tell.
+async fn walk(request: control::Request) -> anyhow::Result<()> {
     let config = Config::load()?;
-    let reply = ask_next(&config.paths.state_dir).await?;
+    let reply = control::ask(&config.paths.state_dir, request).await?;
     match reply {
-        NextReply::Raised { .. } => {
+        control::Reply::Raised { .. } => {
             writeln!(std::io::stdout(), "{}", reply.words())?;
             Ok(())
         }
-        NextReply::Empty | NextReply::NoTerminal { .. } | NextReply::NotRaised { .. } => {
+        control::Reply::Empty
+        | control::Reply::NoTerminal { .. }
+        | control::Reply::NotRaised { .. } => {
             anyhow::bail!("{}", reply.words())
         }
     }
@@ -449,6 +468,9 @@ fn run_ledger(command: Command) -> anyhow::Result<()> {
         | Command::Snapshot { .. }
         | Command::Answer { .. }
         | Command::Next
+        | Command::Prev
+        | Command::First
+        | Command::Last
         | Command::Guard => anyhow::bail!("not a ledger command"),
     };
     let config = Config::load()?;
@@ -609,6 +631,9 @@ mod tests {
             | Command::Defer { .. }
             | Command::Answer { .. }
             | Command::Next
+            | Command::Prev
+            | Command::First
+            | Command::Last
             | Command::Guard => None,
         };
         assert_eq!(sign_in_of(&["serve"]), Some(SignIn::Print));
