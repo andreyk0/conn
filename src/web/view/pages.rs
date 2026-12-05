@@ -280,7 +280,7 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound>
         (live_card(ctx, view, Fold::Whole))
         (answers(ctx, view))
         (session_about(ctx, &view.titles, &name, id))
-        (super::owners::session_section(ctx, id))
+        (super::coordination::session_section(ctx, id))
         h2 { "Earlier turn ends" }
         @if earlier.is_empty() { p.empty { "No earlier turn has ended." } }
         // Shown whole: a session's own page is read at length, and these are not cards.

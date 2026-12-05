@@ -17,7 +17,7 @@ use crate::ledger::{Ledger, Slug, Subject, WaitOn};
 use crate::types::outward::Target;
 use crate::types::{Instant, JiraKey, SessionId};
 
-/// How recent a collision has to be to draw an edge; the Owners page keeps the week.
+/// How recent a collision has to be to draw an edge; the map's list of collisions keeps the week.
 pub const COLLISION_EDGE_FOR: SignedDuration = SignedDuration::from_hours(24);
 
 /// Something a session is tied to.

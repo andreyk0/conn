@@ -7,8 +7,8 @@
 use maud::{Markup, html};
 
 use super::Ctx;
+use super::coordination::{pending_words, subject, who};
 use super::fmt::{ago, ahead, external_link, moment, redact};
-use super::owners::{subject, who};
 use super::reach::Reach;
 use crate::ledger::Deferral;
 use crate::ledger::command::local_time;
@@ -212,7 +212,7 @@ fn why(ctx: &Ctx<'_>, row: &FollowUp) -> Markup {
                     Over::Time { at } => { "reached " (ago(*at, ctx.now)) }
                     Over::Released { by, at } => { "released by " (who(ctx, by)) " " (ago(*at, ctx.now)) }
                     Over::TicketClosed { ticket, resolution, at } => {
-                        "— " (super::owners::subject(ctx, &crate::ledger::Subject::Ticket(ticket.clone())))
+                        "— " (subject(ctx,&crate::ledger::Subject::Ticket(ticket.clone())))
                         " closed (" (redact(resolution)) ") " (ago(*at, ctx.now))
                     }
                 }
@@ -221,7 +221,7 @@ fn why(ctx: &Ctx<'_>, row: &FollowUp) -> Markup {
         },
         Due::Release { waiting, .. } => html! {
             p.clash {
-                (super::owners::pending_words(waiting.len())) " Waiting: "
+                (pending_words(waiting.len())) " Waiting: "
                 @for (i, id) in waiting.iter().enumerate() { @if i > 0 { ", " } (who(ctx, id)) }
             }
         },

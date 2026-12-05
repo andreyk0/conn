@@ -18,7 +18,7 @@
 //!
 //! **The URL scheme, the cookie, the `data-write-token` attribute and the `X-Conn-Token` header
 //! are a contract with the browser.** Pages: `/`, `/sessions`, `/sessions/<id>`, `/dormant`,
-//! `/map`, `/owners`, `/work-items`, `/followups`, `/pam`, `/search?q=<text>` (a GET, so a search can be bookmarked;
+//! `/map`, `/work-items`, `/followups`, `/pam`, `/search?q=<text>` (a GET, so a search can be bookmarked;
 //! `q` is at most 200 characters), `/health`, `/file?path=<absolute .md path>`; files:
 //! `/static/style.css`, `/static/app.js`, `/static/icon.svg`, `/static/icon-waiting.svg`;
 //! the model's builds: `GET /events`, a server-sent `build` event `{"built": <ms>}` at once and

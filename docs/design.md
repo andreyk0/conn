@@ -125,14 +125,15 @@ prose), so the sessions declare it, in `ledger.jsonl`:
   Each successful Jira comment, transition, edit or worklog, and each Slack post, is read from
   the transcript's tool calls (a refused or failed call is not a write). Over the last week, a
   ticket or Slack thread that two sessions or more wrote to, or a ticket written to by a session
-  that did not own it at the time, is a collision: the Owners page lists each with its writes,
+  that did not own it at the time, is a collision: the map lists each under its drawing, with its writes,
   and a session's line warns of one it took part in within the last day. Posts to a channel
   outside a thread are left out.
 - **On the pages.** Wherever a session is shown (a card on the inbox or the Sessions page, a
   session row on the dormant page, a search result, the map's list), a highlighted line says what
   it owns and what it waits on; the session's own page adds what it declared, newest first. Wherever a ticket is
-  shown (the work items, the map's anchors and their tips), its owner is named. The Owners page
-  holds the whole ledger.
+  shown (the work items, the map's anchors and their tips), its owner is named. The map page
+  holds the whole ledger: the graph first, since it is what is looked at, then the collisions,
+  then every wait, rollout, claim and deferred close check, and the latest entries.
 
 "May still be running" is the registry's verdict: a process that cannot be checked counts as
 running, so nothing is taken from a session that may be working. The commands that write take an
@@ -343,7 +344,7 @@ is its **progress**, read as before from what the sessions link: a pull request'
 reviews, a work item's status name. A thing whose owner has ended is shaded: nobody is on it. A
 rollout sessions wait on that nobody runs is a **pending release**, drawn with how many wait in
 the release colour its waiting sessions share: the work held until someone releases it, the
-user's move but not an urgent one. Its card, the Owners page and the
+user's move but not an urgent one. Its card, its row in the ledger beneath the drawing and the
 Follow-ups page say the same, and a rollout only waited on, never started, is listed too.
 
 The page is server-rendered SVG with no script. Each node links to its detail card, which the
@@ -376,7 +377,7 @@ are, so a link to a done ticket does not count. An item whose links are not read
 ready; the health page says how the reads stand.
 
 A listed item wears a badge counting the comments the user has not seen, wherever a page shows
-its key (the work items table, link chips, the owners page and "owns" lines, the map). A comment
+its key (the work items table, link chips, "owns" lines, the map and its ledger). A comment
 is unseen when someone else wrote it after the later of the user's own latest comment on the
 item, since replying means they read the thread, and the item's "seen" mark. Marking a card done
 marks the unseen comments the card showed on the tickets its session owns, up to the newest

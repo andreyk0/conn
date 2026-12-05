@@ -113,7 +113,7 @@ fn saved_session(ctx: &Ctx<'_>, session: &SavedSession) -> Markup {
                 @if let Some(at) = session.last_activity { "last active " (clock(ctx.zone, at)) " · " }
                 "session " code { (session.id.as_str()) }
             }
-            (super::owners::session_line(ctx, &session.id))
+            (super::coordination::session_line(ctx, &session.id))
             @if !running { (resume(&session.resume)) }
         }
     }

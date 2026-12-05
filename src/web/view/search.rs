@@ -59,7 +59,7 @@ fn result(ctx: &Ctx<'_>, found: &Found) -> Markup {
                 @if let Some(at) = view.last_activity { span.muted { "last activity " (ago(at, ctx.now)) } }
             }
             p.cwd { (cwd_text(&view.session)) }
-            (super::owners::session_line(ctx, id))
+            (super::coordination::session_line(ctx, id))
             ul.hits {
                 @for hit in found.hits() { li { (hit_line(hit)) } }
             }

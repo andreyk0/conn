@@ -393,7 +393,7 @@ impl<'a> Ownership<'a> {
     fn after(self, ctx: &Ctx<'_>) -> Markup {
         html! {
             @match self {
-                Self::Other(owner) => { " " span.owner title="Owned by another session" { "→ " (super::owners::who(ctx, owner)) } }
+                Self::Other(owner) => { " " span.owner title="Owned by another session" { "→ " (super::coordination::who(ctx, owner)) } }
                 Self::Viewer | Self::Unclaimed => {}
             }
         }
@@ -676,7 +676,7 @@ fn session_card(
                     }
                 },
             }
-            (super::owners::session_line(ctx, id))
+            (super::coordination::session_line(ctx, id))
             (you_asked(ctx, id))
             (text)
             (link_chips(ctx, id, links))
@@ -937,7 +937,7 @@ pub(super) fn session_row(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
                 }
             }
             @if let Some(gist) = &view.gist { p.gist { span.text { (gist.as_str()) } } }
-            (super::owners::session_line(ctx, &session.id))
+            (super::coordination::session_line(ctx, &session.id))
             (cwd_line(view))
             (last_said(view))
             @if let Some(at) = view.last_activity {

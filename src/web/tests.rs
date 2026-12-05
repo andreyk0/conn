@@ -2104,13 +2104,14 @@ fn coordination(finished: bool) -> crate::model::Coordination {
 }
 
 /// A card says what its session owns and waits on; once the rollout it waited on finishes, the
-/// card says the wait is over and what comes next; the owners page lists the wait, then the
-/// rollout with the ticket's owner it reports to, then each owner with what it owns (its wait
-/// marked), then the log. The session's own words are escaped.
+/// card says the wait is over and what comes next; the map lists, under its drawing, the wait,
+/// then the rollout with the ticket's owner it reports to, then each owner with what it owns
+/// (its wait marked), then the log. The session's own words are escaped.
 /// Mutation: drop `session_line` from the card, word a finished wait as still waiting, drop
-/// the shipped ticket's owner from the rollout, or list Owned before Waiting.
+/// the shipped ticket's owner from the rollout, list Owned before Waiting, or put the ledger
+/// above the drawing.
 #[tokio::test]
-async fn cards_and_the_owners_page_show_who_owns_what_and_whose_wait_is_over() {
+async fn cards_and_the_map_show_who_owns_what_and_whose_wait_is_over() {
     let mut model = fixture();
     model.coordination = coordination(false);
     let waiting = site("owners", model, Vec::new()).await;
@@ -2125,9 +2126,9 @@ async fn cards_and_the_owners_page_show_who_owns_what_and_whose_wait_is_over() {
     );
     assert_has(&inbox, ") → then: move &lt;ABC-123&gt;</p>");
 
-    let owners = page(&waiting, "/owners").await;
+    let owners = page(&waiting, "/map").await;
     assert_eq!(owners.status, StatusCode::OK);
-    assert_has(&owners, "<h1>Who owns what</h1>");
+    assert_has(&owners, "<h1>Map</h1>");
     assert_has(
         &owners,
         r#"<div class="owner-groups"><div class="owner-group running"><div class="owner-head"><span class="who running">"#,
@@ -2149,7 +2150,10 @@ async fn cards_and_the_owners_page_show_who_owns_what_and_whose_wait_is_over() {
         r#">ABC-123</a> owned by <span class="who running">"#,
     );
     assert_has(&owners, "started <code>rollout:checkout</code> shipping ");
-    let heading = |text: &str| owners.body.find(&format!("<h2>{text}</h2>")).unwrap();
+    let heading = |text: &str| owners.body.find(&format!("<h3>{text}</h3>")).unwrap();
+    let drawing = owners.body.find("<svg class=\"deps\"").unwrap();
+    assert!(drawing < owners.body.find(r#"<h2 id="ledger">"#).unwrap());
+    assert!(drawing < heading("Waiting"));
     assert!(heading("Waiting") < heading("Rollouts"));
     assert!(heading("Rollouts") < heading("Owned"));
     assert!(heading("Owned") < heading("Recent"));
@@ -2160,7 +2164,7 @@ async fn cards_and_the_owners_page_show_who_owns_what_and_whose_wait_is_over() {
         &detail,
         r#"</span> claimed <a href="https://example.atlassian.net/browse/ABC-123""#,
     );
-    assert_has(&detail, r#"<a href="/owners">Who owns what</a>"#);
+    assert_has(&detail, r#"<a href="/map">the map</a>"#);
     let search = page(&waiting, "/search?q=parser").await;
     assert_has(&search, r#"<p class="coord">owns "#);
 
@@ -2177,10 +2181,10 @@ async fn cards_and_the_owners_page_show_who_owns_what_and_whose_wait_is_over() {
 }
 
 /// A ticket whose close check is put off says so, with when and what to check, wherever the
-/// ticket is shown: its work items row, its map card, the Owners page's list of deferrals and
-/// its log. The check's words are the session's, so they are escaped.
+/// ticket is shown: its work items row, its map card, the map's list of deferrals and its log.
+/// The check's words are the session's, so they are escaped.
 /// Mutation: drop the deferral from the work items row (red); from the map card (red); drop
-/// the Owners page section (red); word the log line as anything else (red).
+/// the ledger's deferrals section (red); word the log line as anything else (red).
 #[tokio::test]
 async fn a_deferred_close_check_shows_on_every_page_with_the_ticket() {
     use crate::ledger::{Act, Entry, Note};
@@ -2207,9 +2211,9 @@ async fn a_deferred_close_check_shows_on_every_page_with_the_ticket() {
     let site = site("deferred", model, Vec::new()).await;
     let line = r#"<span class="deferred" title="a day of &lt;clean&gt; error rates">close check deferred until Jan 16 08:00: a day of &lt;clean&gt; error rates</span>"#;
     assert_has(&page(&site, "/work-items").await, line);
-    assert_has(&page(&site, "/map").await, line);
-    let owners = page(&site, "/owners").await;
-    assert_has(&owners, "<h2>Close checks deferred</h2>");
+    let owners = page(&site, "/map").await;
+    assert_has(&owners, line);
+    assert_has(&owners, "<h3>Close checks deferred</h3>");
     assert_has(
         &owners,
         r#">ABC-123</a> until Jan 16 08:00: a day of &lt;clean&gt; error rates<span class="muted"> ("#,
@@ -2221,12 +2225,12 @@ async fn a_deferred_close_check_shows_on_every_page_with_the_ticket() {
 }
 
 /// A rollout a session waits on that nobody has started is a pending release: the map draws it
-/// in the blocked colour with how many wait, and its card and the Owners page say so; a running
-/// one is neither.
+/// in the blocked colour with how many wait, and its card and the ledger's rollouts say so; a
+/// running one is neither.
 /// Mutation: draw a pending release as "not started" (red, no pending class); list only rollouts
-/// that ran on the Owners page (red, portal missing there).
+/// that ran in the ledger (red, portal missing there).
 #[tokio::test]
-async fn a_release_sessions_wait_on_and_nobody_runs_is_pending_on_the_map_and_owners_page() {
+async fn a_release_sessions_wait_on_and_nobody_runs_is_pending_on_the_map() {
     use crate::ledger::{Act, Entry, Note, Slug, WaitOn};
     let mut model = fixture();
     model.coordination = coordination(false);
@@ -2252,23 +2256,20 @@ async fn a_release_sessions_wait_on_and_nobody_runs_is_pending_on_the_map_and_ow
     let pending = "Release pending: 1 session waits on its next finish, and nobody is running it.";
     assert_eq!(
         map.body.matches(pending).count(),
-        1,
-        "only portal's card says it"
+        2,
+        "only portal's card and its row in the ledger say it"
     );
-
-    let owners = page(&site, "/owners").await;
     assert_has(
-        &owners,
-        r#"<td class="rollout-name"><code>portal</code></td>"#,
+        &map,
+        r#"<td class="rollout-name"><code>portal</code></td><td class="now"><p class="clash">Release pending"#,
     );
-    assert_has(&owners, pending);
 }
 
-/// A ticket another session wrote while session 2 owned it: the Owners page lists it with each
-/// write after the rollouts and before the log, the non-owner's marked and its text escaped, and
-/// that session's card warns.
-/// Mutation: drop the collisions section, list it first on the page, drop the card's warning, or
-/// name the writer instead of the owner in "while … owned it".
+/// A ticket another session wrote while session 2 owned it: the map lists it on a line under
+/// its drawing and above the ledger, naming both writers, its writes folded beneath, the
+/// non-owner's marked and its text escaped; and that session's card warns.
+/// Mutation: drop the collisions list, list it above the drawing or below the ledger, drop the
+/// card's warning, or name the writer instead of the owner in "while … owned it".
 #[tokio::test]
 async fn a_collision_is_listed_with_its_writes_and_warns_on_the_card() {
     use crate::ledger::shared::{OwnerThen, Shared, SharedWrite};
@@ -2291,12 +2292,22 @@ async fn a_collision_is_listed_with_its_writes_and_warns_on_the_card() {
         ],
     }];
     let site = site("collisions", model, Vec::new()).await;
-    let owners = page(&site, "/owners").await;
-    assert_has(&owners, "<h2>Where the work collided</h2>");
-    let heading = |text: &str| owners.body.find(&format!("<h2>{text}</h2>")).unwrap();
-    assert!(heading("Rollouts") < heading("Where the work collided"));
-    assert!(heading("Where the work collided") < heading("Recent"));
-    assert_has(&owners, "2 sessions, 1 write(s) by a non-owner");
+    let owners = page(&site, "/map").await;
+    let at = |text: &str| owners.body.find(text).unwrap();
+    assert!(at(r#"<svg class="deps""#) < at("<h2>Where the work collided</h2>"));
+    assert!(at("<h2>Where the work collided</h2>") < at(r#"<h2 id="ledger">"#));
+    assert_has(
+        &owners,
+        r#"<li class="collision"><a href="https://example.atlassian.net/browse/ABC-123" target="_blank" rel="noopener noreferrer">ABC-123</a> by <span class="who running">"#,
+    );
+    assert_has(
+        &owners,
+        r#"<span class="clash">1 write(s) by a non-owner</span>"#,
+    );
+    assert_has(
+        &owners,
+        r#"<details class="collision-writes"><summary>2 writes</summary><table class="writes"><tr>"#,
+    );
     assert_has(&owners, r#"<tr class="foreign">"#);
     assert_has(
         &owners,
@@ -3390,7 +3401,7 @@ async fn a_grant_request_is_parsed_and_refused_without_pam() {
 /// The Sessions page sits beside the inbox: it is where the human looks once the queue is
 /// empty.
 /// Mutation: swap `Work items` and `Search` in `Nav::ALL` (ran red); put Sessions back after
-/// Owners.
+/// Map.
 #[tokio::test]
 async fn the_nav_lists_every_page_in_order() {
     let site = fixture_site("nav").await;
@@ -3399,8 +3410,8 @@ async fn the_nav_lists_every_page_in_order() {
         &reply,
         concat!(
             r#"<a href="/">Inbox (3)</a><a href="/sessions">Sessions</a>"#,
-            r#"<a href="/followups">Follow-ups</a><a href="/owners">Owners</a>"#,
-            r#"<a href="/dormant">Dormant</a><a href="/map">Map</a>"#,
+            r#"<a href="/followups">Follow-ups</a><a href="/map">Map</a>"#,
+            r#"<a href="/dormant">Dormant</a>"#,
             r#"<a href="/work-items">Work items</a><a href="/approvals">Approvals</a>"#,
             r#"<a href="/search">Search</a><a href="/health" class="active">Health</a>"#,
         ),
@@ -3752,9 +3763,9 @@ fn work_row(key: &str, summary: &str, sessions: Vec<crate::types::SessionId>) ->
 }
 
 /// A listed ticket with unseen comments wears its count on the work items table and the
-/// owners page; the card of the session that owns it carries the newest comment's time in its
+/// map's ledger; the card of the session that owns it carries the newest comment's time in its
 /// "seen", and posting that "seen" saves the ticket's mark.
-/// Mutation: drop the badge from the table cell or from `owners::subject`, leave the tickets
+/// Mutation: drop the badge from the table cell or from `coordination::subject`, leave the tickets
 /// out of the card's form, or drop the ticket marks in `Handle::mark_seen`.
 #[tokio::test]
 async fn unseen_comments_show_on_the_ticket_and_the_owners_seen_marks_them() {
@@ -3775,7 +3786,7 @@ async fn unseen_comments_show_on_the_ticket_and_the_owners_seen_marks_them() {
     let site = site("comments", model, Vec::new()).await;
     let badge = r#"<span class="tag comments" title="2 comments you have not seen">💬 2</span>"#;
     assert_has(&page(&site, "/work-items").await, badge);
-    assert_has(&page(&site, "/owners").await, badge);
+    assert_has(&page(&site, "/map").await, badge);
     let marks = format!(r#"<input type="hidden" name="tickets" value="ABC-123={newest}">"#);
     assert_has(&page(&site, "/").await, &marks);
 
@@ -3941,8 +3952,9 @@ async fn the_map_draws_a_pinned_dormant_session() {
         "<div class=\"label\">Another one</div><div class=\"sub\">state unknown · pinned</div>",
     );
     assert_has(&reply, r##"<a href="#n-t-ABC-9">"##);
-    assert_lacks(&reply, sid(8).as_str());
-    assert_lacks(&reply, "ABC-8");
+    // Not drawn; the ledger beneath still lists what the ended session owns.
+    assert_lacks(&reply, &format!("#n-s-{}", sid(8).as_str()));
+    assert_lacks(&reply, "#n-t-ABC-8");
 }
 
 /// A gone session is listed on the Dormant page saying why there is nothing to resume, with

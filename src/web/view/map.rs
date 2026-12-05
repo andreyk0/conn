@@ -6,14 +6,19 @@
 //! here as SVG, with no script: each node links to its detail card, which the style sheet shows
 //! while the URL's fragment names it, so a click brings up the details and the next click
 //! another node's.
+//!
+//! Beneath the drawing: where the work collided over the last week, the sessions tied to
+//! nothing, and the whole ledger ([`coordination::ledger`]).
 
 use std::collections::HashMap;
 
 use maud::{Markup, html};
 
 use super::Ctx;
+use super::coordination::{
+    self, deferral, name, owned_by, rollout_block, session_line, subject, target, who, writes_table,
+};
 use super::fmt::{badge, redact, since_of};
-use super::owners::{name, owned_by, rollout_block, session_line, subject, target, writes_table};
 use super::reach::reach;
 use crate::ledger::{Release, Subject};
 use crate::map::deps::{self, Deps, Edge, From, Relation, Thing};
@@ -66,6 +71,7 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
              sessions wrote to the same ticket or thread in the last day. Click a node for its \
              details."
         }
+        (coordination::ledger_health(ctx))
         (legend())
         @if graph.sessions.is_empty() {
             p.empty {
@@ -75,6 +81,7 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
         } @else {
             (drawing(ctx, &graph))
         }
+        (coordination::collisions(ctx))
         @if !graph.alone.is_empty() {
             h2 { "On their own" }
             p.muted { "Active and pinned sessions tied to nothing above." }
@@ -84,6 +91,7 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
                 }
             }
         }
+        (coordination::ledger(ctx))
         div.map-details {
             @for id in graph.sessions.iter().chain(&graph.alone) { (session_detail(ctx, id)) }
             @for thing in graph.rollouts.iter().chain(&graph.targets) { (thing_detail(ctx, thing, &graph)) }
@@ -445,7 +453,7 @@ fn session_detail(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
     let view = ctx.model.session(id);
     card(
         &node_id_session(id),
-        &html! { (super::owners::who(ctx, id)) " " (session_badge(ctx, id)) },
+        &html! { (who(ctx, id)) " " (session_badge(ctx, id)) },
         &html! {
             @if let Some(gist) = view.and_then(|view| view.gist.as_ref()) { p.gist { span.text { (gist.as_str()) } } }
             (session_line(ctx, id))
@@ -478,7 +486,7 @@ fn thing_detail(ctx: &Ctx<'_>, thing: &Thing, graph: &Deps) -> Markup {
                         p { (row.summary) " " span.muted { "(" (section.status) ")" } (super::work_items::epic_marks(row)) }
                     }
                     @if let Some(s) = &parsed { p { (owned_by(ctx, s)) } }
-                    @if let Some(Subject::Ticket(key)) = &parsed { p { (super::owners::deferral(ctx, key)) } }
+                    @if let Some(Subject::Ticket(key)) = &parsed { p { (deferral(ctx, key)) } }
                     @if graph.orphaned.contains(thing) {
                         p.clash { "Its owner is no longer running: nobody is on it." }
                     }

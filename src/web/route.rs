@@ -21,10 +21,10 @@ pub enum Page {
     FollowUps,
     Sessions,
     Dormant,
-    /// The active sessions and what ties them, as a dependency graph.
+    /// The active sessions and what ties them, as a dependency graph; beneath it where the
+    /// work collided, then the ledger: who owns which ticket, rollout and topic, the rollouts,
+    /// and what sessions wait on.
     Map,
-    /// Who owns which ticket, rollout and topic, the rollouts, and what sessions wait on.
-    Owners,
     Session(SessionId),
     /// One saved set of sessions, with what resumes each.
     Save(SaveId),
@@ -198,7 +198,6 @@ impl Route {
             "/sessions" => page(Page::Sessions),
             "/dormant" => page(Page::Dormant),
             "/map" => page(Page::Map),
-            "/owners" => page(Page::Owners),
             "/health" => page(Page::Health),
             "/work-items" => page(Page::WorkItems),
             "/approvals" => page(Page::Approvals),
@@ -307,7 +306,6 @@ impl fmt::Display for Page {
             Self::Sessions => f.write_str("/sessions"),
             Self::Dormant => f.write_str("/dormant"),
             Self::Map => f.write_str("/map"),
-            Self::Owners => f.write_str("/owners"),
             Self::Health => f.write_str("/health"),
             Self::WorkItems => f.write_str("/work-items"),
             Self::Approvals => f.write_str("/approvals"),
@@ -505,7 +503,6 @@ mod tests {
             Page::Sessions,
             Page::Dormant,
             Page::Map,
-            Page::Owners,
             Page::Health,
             Page::WorkItems,
             Page::Pam,

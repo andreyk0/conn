@@ -225,7 +225,7 @@ fn owner_cell(ctx: &Ctx<'_>, row: &WorkItemRow) -> Markup {
         .and_then(|subject| ctx.model.coordination.ledger.owner(&subject).cloned());
     let count = row.sessions.len();
     html! {
-        @if let WorkItemKey::Configured(key) = &row.key { (super::owners::deferral(ctx, key)) }
+        @if let WorkItemKey::Configured(key) = &row.key { (super::coordination::deferral(ctx, key)) }
         @if let Some(held) = owner {
             div.chips { (session_chip(ctx, &held.session)) }
         } @else {

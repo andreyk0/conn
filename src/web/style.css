@@ -121,7 +121,7 @@ nav a.active { background: var(--code-bg); font-weight: 600; }
 .usage meter { width: 36px; height: 8px; vertical-align: middle; }
 .usage .reset { color: var(--muted); }
 
-/* The coordination ledger: a card's line, and the "Who owns what" page. */
+/* The coordination ledger: a card's line, and the lists under the map. */
 .coord {
   margin: 6px 0;
   padding: 4px 8px;
@@ -146,14 +146,15 @@ details.flags summary { cursor: pointer; font-size: 12px; }
 details.flags ul { margin: 2px 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 td.reaction { white-space: nowrap; }
 .clash { color: var(--blocked); font-weight: 600; }
-.collision { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--blocked); border-radius: 6px; padding: 6px 12px; margin-bottom: 8px; }
-.collision h3 { margin: 4px 0; font-size: 14px; }
+/* The map's collisions, a line each; the writes fold beneath. */
+ul.collisions { list-style: none; margin: 0 0 12px; padding: 0; }
+.collision { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--blocked); border-radius: 6px; padding: 4px 12px; margin-bottom: 6px; font-size: 14px; }
+.collision-writes summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 table.writes { border-collapse: collapse; width: 100%; font-size: 13px; }
 table.writes td { padding: 3px 8px; border-top: 1px solid var(--line); vertical-align: top; }
 table.writes td:nth-child(1), table.writes td:nth-child(3) { white-space: nowrap; }
 table.writes tr.foreign td { background: var(--bad-bg); }
 table.writes .excerpt { color: var(--muted); }
-.earlier-writes summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .mentions summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 /* "Owned": a card per owner session, what it owns as chips; ended owners dimmed below. */
 .owner-groups {
@@ -174,10 +175,10 @@ ul.owned-chips li { font-size: 13px; padding: 1px 6px; border-radius: 4px; backg
 .owners-ended { margin: 4px 0; }
 .rollout { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; margin-bottom: 8px; }
 .rollout h3 { margin: 4px 0; font-size: 14px; }
-/* The owners page's rollouts, a row each: the name and the times stay on one line, the "now"
+/* The ledger's rollouts, a row each: the name and the times stay on one line, the "now"
    column gets the room, since it is what a pending or running release asks about. */
 table.rollouts { width: 100%; border-collapse: collapse; font-size: 13px; }
-table.rollouts th { text-align: left; color: var(--muted); font-weight: 400; border-bottom: 1px solid var(--line); }
+table.rollouts th { text-align: left; color: var(--muted); font-weight: 400; border-bottom: 1px solid var(--line); white-space: nowrap; }
 table.rollouts td { vertical-align: top; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); }
 table.rollouts td.rollout-name { white-space: nowrap; }
 table.rollouts td.now { max-width: 50ch; }

@@ -7,12 +7,12 @@
 
 mod card;
 mod comments;
+mod coordination;
 mod fmt;
 mod followups;
 mod map;
 mod mark;
 mod markdown;
-mod owners;
 mod pages;
 mod pam;
 mod reach;
@@ -177,7 +177,6 @@ pub(super) fn render(ctx: &Ctx<'_>, page: &Page) -> Result<Markup, NotFound> {
         Page::Sessions => (Nav::Sessions, "Sessions", pages::sessions(ctx)),
         Page::Dormant => (Nav::Dormant, "Dormant", pages::dormant(ctx)),
         Page::Map => (Nav::Map, "Map", map::page(ctx)),
-        Page::Owners => (Nav::Owners, "Who owns what", owners::page(ctx)),
         Page::WorkItems => (Nav::WorkItems, "Work items", work_items::page(ctx)),
         Page::Approvals => (Nav::Approvals, "Approvals", reviews::approvals_page(ctx)),
         Page::Pam => (Nav::Pam, "PAM", pam::page(ctx)),
@@ -195,9 +194,8 @@ enum Nav {
     Inbox,
     Sessions,
     FollowUps,
-    Owners,
-    Dormant,
     Map,
+    Dormant,
     WorkItems,
     Approvals,
     Pam,
@@ -208,13 +206,12 @@ enum Nav {
 impl Nav {
     /// The header's order: the queue of what is on the human, then every live session, which
     /// is where the human looks once the queue is empty.
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 10] = [
         Self::Inbox,
         Self::Sessions,
         Self::FollowUps,
-        Self::Owners,
-        Self::Dormant,
         Self::Map,
+        Self::Dormant,
         Self::WorkItems,
         Self::Approvals,
         Self::Pam,
@@ -228,7 +225,6 @@ impl Nav {
             Self::Pam => model.pam.is_some(),
             Self::Inbox
             | Self::FollowUps
-            | Self::Owners
             | Self::Sessions
             | Self::Dormant
             | Self::Map
@@ -243,7 +239,6 @@ impl Nav {
         match self {
             Self::Inbox => "Inbox",
             Self::FollowUps => "Follow-ups",
-            Self::Owners => "Owners",
             Self::Sessions => "Sessions",
             Self::Dormant => "Dormant",
             Self::Map => "Map",
@@ -259,7 +254,6 @@ impl Nav {
         match self {
             Self::Inbox => Page::Inbox,
             Self::FollowUps => Page::FollowUps,
-            Self::Owners => Page::Owners,
             Self::Sessions => Page::Sessions,
             Self::Dormant => Page::Dormant,
             Self::Map => Page::Map,

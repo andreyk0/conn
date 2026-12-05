@@ -1,5 +1,5 @@
-//! "Who owns what": the coordination ledger as a page, and the line a card or session row
-//! carries about its session's claims and wait.
+//! The coordination ledger as the map page lists it under its drawing, and the line a card or
+//! session row carries about its session's claims and wait.
 //!
 //! Everything here is what the sessions declared with `conn claim`, `conn wait` and `conn
 //! rollout`; whether an owner still runs is the model's own view of its sessions.
@@ -78,7 +78,7 @@ pub(super) fn session_section(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
                     }
                 }
             }
-            p.muted { "Every session's claims, rollouts and waits: " a href=(crate::web::route::Page::Owners.to_string()) { "Who owns what" } "." }
+            p.muted { "Every session's claims, rollouts and waits: " a href=(crate::web::route::Page::Map.to_string()) { "the map" } "." }
         }
     }
 }
@@ -231,8 +231,8 @@ fn wait_words(ctx: &Ctx<'_>, state: WaitState<'_>) -> Markup {
     }
 }
 
-/// How recent a collision has to be for a session's line to warn about it; older ones stay on
-/// the Owners page.
+/// How recent a collision has to be for a session's line to warn about it; older ones stay in
+/// the map's list of collisions.
 const CLASH_WARNS_FOR: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
 
 /// What a card or a session row says about its session in the ledger, and any recent
@@ -325,14 +325,11 @@ pub(super) fn target(ctx: &Ctx<'_>, target: &Target) -> Markup {
     }
 }
 
-/// How many of a shared target's latest writes are shown open; the earlier ones fold away.
-const WRITES_SHOWN: usize = 8;
-
 pub(super) fn writes_table(ctx: &Ctx<'_>, writes: &[SharedWrite]) -> Markup {
     html! {
         table.writes {
             @for write in writes {
-                tr class=@if matches!(write.owner_then, OwnerThen::Other(_)) { "foreign" } {
+                tr class=[matches!(write.owner_then, OwnerThen::Other(_)).then_some("foreign")] {
                     td.muted { (when(ctx, write.at)) }
                     td { (who(ctx, &write.session)) }
                     td { (write.kind.words()) }
@@ -348,8 +345,10 @@ pub(super) fn writes_table(ctx: &Ctx<'_>, writes: &[SharedWrite]) -> Markup {
     }
 }
 
-/// The collisions section of the Owners page: each shared target with its writes.
-fn collisions(ctx: &Ctx<'_>) -> Markup {
+/// Where the work collided over the last week, a line each, for under the map's drawing (which
+/// draws only the last day's): what was written to, by whom, and when last; the writes fold
+/// beneath.
+pub(super) fn collisions(ctx: &Ctx<'_>) -> Markup {
     let shared = &ctx.model.coordination.shared;
     html! {
         @if !shared.is_empty() {
@@ -359,61 +358,66 @@ fn collisions(ctx: &Ctx<'_>) -> Markup {
                  than one session wrote to, and tickets written to by a session that did not own \
                  them. Claiming a ticket (conn claim) keeps the next write with its owner."
             }
-            @for item in shared {
-                section.collision {
-                    h3 {
-                        (target(ctx, &item.target)) " "
-                        span.muted {
-                            (item.writers().len()) @if item.writers().len() == 1 { " session" } @else { " sessions" }
-                            @let foreign = item.foreign().count();
-                            @if foreign > 0 { ", " (foreign) " write(s) by a non-owner" }
+            ul.collisions {
+                @for item in shared {
+                    li.collision {
+                        (target(ctx, &item.target)) " by "
+                        @for (i, writer) in item.writers().iter().enumerate() {
+                            @if i > 0 { ", " }
+                            (who(ctx, writer))
                         }
+                        @let foreign = item.foreign().count();
+                        @if foreign > 0 { " " span.clash { (foreign) " write(s) by a non-owner" } }
+                        @if let Some(at) = item.latest() { " " span.muted { "last " (when(ctx, at)) } }
                         @if let Target::Ticket(key) = &item.target { " " (owned_by(ctx, &Subject::Ticket(key.clone()))) }
-                    }
-                    @let split = item.writes.len().saturating_sub(WRITES_SHOWN);
-                    @let (earlier, latest) = item.writes.split_at(split);
-                    @if !earlier.is_empty() {
-                        details.earlier-writes {
-                            summary { (earlier.len()) " earlier" }
-                            (writes_table(ctx, earlier))
+                        details.collision-writes {
+                            summary { (item.writes.len()) @if item.writes.len() == 1 { " write" } @else { " writes" } }
+                            (writes_table(ctx, &item.writes))
                         }
                     }
-                    (writes_table(ctx, latest))
                 }
             }
         }
     }
 }
 
-pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
+/// Whether the ledger could be read: the map's drawing and lists are only as good as it.
+pub(super) fn ledger_health(ctx: &Ctx<'_>) -> Markup {
     let coordination = &ctx.model.coordination;
-    let ledger = &coordination.ledger;
+    html! {
+        @match &coordination.state {
+            SourceState::Failed { reason, .. } => p.error { "The ledger could not be read: " (redact(reason)) },
+            SourceState::NeverRead => p.muted { "The ledger is not read yet." },
+            SourceState::Ok { .. } | SourceState::NeverWritten { .. } => {}
+        }
+        @if !coordination.bad_lines.is_empty() {
+            p.error { (coordination.bad_lines.len()) " ledger line(s) could not be read; see the health page." }
+        }
+    }
+}
+
+/// The ledger in full, for under the map's drawing: every wait, rollout, claim and deferred
+/// close check, then the latest entries.
+pub(super) fn ledger(ctx: &Ctx<'_>) -> Markup {
+    let ledger = &ctx.model.coordination.ledger;
     let claims = ledger.claims();
     let releases = ledger.releases(ctx.now);
     let waits = ledger.waits(ctx.now);
     let deferred = ledger.deferred(ctx.now);
     let empty = claims.is_empty() && releases.is_empty() && waits.is_empty() && deferred.is_empty();
     html! {
+        h2 #ledger { "What the sessions declared" }
         p.muted {
-            "What the sessions declared: who owns each shared ticket, rollout and topic (conn \
-             claim), what each idle session waits for and will do next (conn wait), the \
-             rollouts (conn rollout), and the shipped tickets whose close check cannot be done \
-             yet (conn defer). A Jira write to a ticket another running session owns is \
-             refused by the guard."
-        }
-        @match &coordination.state {
-            SourceState::Failed { reason, .. } => p.error { "The ledger could not be read: " (redact(reason)) },
-            SourceState::NeverRead => p.muted { "Not read yet." },
-            SourceState::Ok { .. } | SourceState::NeverWritten { .. } => {}
-        }
-        @if !coordination.bad_lines.is_empty() {
-            p.error { (coordination.bad_lines.len()) " ledger line(s) could not be read; see the health page." }
+            "Who owns each shared ticket, rollout and topic (conn claim), what each idle session \
+             waits for and will do next (conn wait), the rollouts (conn rollout), and the \
+             shipped tickets whose close check cannot be done yet (conn defer). A Jira write to \
+             a ticket another running session owns is refused by the guard."
         }
         @if empty {
             p.empty { "Nothing is owned, rolling out, waited on or deferred." }
         }
         @if !waits.is_empty() {
-            h2 { "Waiting" }
+            h3 { "Waiting" }
             ul.waits {
                 @for (session, state) in &waits {
                     li class=@if state.is_over() { "over" } @else { "waiting" } {
@@ -424,16 +428,15 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
             }
         }
         @if !releases.is_empty() {
-            h2 { "Rollouts" }
+            h3 { "Rollouts" }
             (rollouts_table(ctx, &releases.iter().map(|(name, _)| *name).collect::<Vec<_>>()))
         }
         @if !claims.is_empty() {
-            h2 { "Owned" }
+            h3 { "Owned" }
             (owned(ctx, &claims))
         }
-        (collisions(ctx))
         @if !deferred.is_empty() {
-            h2 { "Close checks deferred" }
+            h3 { "Close checks deferred" }
             ul.deferrals {
                 @for (ticket, deferral) in &deferred {
                     li {
@@ -445,7 +448,7 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
             }
         }
         @if !ledger.entries().is_empty() {
-            h2 { "Recent" }
+            h3 { "Recent" }
             ol.ledger-log reversed {
                 @for entry in ledger.entries().iter().rev().take(RECENT_ENTRIES) {
                     li { span.muted { (when(ctx, entry.at)) } " " (who(ctx, &entry.session)) " " (act_words(ctx, entry)) }
@@ -542,7 +545,7 @@ pub(super) fn rollout_block(ctx: &Ctx<'_>, name: &Slug) -> Markup {
     }
 }
 
-/// Every deployable's rollouts as one table, a row each, for the owners page: most are a
+/// Every deployable's rollouts as one table, a row each, for the ledger's list: most are a
 /// name and how they last ended, which a block per rollout spreads over a screen.
 fn rollouts_table(ctx: &Ctx<'_>, names: &[&Slug]) -> Markup {
     let ledger = &ctx.model.coordination.ledger;

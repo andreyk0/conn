@@ -67,13 +67,14 @@ card, and the session's card everywhere says how many you have not read yet. Whi
 answers its card is in the inbox, whatever else it waits on. Looking at the page reads them (a
 page open in a tab you are not looking at does not), and so does the card's **Done**.
 
-The **Owners** page ("Who owns what") opens with where the work collided: tickets and Slack
-threads more than one session wrote to over the last week, or tickets written to by a session
-that did not own them, read from the transcripts, with each write's time, session and first words.
-A session that took part in one within the last day gets a red warning on its line. It then lists
-every claim with its owner and the owner's wait, each
-rollout with the tickets it ships and whom it reports to, every wait (a finished one marked "wait
-over"), and the ledger's latest entries. Every other page follows it: inbox cards, session rows,
+The **Map** page draws all of this as a graph (see "The map" below). Under the drawing it lists
+where the work collided: tickets and Slack threads more than one session wrote to over the last
+week, or tickets written to by a session that did not own them, read from the transcripts. Each
+is one line naming its writers, with each write's time, session and first words folded beneath.
+A session that took part in one within the last day gets a red warning on its line. Then comes
+the whole ledger: every wait (a finished one marked "wait over"), each rollout with the tickets
+it ships and whom it reports to, every claim with its owner and the owner's wait, deferred close
+checks, and the ledger's latest entries. Every other page follows it: inbox cards, session rows,
 search results and the map's list say what each session owns and what it waits on; a session's own
 page adds what it declared; the work items show each item's owner (an unowned one says so, with
 the sessions that mention it folded beneath), and the map names a ticket's owner.
@@ -202,8 +203,8 @@ session wrote too. A ticket two sessions merely mention is not drawn. A session'
 doing (moving, on you, waiting on others, idle) and a ticket's where it stands (blocking,
 waiting, moving, done); a ticket whose owner has ended is shaded. Click any node for a card with
 its details (a session's gist, line and terminal button; a ticket's summary, owner, rollout and
-writes; a rollout's state, what it ships and who waits on it). Active sessions tied to nothing
-are listed under the drawing.
+writes; a rollout's state, what it ships and who waits on it). Under the drawing come the week's
+collisions, the active sessions tied to nothing, and the whole ledger (see "Who owns what").
 
 ### Two tokens
 
