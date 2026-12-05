@@ -534,8 +534,10 @@ in the file's pop-up but not on its page of its own.
 The server binds 127.0.0.1 only. Two tokens are generated at each launch, each of its own type, so
 one cannot be offered where the other is required.
 
-- The **read** token is printed in the sign-in URL and becomes the cookie
-  (`HttpOnly; SameSite=Strict`). It admits reads.
+- The **read** token is printed in the sign-in URL and becomes the cookie `conn-<port>`
+  (`HttpOnly; SameSite=Strict`). It admits reads. A browser keeps one cookie per host whatever
+  the port, so the port in the name keeps a second server, on another port, from signing the
+  browser out of the first.
 - The **write** token is rendered into each page's `data-write-token` attribute and sent by the page's
   script as `X-Conn-Token`. It is in no cookie and no URL.
 

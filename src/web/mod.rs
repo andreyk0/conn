@@ -28,7 +28,7 @@
 //! changes, all POST with a form body: the paths of [`route::PostRoute`], each carrying the
 //! write token read from the page's `data-write-token` in the `X-Conn-Token` header. The
 //! sign-in is `GET /?t=<read token>`, answered with the cookie
-//! `conn=<read token>; HttpOnly; SameSite=Strict; Path=/` and a redirect to `/`.
+//! `conn-<port>=<read token>; HttpOnly; SameSite=Strict; Path=/` and a redirect to `/`.
 
 pub mod action;
 pub mod auth;
@@ -56,7 +56,7 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
 use self::action::{Action, ActionError, Effects, Fields, perform};
-use self::auth::{Credential, Intent, Names, Read, Token, Tokens, Verdict, admit, session_cookie};
+use self::auth::{Credential, Intent, Names, Read, Token, Tokens, Verdict, admit};
 use self::route::{Asset, PostRoute, Route, RouteError, TabIcon};
 use crate::config::Config;
 use crate::links::{Extractor, LinksError};
@@ -245,7 +245,7 @@ async fn respond(
     );
     match verdict {
         Verdict::Refused(refusal) => plain(refusal.status(), refusal.message()),
-        Verdict::Admitted(Credential::UrlToken) => sign_in(&app.inner.tokens.read),
+        Verdict::Admitted(Credential::UrlToken) => sign_in(&app.names, &app.inner.tokens.read),
         Verdict::Admitted(Credential::Cookie) => {
             match Route::resolve(method, uri.path(), uri.query()) {
                 Ok(Route::Page(page)) => render_page(app, &page).await,
@@ -271,13 +271,13 @@ fn form_urlencoded_pairs(query: &str) -> impl Iterator<Item = (String, String)> 
         .into_iter()
 }
 
-fn sign_in(token: &Token<Read>) -> Response {
+fn sign_in(names: &Names, token: &Token<Read>) -> Response {
     let mut response = Response::new(axum::body::Body::empty());
     *response.status_mut() = StatusCode::SEE_OTHER;
     response
         .headers_mut()
         .insert(LOCATION, HeaderValue::from_static("/"));
-    if let Ok(cookie) = HeaderValue::from_str(&session_cookie(token)) {
+    if let Ok(cookie) = HeaderValue::from_str(&names.session_cookie(token)) {
         response.headers_mut().insert(SET_COOKIE, cookie);
     }
     response

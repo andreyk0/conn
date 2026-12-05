@@ -9,8 +9,10 @@
 //!
 //! 1. `Host` is one of the two loopback names with the port: a page reached through a
 //!    rebinding DNS name carries its own name there.
-//! 2. The `conn` cookie equals the read token: only a browser that was sent the printed URL
-//!    has it, and `SameSite=Strict` keeps it off cross-site requests.
+//! 2. The `conn-<port>` cookie equals the read token: only a browser that was sent the printed
+//!    URL has it, and `SameSite=Strict` keeps it off cross-site requests. A cookie is the
+//!    host's, whatever the port, so the name carries the port: a second server on another
+//!    port signs the browser in without signing it out of the first.
 //! 3. A POST also carries an `Origin` that is the server's own and the write token in
 //!    `X-Conn-Token`, which only the page's script (reading it from the page) can set.
 //!
@@ -23,8 +25,6 @@ use axum::http::header::COOKIE;
 use axum::http::{HeaderMap, Method, StatusCode};
 use subtle::ConstantTimeEq;
 
-/// The cookie the token travels in.
-pub const COOKIE_NAME: &str = "conn";
 /// The header a POST carries the write token in.
 pub const TOKEN_HEADER: &str = "x-conn-token";
 
@@ -134,7 +134,7 @@ pub enum Verdict {
 /// What admitted a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Credential {
-    /// The `conn` cookie.
+    /// The `conn-<port>` cookie.
     Cookie,
     /// The token in the URL of a read: the sign-in, which the caller answers with the cookie.
     UrlToken,
@@ -145,7 +145,7 @@ pub enum Credential {
 pub enum Refusal {
     /// `Host` is missing or not a loopback name with this port.
     WrongHost,
-    /// No `conn` cookie, or one that is not the token.
+    /// No `conn-<port>` cookie, or one that is not the token.
     NoSession,
     /// A POST without this server's own `Origin`.
     WrongOrigin,
@@ -179,6 +179,8 @@ impl Refusal {
 pub struct Names {
     hosts: [String; 2],
     origins: [String; 2],
+    /// The cookie the read token travels in.
+    cookie: String,
 }
 
 impl Names {
@@ -190,7 +192,17 @@ impl Names {
                 format!("http://{}", host("127.0.0.1")),
                 format!("http://{}", host("localhost")),
             ],
+            cookie: format!("conn-{port}"),
         }
+    }
+
+    /// The `Set-Cookie` value that signs the browser in.
+    pub fn session_cookie(&self, token: &Token<Read>) -> String {
+        format!(
+            "{}={}; HttpOnly; SameSite=Strict; Path=/",
+            self.cookie,
+            token.as_str()
+        )
     }
 
     fn host_is_ours(&self, host: Option<&str>) -> bool {
@@ -224,7 +236,7 @@ pub fn admit(
         .filter_map(|value| value.to_str().ok())
         .flat_map(|line| line.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .any(|(name, value)| name == COOKIE_NAME && tokens.read.matches(value));
+        .any(|(name, value)| name == names.cookie && tokens.read.matches(value));
     if !has_cookie {
         return Verdict::Refused(Refusal::NoSession);
     }
@@ -240,14 +252,6 @@ pub fn admit(
             }
         }
     }
-}
-
-/// The `Set-Cookie` value that signs the browser in.
-pub fn session_cookie(token: &Token<Read>) -> String {
-    format!(
-        "{COOKIE_NAME}={}; HttpOnly; SameSite=Strict; Path=/",
-        token.as_str()
-    )
 }
 
 #[cfg(test)]
@@ -287,7 +291,7 @@ mod tests {
     }
 
     const HOST_OK: (&str, &str) = ("host", "127.0.0.1:7357");
-    const COOKIE_OK: (&str, &str) = ("cookie", "other=1; conn=abc123");
+    const COOKIE_OK: (&str, &str) = ("cookie", "other=1; conn-7357=abc123");
     const ORIGIN_OK: (&str, &str) = ("origin", "http://127.0.0.1:7357");
     const TOKEN_OK: (&str, &str) = ("x-conn-token", "wr1te9");
     const READ_TOKEN_AS_WRITE: (&str, &str) = ("x-conn-token", "abc123");
@@ -323,19 +327,22 @@ mod tests {
         );
     }
 
-    /// Mutation: accept a cookie that merely starts with the token, or ignore the cookie name.
+    /// Mutation: accept a cookie that merely starts with the token, ignore the cookie name, or
+    /// name it without the port (the `conn=` and other-port rows are admitted).
     #[test]
-    fn a_read_needs_the_cookie_to_be_the_token() {
+    fn a_read_needs_this_ports_cookie_to_be_the_token() {
         assert_eq!(
             verdict(Intent::Read, &[HOST_OK]),
             Verdict::Refused(Refusal::NoSession)
         );
         for cookie in [
-            "conn=abc12",
-            "conn=abc1234",
+            "conn-7357=abc12",
+            "conn-7357=abc1234",
             "other=abc123",
-            "conn=",
+            "conn-7357=",
             "abc123",
+            "conn=abc123",
+            "conn-7358=abc123",
         ] {
             assert_eq!(
                 verdict(Intent::Read, &[HOST_OK, ("cookie", cookie)]),
@@ -468,10 +475,10 @@ mod tests {
     }
 
     #[test]
-    fn the_session_cookie_has_the_three_attributes() {
+    fn the_session_cookie_is_named_for_the_port_and_has_the_three_attributes() {
         assert_eq!(
-            session_cookie(&tokens().read),
-            "conn=abc123; HttpOnly; SameSite=Strict; Path=/"
+            Names::on_port(PORT).session_cookie(&tokens().read),
+            "conn-7357=abc123; HttpOnly; SameSite=Strict; Path=/"
         );
     }
 }

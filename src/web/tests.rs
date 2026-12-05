@@ -468,7 +468,7 @@ struct Reply {
 }
 
 const HOST: (&str, &str) = ("host", "127.0.0.1:7357");
-const COOKIE: (&str, &str) = ("cookie", "conn=tok-0123456789abcdef");
+const COOKIE: (&str, &str) = ("cookie", "conn-7357=tok-0123456789abcdef");
 const ORIGIN: (&str, &str) = ("origin", "http://127.0.0.1:7357");
 const HEADER: (&str, &str) = ("x-conn-token", WRITE_TOKEN);
 const READ_TOKEN_HEADER: (&str, &str) = ("x-conn-token", READ_TOKEN);
@@ -572,7 +572,7 @@ async fn the_admission_matrix() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        get(&[("cookie", "conn=wrong"), HOST]).await.status,
+        get(&[("cookie", "conn-7357=wrong"), HOST]).await.status,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(get(&[HOST, COOKIE]).await.status, StatusCode::OK);
@@ -656,7 +656,7 @@ async fn the_url_token_sets_the_cookie_and_redirects() {
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     assert_eq!(
         reply.headers.get("set-cookie").unwrap(),
-        "conn=tok-0123456789abcdef; HttpOnly; SameSite=Strict; Path=/"
+        "conn-7357=tok-0123456789abcdef; HttpOnly; SameSite=Strict; Path=/"
     );
     assert_eq!(reply.headers.get("location").unwrap(), "/");
     assert_eq!(
