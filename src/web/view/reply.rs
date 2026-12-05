@@ -92,7 +92,7 @@ pub(super) fn answerable(
         div.replyable data-reply-key={ (session.as_str()) "@" (turn_at) } data-answers=(answers.attribute()) {
             (body)
             div.composer {
-                button.reply-open type="button" title="Compose a reply: each line gets a ↩ that answers it" { "Reply" }
+                button.reply-open type="button" title="Compose a reply: each line gets a ↩ that answers it (key: r; ? lists the keys)" { "Reply" }
                 div.composer-body hidden {
                     textarea.reply-general rows="2" placeholder="Anything else to say" {}
                     div.actions {

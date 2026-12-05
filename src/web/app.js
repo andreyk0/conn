@@ -559,14 +559,19 @@
   } catch (error) {
     // No storage: a card that leaves the inbox leaves it.
   }
-  document.addEventListener('click', (event) => {
-    const card = event.target instanceof Element ? event.target.closest('article.card') : null;
-    if (!card || !card.id) return;
+  // The card chosen on this page and the page's cards, in order, as they stood then: once the
+  // chosen card is gone (marked done, its session ended), j and k go on from where it was.
+  // Kept per page, so a choice on a session's own page leaves the inbox's alone.
+  const ORDER_KEY = 'conn.cards.order.' + location.pathname;
+  // The card the human is on, chosen with a click or with j and k (see the keys below).
+  const select = (card) => {
     markActive(card.id);
     try {
       sessionStorage.setItem(ACTIVE_KEY, card.id);
-      // A card with no time (a review request) is never held, and clicking it moves the human off
-      // the one that was.
+      const ids = [...document.querySelectorAll('article.card[id]')].map((each) => each.id);
+      sessionStorage.setItem(ORDER_KEY, JSON.stringify({ chosen: card.id, ids }));
+      // A card with no time (a review request) is never held, and choosing it moves the human
+      // off the one that was.
       if (location.pathname === '/') {
         if ('since' in card.dataset) sessionStorage.setItem(HELD_KEY, keyOf(card));
         else sessionStorage.removeItem(HELD_KEY);
@@ -574,6 +579,10 @@
     } catch (error) {
       // No storage: the outline lasts until the next reload.
     }
+  };
+  document.addEventListener('click', (event) => {
+    const card = event.target instanceof Element ? event.target.closest('article.card') : null;
+    if (card && card.id) select(card);
   });
 
   // --- the reply composer ---
@@ -842,6 +851,223 @@
       event.target instanceof Element ? event.target.closest('.replyable.composing') : null;
     if (region) composer.save(region);
   });
+
+  // --- the keys ---
+  //
+  // Modal, as in vim, but only where nothing is typed: a key typed into a text box is text,
+  // always, and Escape is the way out of the box back to the keys wherever leaving it loses
+  // nothing (see below). Keys with Ctrl, Alt or Meta are the browser's, but Ctrl+Enter, which
+  // sends a reply.
+  //
+  // Two levels. On the cards: j and k choose the next and the previous card (the outlined one,
+  // as a click chooses it), o raises its terminal, r opens its reply, ? shows the keys. In a
+  // reply, once Escape has left its text box: j and k move between the lines of the turn (the
+  // ↩ marks), r or Enter writes a reply under the line, Escape goes back to the cards. The
+  // reply stays open, kept as a draft, until it is sent or discarded with the mouse.
+  (() => {
+    const visible = (element) => element.getClientRects().length > 0;
+    const cards = () => [...document.querySelectorAll('article.card[id]')].filter(visible);
+    // The chosen card; on a page of one card (a session's), that one.
+    const current = () => {
+      const card = document.querySelector('article.card.active');
+      if (card && visible(card)) return card;
+      const all = cards();
+      return all.length === 1 ? all[0] : null;
+    };
+    const regionOf = (card) => card && card.querySelector('.replyable');
+    // A box keys type into; a checkbox or a button is not one.
+    const typing = (element) =>
+      element instanceof HTMLElement &&
+      (element.isContentEditable ||
+        element.tagName === 'TEXTAREA' ||
+        element.tagName === 'SELECT' ||
+        (element.tagName === 'INPUT' &&
+          !['checkbox', 'radio', 'button', 'submit', 'reset'].includes(element.type)));
+
+    // The line the bar shows: the keys of the level the human is at.
+    const bar = document.createElement('div');
+    bar.className = 'keys-bar';
+    bar.hidden = true;
+    document.body.append(bar);
+    const CARD_KEYS = 'Cards: j/k move · o terminal · r reply · ? hide';
+    const LINE_KEYS = 'Reply lines: j/k move · r or Enter reply here · Ctrl+Enter send · Esc cards';
+    // Whether ? asked for the bar, kept per tab: the page reloads on every change it shows.
+    const SHOWN_KEY = 'conn.keys.shown';
+    let shown = false;
+    try {
+      shown = sessionStorage.getItem(SHOWN_KEY) === 'yes';
+    } catch (error) {
+      // No storage: the bar lasts until the next reload.
+    }
+    const toggle = () => {
+      shown = !shown;
+      try {
+        if (shown) sessionStorage.setItem(SHOWN_KEY, 'yes');
+        else sessionStorage.removeItem(SHOWN_KEY);
+      } catch (error) {
+        // As above.
+      }
+    };
+    const show = () => {
+      const lines = document.activeElement?.closest?.('.replyable.composing .reply-mark');
+      bar.textContent = lines ? LINE_KEYS : CARD_KEYS;
+      bar.hidden = !shown && !lines;
+      // What a key scrolls to stops above the bar (the stylesheet's scroll padding).
+      document.documentElement.classList.toggle('keys-shown', !bar.hidden);
+    };
+
+    // Where the chosen card was, once it is gone from the page: j takes the first card that
+    // followed it, k the last that came before; null when the page never showed it.
+    const besideGone = (all, step) => {
+      let stored = null;
+      try {
+        stored = JSON.parse(sessionStorage.getItem(ORDER_KEY) || 'null');
+      } catch (error) {
+        return null;
+      }
+      if (!stored || !Array.isArray(stored.ids)) return null;
+      const at = stored.ids.indexOf(stored.chosen);
+      if (at < 0) return null;
+      const side = step > 0 ? stored.ids.slice(at + 1) : stored.ids.slice(0, at).reverse();
+      for (const id of side) {
+        const card = all.find((each) => each.id === id);
+        if (card) return card;
+      }
+      return null;
+    };
+
+    const choose = (step) => {
+      const all = cards();
+      if (all.length === 0) return;
+      const at = all.indexOf(current());
+      const card =
+        at >= 0
+          ? all[Math.min(all.length - 1, Math.max(0, at + step))]
+          : besideGone(all, step) ?? all[step > 0 ? 0 : all.length - 1];
+      select(card);
+      card.scrollIntoView({ block: 'nearest' });
+    };
+
+    // The line marks of a reply being written, in the page's order, and the one keys are on:
+    // the focused one. A list item's mark ends its own words, after a block nested in it, so
+    // a mark's place in this order is not its block's number.
+    const marks = (region) => [...region.querySelectorAll('.reply-mark')];
+    const onMark = (mark) => {
+      if (!mark) return;
+      mark.focus({ preventScroll: true });
+      mark.scrollIntoView({ block: 'nearest' });
+      show();
+    };
+    const onLine = (region, index) => {
+      const all = marks(region);
+      onMark(all[Math.min(all.length - 1, Math.max(0, index))]);
+    };
+    const lineOf = (region) => marks(region).indexOf(document.activeElement);
+
+    const raise = (card) => {
+      const focus = card && card.querySelector('form[data-kind="focus"]');
+      if (focus) focus.requestSubmit();
+      else flash('This card has no terminal to open.', true);
+    };
+
+    const reply = (card) => {
+      const region = regionOf(card);
+      if (!region) {
+        flash('This card has nothing to reply to.', true);
+        return;
+      }
+      if (!region.classList.contains('composing')) {
+        composer.enter(region);
+        composer.save(region);
+      }
+      region.querySelector('.reply-general').focus();
+    };
+
+    const send = (region) => region.querySelector('.reply-send')?.click();
+
+    document.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const region = target && target.closest('.replyable.composing');
+      if (region && event.key === 'Enter' && event.ctrlKey && !event.altKey && !event.metaKey) {
+        event.preventDefault();
+        // A held key sends once.
+        if (!event.repeat) send(region);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (typing(target)) {
+        if (event.key !== 'Escape') return;
+        // Escape leaves a box only where that loses nothing: a reply's boxes, whose text is
+        // kept as a draft, and a box whose text is as the page drew it. A box typed in keeps
+        // the focus, which keeps the page from reloading over it, and Escape stays the
+        // browser's there (a search box's clears it, after which a second Escape leaves it).
+        if (!region && target.value !== target.defaultValue) return;
+        // Out of the box, back to the keys: in a reply, onto the line the box answers.
+        event.preventDefault();
+        if (region) {
+          const slot = target.closest('.reply-slot');
+          const mark = slot && region.querySelector(`.reply-mark[data-block="${slot.dataset.block}"]`);
+          if (mark) onMark(mark);
+          else onLine(region, 0);
+        } else {
+          target.blur();
+        }
+        return;
+      }
+      if (document.querySelector('dialog[open]')) return;
+      const card = current();
+      const line = region && target.closest('.reply-mark') ? region : null;
+      if (line) {
+        if (event.key === 'j' || event.key === 'k') {
+          event.preventDefault();
+          onLine(line, lineOf(line) + (event.key === 'j' ? 1 : -1));
+        } else if (event.key === 'r') {
+          event.preventDefault();
+          target.closest('.reply-mark').click();
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          target.blur();
+          show();
+        }
+        // Enter on a ↩ is the button's own click.
+        return;
+      }
+      switch (event.key) {
+        case 'j':
+        case 'k':
+          event.preventDefault();
+          choose(event.key === 'j' ? 1 : -1);
+          break;
+        case 'o':
+          if (!card) return;
+          event.preventDefault();
+          // A held key raises once.
+          if (!event.repeat) raise(card);
+          break;
+        case 'r':
+          if (!card) return;
+          event.preventDefault();
+          reply(card);
+          break;
+        case '?':
+          event.preventDefault();
+          toggle();
+          show();
+          break;
+        case 'Escape':
+          if (!shown) return;
+          toggle();
+          show();
+          break;
+        default:
+          return;
+      }
+    });
+    document.addEventListener('focusin', show);
+    document.addEventListener('focusout', () => setTimeout(show, 0));
+    show();
+  })();
 
   // The filter hides the rows whose text lacks what is typed, and each `data-filter-scope`
   // (a table, a section) none of whose rows is left. It is kept in the URL's `filter`

@@ -41,6 +41,12 @@ impl SessionId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The id's first block, its first 8 hex digits: what a person reads it by, and what a
+    /// terminal title ends in.
+    pub fn short(&self) -> &str {
+        self.0.get(..Self::HYPHENS[0]).unwrap_or(&self.0)
+    }
 }
 
 impl fmt::Display for SessionId {

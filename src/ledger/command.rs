@@ -85,7 +85,7 @@ impl Sessions {
 
     /// `0a1b2c3d "title", running`: the id's first block, the name, and whether it runs.
     pub fn describe(&self, session: &SessionId) -> String {
-        let short = short_id(session);
+        let short = session.short();
         let life = match self.life(session) {
             Life::Running => "running".to_owned(),
             Life::Ended => "no longer running".to_owned(),
@@ -112,12 +112,6 @@ pub fn session_name(title: Option<&str>, session: &SessionId, cwd: &Path) -> Opt
             cwd.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
         })
-}
-
-/// The first block of a session id: enough to tell today's sessions apart, and what the pages
-/// and `/sessions/<id>` URLs start with.
-pub fn short_id(session: &SessionId) -> &str {
-    session.as_str().split('-').next().unwrap_or_default()
 }
 
 /// What a command was asked to do.

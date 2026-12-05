@@ -1306,13 +1306,13 @@ async fn first_event(site: &Site) -> (HeaderMap, String) {
 /// A stopping server ends every build stream, the open ones and any opened after, so its
 /// graceful shutdown is not held open by a page.
 /// Mutation, each ran red (the poller's next build arrives on the stream instead of its end):
-/// leave out `take_until`; make `stop_streams` send `false`.
+/// leave out `take_until`; make `stop` send `false`.
 #[tokio::test]
 async fn a_stopping_server_ends_its_build_streams() {
     let site = fixture_site("events-stop").await;
     let (_, mut open) = open_events(&site).await;
     assert!(next_frame(&mut open).await.is_some());
-    site.app.stop_streams();
+    site.app.stop();
     assert_eq!(next_frame(&mut open).await, None);
     let (_, mut later) = open_events(&site).await;
     assert_eq!(next_frame(&mut later).await, None);
@@ -3060,6 +3060,227 @@ async fn an_unreachable_compositor_is_reported_as_unavailable() {
     assert_eq!(reply.status, StatusCode::OK);
     assert_has(&reply, r#""outcome":"unavailable""#);
     assert_has(&reply, "niri is not installed or not on PATH");
+}
+
+// --- conn next ---
+
+/// Which card `conn next` raises, over the fixture's inbox (1, then 3, then 2; 4 is marked
+/// done): the one after the focused terminal's card, wrapping round; the first from anywhere
+/// else; a card whose session has no terminal is passed over.
+/// Mutation, each ran red: start after nothing (the focused card itself); stop at the end
+/// instead of wrapping; drop the terminal filter; count the ordinal from 0.
+#[test]
+fn next_card_is_the_one_after_the_focused_terminal_wrapping_round() {
+    use crate::model::Next;
+    let raised = |model: &Model, focused: Option<u8>| match model
+        .next_card(focused.map(sid).as_ref())
+    {
+        Next::Card { entry, ordinal, of } => format!("{} {ordinal}/{of}", entry.session.short()),
+        Next::Empty => "empty".to_owned(),
+        Next::NoTerminal { of } => format!("no terminal of {of}"),
+    };
+    let model = fixture();
+    for (focused, expected) in [
+        (None, "00000000 1/3"),
+        (Some(1), "00000000 2/3"),
+        (Some(3), "00000000 3/3"),
+        (Some(2), "00000000 1/3"),
+        (Some(4), "00000000 1/3"),
+        (Some(5), "00000000 1/3"),
+    ] {
+        assert_eq!(raised(&model, focused), expected, "focused {focused:?}");
+    }
+    // Every fixture id starts with the same block, so the session itself is checked here.
+    let session_of =
+        |model: &Model, focused: Option<u8>| match model.next_card(focused.map(sid).as_ref()) {
+            Next::Card { entry, .. } => Some(entry.session.clone()),
+            Next::Empty | Next::NoTerminal { .. } => None,
+        };
+    for (focused, expected) in [
+        (None, 1),
+        (Some(1), 3),
+        (Some(3), 2),
+        (Some(2), 1),
+        (Some(4), 1),
+    ] {
+        assert_eq!(
+            session_of(&model, focused),
+            Some(sid(expected)),
+            "focused {focused:?}"
+        );
+    }
+
+    let mut no_terminal_for_3 = fixture();
+    for view in &mut no_terminal_for_3.sessions {
+        if view.session.id == sid(3) {
+            view.session.kind = SessionKind::Headless;
+        }
+    }
+    assert_eq!(session_of(&no_terminal_for_3, Some(1)), Some(sid(2)));
+    assert_eq!(raised(&no_terminal_for_3, Some(1)), "00000000 3/3");
+
+    let mut none_in_a_terminal = fixture();
+    for view in &mut none_in_a_terminal.sessions {
+        view.session.kind = SessionKind::Headless;
+    }
+    assert_eq!(raised(&none_in_a_terminal, None), "no terminal of 3");
+
+    let mut empty = fixture();
+    empty.cards.clear();
+    assert_eq!(raised(&empty, None), "empty");
+}
+
+/// The windows the compositor lists for `conn next`: session 1's terminal focused last, and a
+/// terminal titled for session 3.
+const NEXT_WINDOWS: &str = r#"[
+    {"id": 11, "app_id": "kitty", "title": "✳ Plan the migration", "focus_timestamp": {"secs": 9, "nanos": 0}},
+    {"id": 31, "app_id": "kitty", "title": "✳ Schema question", "focus_timestamp": {"secs": 1, "nanos": 0}}
+]"#;
+
+/// Serves the site's control socket in its state directory until the test ends.
+fn serve_control(site: &Site) -> PathBuf {
+    let state_dir = site.scratch.join("state");
+    let control = super::control::bind(&state_dir).unwrap();
+    tokio::spawn(super::control::serve(
+        control,
+        site.app.clone(),
+        site.app.stopped(),
+    ));
+    state_dir
+}
+
+/// `conn next` over the socket: from session 1's terminal it raises session 3's, the next
+/// card, with exactly the compositor calls focus makes; a card whose terminal cannot be found
+/// is reported with why, not as raised.
+/// Mutation, each ran red: answer `Raised` whatever focus said; skip asking which terminal
+/// was focused (session 1 is raised again).
+#[tokio::test]
+async fn conn_next_raises_the_next_cards_terminal_over_the_socket() {
+    use super::control::{NextReply, ask_next};
+    let site = site(
+        "next",
+        fixture(),
+        vec![
+            ok(NEXT_WINDOWS),
+            ok(NEXT_WINDOWS),
+            ok(""),
+            ok(NIRI_WINDOWS),
+            ok(NIRI_WINDOWS),
+        ],
+    )
+    .await;
+    let state_dir = serve_control(&site);
+    let raised = ask_next(&state_dir).await.unwrap();
+    assert_eq!(
+        raised,
+        NextReply::Raised {
+            name: "Schema question · 00000000".to_owned(),
+            ordinal: 2,
+            of: 3,
+        }
+    );
+    assert_eq!(
+        raised.words(),
+        "Schema question · 00000000 (2 of 3 in the inbox)"
+    );
+    assert_eq!(
+        site.runner.lines(),
+        [
+            "niri msg --json windows",
+            "niri msg --json windows",
+            "niri msg action focus-window --id 31"
+        ]
+    );
+    // The fixture's own windows: session 1's terminal focused last, none for session 3.
+    let not_raised = ask_next(&state_dir).await.unwrap();
+    let NextReply::NotRaised {
+        name,
+        ordinal,
+        detail,
+        ..
+    } = &not_raised
+    else {
+        panic!("not raised: {not_raised:?}");
+    };
+    assert_eq!((name.as_str(), *ordinal), ("Schema question · 00000000", 2));
+    assert!(detail.contains("no terminal shows its title"), "{detail}");
+    assert_eq!(
+        site.runner.lines().len(),
+        5,
+        "no focus call without a window"
+    );
+}
+
+/// With no server the command says so; a socket file a dead server left is replaced; the
+/// file goes when the server stops; only its user can reach it; a request that is not one is
+/// dropped and the next one is still answered; a server that closes without a reply is told
+/// apart from one that answered nonsense.
+/// Mutation, each ran red: leave a stale file in place (bind fails); keep the file after
+/// stopping; stop serving after a bad request; leave the socket's mode to the umask; read an
+/// empty reply as a malformed one.
+#[tokio::test]
+async fn the_control_socket_is_one_per_server_and_goes_with_it() {
+    use super::control::{AskError, NextReply, SOCKET, ask_next};
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut model = fixture();
+    model.cards.clear();
+    let site = site("control", model, Vec::new()).await;
+    let state_dir = site.scratch.join("state");
+    assert!(matches!(
+        ask_next(&state_dir).await,
+        Err(AskError::NotServing { .. })
+    ));
+
+    // A dead server's file: bound once, then forgotten without removing it.
+    let stale = std::os::unix::net::UnixListener::bind(state_dir.join(SOCKET)).unwrap();
+    drop(stale);
+    assert!(matches!(
+        ask_next(&state_dir).await,
+        Err(AskError::NotServing { .. })
+    ));
+
+    // A listener that takes the request and hangs up, as a server stopping mid-request does.
+    std::fs::remove_file(state_dir.join(SOCKET)).unwrap();
+    let mute = tokio::net::UnixListener::bind(state_dir.join(SOCKET)).unwrap();
+    let hang_up = tokio::spawn(async move {
+        let (stream, _) = mute.accept().await.unwrap();
+        let mut request = String::new();
+        tokio::io::BufReader::new(stream)
+            .read_line(&mut request)
+            .await
+            .unwrap();
+    });
+    assert!(matches!(ask_next(&state_dir).await, Err(AskError::NoReply)));
+    hang_up.await.unwrap();
+
+    let state_dir = serve_control(&site);
+    let mode = std::fs::metadata(state_dir.join(SOCKET))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "the socket is its user's alone");
+
+    let mut bad = tokio::net::UnixStream::connect(state_dir.join(SOCKET))
+        .await
+        .unwrap();
+    bad.write_all(b"\"raise everything\"\n").await.unwrap();
+    drop(bad);
+    assert_eq!(ask_next(&state_dir).await.unwrap(), NextReply::Empty);
+    assert_eq!(
+        site.runner.lines().len(),
+        0,
+        "an empty inbox raises nothing"
+    );
+
+    site.app.stop();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while state_dir.join(SOCKET).exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the socket file goes when the server stops");
 }
 
 /// Mutation: mark nothing, or mark a pull request that is on no card.

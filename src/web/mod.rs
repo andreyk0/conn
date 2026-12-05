@@ -14,7 +14,8 @@
 //!
 //! Access is loopback only, with two tokens generated at launch, one to read and one to write:
 //! see [`auth`]. The one line the process prints is the sign-in URL, which carries the read
-//! token.
+//! token. `conn next` reaches the server through the state directory instead, over the
+//! [`control`] socket, which admits one request: raise the next inbox card's terminal.
 //!
 //! **The URL scheme, the cookie, the `data-write-token` attribute and the `X-Conn-Token` header
 //! are a contract with the browser.** Pages: `/`, `/sessions`, `/sessions/<id>`, `/dormant`,
@@ -32,6 +33,7 @@
 
 pub mod action;
 pub mod auth;
+pub mod control;
 pub mod file;
 pub mod route;
 mod view;
@@ -77,6 +79,8 @@ pub enum WebError {
     Token(#[from] auth::TokenError),
     #[error(transparent)]
     Links(#[from] LinksError),
+    #[error(transparent)]
+    Control(#[from] control::ServeError),
 }
 
 /// A request body is a form of a few fields; 64 KiB is orders of magnitude more, and bounds
@@ -120,10 +124,20 @@ impl App {
         }
     }
 
-    /// Ends every open build stream, and every one opened after. A graceful shutdown waits for
-    /// each open connection to finish, and a build stream never does on its own.
-    pub fn stop_streams(&self) {
+    /// Ends every open build stream, and every one opened after, and the control socket. A
+    /// graceful shutdown waits for each open connection to finish, and a build stream never
+    /// does on its own.
+    pub fn stop(&self) {
         self.stopping.send_replace(true);
+    }
+
+    /// Settles once [`App::stop`] is called.
+    fn stopped(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut stopping = self.stopping.subscribe();
+        async move {
+            // An error is the sender gone with the app, which is stopped all the same.
+            let _ = stopping.wait_for(|stopping| *stopping).await;
+        }
     }
 }
 
@@ -150,7 +164,8 @@ const OPENER: &str = "xdg-open";
 
 /// Starts the poller's handle serving on `127.0.0.1:port` until interrupted.
 ///
-/// Binds first, then prints the one line of output: the sign-in URL; then opens it, if asked.
+/// Binds first, the port and then the control socket `conn next` asks ([`control`]), then
+/// prints the one line of output: the sign-in URL; then opens it, if asked.
 pub async fn serve(
     port: std::num::NonZeroU16,
     sign_in: SignIn,
@@ -165,6 +180,7 @@ pub async fn serve(
             port: port.get(),
             source,
         })?;
+    let control = control::bind(&config.paths.state_dir)?;
     let url = format!("http://127.0.0.1:{port}/?t={}", tokens.read.as_str());
     let model = Arc::clone(handle.model());
     let opener = Arc::clone(&runner);
@@ -186,16 +202,24 @@ pub async fn serve(
         SignIn::PrintAndOpen => open(opener.as_ref(), &url),
     }
     let stopper = app.clone();
-    axum::serve(listener, router(app))
+    let finisher = app.clone();
+    let control = tokio::spawn(control::serve(control, app.clone(), app.stopped()));
+    let served = axum::serve(listener, router(app))
         .with_graceful_shutdown(async move {
             if let Err(error) = tokio::signal::ctrl_c().await {
                 tracing::warn!(%error, "cannot wait for an interrupt; serving until killed");
                 std::future::pending::<()>().await;
             }
-            stopper.stop_streams();
+            stopper.stop();
         })
         .await
-        .map_err(WebError::Serve)
+        .map_err(WebError::Serve);
+    // A server that failed stops the control socket too, which removes its file.
+    finisher.stop();
+    if let Err(error) = control.await {
+        tracing::warn!(%error, "the control socket's task failed");
+    }
+    served
 }
 
 /// The sign-in URL, on stdout, which carries nothing else: the person opens it, and the
@@ -338,14 +362,10 @@ async fn last_terminal(app: &App) -> Response {
 /// carrying when it was built. A browser holds one, in one tab, and passes each build on to its
 /// other tabs, which then ask for their own page's fingerprint: an HTTP/1.1 browser opens at
 /// most six connections to a host, and a stream per tab would hold them all. It ends when the
-/// server stops ([`App::stop_streams`]); the page then opens it again, on the next server.
+/// server stops ([`App::stop`]); the page then opens it again, on the next server.
 fn events(app: &App) -> Response {
     use futures_util::StreamExt;
-    let mut stopping = app.stopping.subscribe();
-    let stopped = async move {
-        // An error is the sender gone with the app, which ends the stream all the same.
-        let _ = stopping.wait_for(|stopping| *stopping).await;
-    };
+    let stopped = app.stopped();
     let mut builds = app.inner.handle.builds();
     // The latest build is announced at once, then each one after it.
     builds.mark_changed();

@@ -286,6 +286,15 @@ in the terminal. The draft is kept in the tab's session storage under the sessio
 instant its turn ended or its question was asked, so a reload brings it back and the next one
 starts clean; the page does not reload while a card is in the mode.
 
+The mode works from the keyboard too, as two levels the focus itself marks, so no hidden state
+can disagree with what the page shows. On the cards, `j`/`k` choose one (the same choice a click
+makes) and `r` switches it into the mode; `Escape` in a reply's text box moves the focus to the
+↩ of the line it answers (from the general box, the first), and on the ↩ marks `j`/`k` move the focus between lines, `r` or `Enter` opens a reply there,
+and `Escape` returns to the cards. No key acts while the focus is in a text entry, and none with
+`Ctrl`, `Alt` or `Meta` held, except `Ctrl+Enter`, which sends. Outside a reply, `Escape`
+leaves only a box whose text is as the page drew it: a focused box holds the page against its
+reloads, so leaving one typed in would lose the text at the next.
+
 ## Follow-ups
 
 With a `[followups]` section, the Follow-ups page lists what is due and who is best placed to
@@ -553,6 +562,15 @@ forbids caching, framing and sniffing, and its content security policy allows th
 style sheet and scripts and its own origin and nothing else. A change is a form post whose fields are parsed into a
 typed action at the boundary; a field that fails names itself in the 400.
 
+`conn next` reaches the server another way: the Unix socket `serve.sock` in the state directory,
+one JSON line each way. It takes no token, because the directory is the user's alone (`0700`)
+and the socket says so too (`0600`): who can reach it can already read every file the server
+keeps. It admits one request, which raises the next inbox card's terminal, as an "Open terminal"
+click does. The server replaces a socket file left by a dead server at start (it holds the
+directory's lock, so none other is alive) and removes its own when it stops on Ctrl-C; one a
+killed server leaves answers nobody, which `conn next` reports as no server, until the next start
+replaces it.
+
 ## What it does to the world
 
 The site reads and shows. It never sends input to, resumes or kills a session. It acts on the
@@ -568,12 +586,13 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
   `reviews-journal.jsonl`, the approvals, append-only;
   `jira-work-items.json`, `jira-comments.json` and `gists.json`, derived caches replaced when they cannot
   be read; `ledger.jsonl`, append-only, by the sessions' own ledger commands; `serve.lock`, which
-  holds the serving process's id; `saves/`, the saved sets of sessions (the automatic one
+  holds the serving process's id; `serve.sock`, the control socket, while it serves; `saves/`, the saved sets of sessions (the automatic one
   rewritten as sessions start and stop, kept ones only from the human's clicks and on a new
   boot); the snapshot file named by `--out`.
   The state directory is created private. The map's node positions are kept in the browser's
-  local storage, and the inbox card last clicked, reply drafts, the scroll place and when the tab
-  last lost focus in the tab's session storage, not by the server.
+  local storage, and the inbox card last clicked, each page's card order as it stood then,
+  reply drafts, the scroll place, whether the keys bar is shown and when the tab last lost focus
+  in the tab's session storage, not by the server.
   Transcripts and the registry are Claude Code's and are only read.
 - **Processes it runs.**
   - `claude agents --json --all` for the listing, every ten seconds.
@@ -601,7 +620,7 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
     while a page was viewed in the last hour. A refusal as too frequent (HTTP 429) backs off:
     each one in a row doubles the wait, up to sixteen minutes, and a longer `Retry-After` is
     honoured up to an hour; a successful read restores the minute.
-  - `niri msg` to find a window and to focus it, on the human's click, and to list the windows
+  - `niri msg` to find a window and to focus it, on the human's click or `conn next`, and to list the windows
     when a page asks for the terminal last in (`GET /terminal`), which it does when the browser
     window gets the focus or the tab is shown, never on a timer; `notify-send` with a count
     and no session text, at most one a minute; `xdg-open` with the sign-in URL under `--open`.
@@ -640,5 +659,6 @@ human's click, of the commit the card showed.
   id; the kernel drops the lock when the process exits, however it exits. The hook never takes it,
   since many sessions' hooks append to the event log at once.
 - **Loopback only, two tokens.** A web page in the person's browser cannot drive the server.
+  The control socket is reached only through the private state directory.
 - **No company identifiers.** Hosts and project prefixes come from `~/.config/conn/config.toml`;
   nothing identifying is written into the repository, its tests or its fixtures.

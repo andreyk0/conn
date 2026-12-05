@@ -581,6 +581,21 @@ impl Claim {
     }
 }
 
+/// What [`Model::next_card`] found.
+#[derive(Debug, Clone, Copy)]
+pub enum Next<'m> {
+    /// The inbox holds no card on the human.
+    Empty,
+    /// `of` cards are in the inbox, and none of their sessions runs in a terminal.
+    NoTerminal { of: usize },
+    /// The card to raise: the `ordinal`th of the inbox's `of`, counted from 1.
+    Card {
+        entry: &'m CardEntry,
+        ordinal: usize,
+        of: usize,
+    },
+}
+
 /// One pending card: a session's turn end, question or wait that no later prompt answered.
 #[derive(Debug, Clone)]
 pub struct CardEntry {
@@ -718,6 +733,39 @@ impl Model {
         self.cards
             .iter()
             .filter(|entry| entry.place() == Place::Inbox)
+    }
+
+    /// The inbox card `conn next` raises: among the cards whose session runs in a terminal,
+    /// the first after `focused`'s card in the inbox's order, wrapping round to the longest
+    /// waiting; the longest waiting when `focused` has no card there. The caller passes the
+    /// terminal focused last, so pressing it again, from the terminal it raised or from the
+    /// browser after it, moves on to the next card. Review requests are not sessions and have
+    /// no terminal.
+    pub fn next_card(&self, focused: Option<&SessionId>) -> Next<'_> {
+        let inbox: Vec<&CardEntry> = self.inbox().collect();
+        let of = inbox.len();
+        if of == 0 {
+            return Next::Empty;
+        }
+        let in_terminal = |entry: &CardEntry| {
+            self.session(&entry.session)
+                .is_some_and(|view| view.session.runs_in_terminal())
+        };
+        let start = focused
+            .and_then(|id| inbox.iter().position(|entry| entry.session == *id))
+            .map_or(0, |index| index + 1);
+        // Every index once, from `start` on, wrapping round.
+        (0..of)
+            .map(|step| (start + step) % of)
+            .find_map(|index| {
+                let entry = *inbox.get(index)?;
+                in_terminal(entry).then_some(Next::Card {
+                    entry,
+                    ordinal: index + 1,
+                    of,
+                })
+            })
+            .unwrap_or(Next::NoTerminal { of })
     }
 
     /// How many things the inbox holds: the cards on the human and the review requests.

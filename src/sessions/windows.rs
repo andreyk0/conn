@@ -18,7 +18,7 @@ pub type WindowError = ToolError;
 const PROGRAM: &str = "niri";
 const TERMINAL_APP_ID: &str = "kitty";
 /// niri answers from memory; five seconds means the compositor is wedged.
-const TIMEOUT: Duration = Duration::from_secs(5);
+pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A niri window id. Only [`find_window`] makes one, so holding it means a window with
 /// this id was listed by the compositor.
@@ -49,25 +49,27 @@ pub enum WindowMatch {
 /// its id. `conn hook` ends every title it sets with it, and [`TitleMatch::Pinned`] looks for
 /// it, so the one function is both sides of the agreement.
 pub fn pinned_suffix(session: &crate::types::SessionId) -> String {
-    let short = session.as_str().split('-').next().unwrap_or_default();
-    format!(" · {short}")
+    format!(" · {}", session.short())
 }
 
 /// The longest headline a title carries before the suffix; a terminal tab shows little more.
 const TITLE_HEADLINE_CHARS: usize = 48;
 
 /// The title `conn hook` gives a session: what it is about, then its [`pinned_suffix`]. What it
-/// is about is `named`, the name the human gave it or else its gist's headline; else the last
-/// part of its working directory; else `Claude`. A long one is cut at a word.
+/// is about is `given`, the name the human gave it; else the headline of `gist`, its gist's
+/// text; else the last part of its working directory; else `Claude`. A long one is cut at a
+/// word.
 pub fn session_title(
-    named: Option<&str>,
+    given: Option<&str>,
+    gist: Option<&str>,
     cwd: Option<&std::path::Path>,
     session: &crate::types::SessionId,
 ) -> String {
     let directory = cwd
         .and_then(std::path::Path::file_name)
         .map(|name| name.to_string_lossy().into_owned());
-    let about = named
+    let about = given
+        .or_else(|| gist.and_then(crate::gist::headline))
         .map(str::to_owned)
         .or(directory)
         .unwrap_or_else(|| "Claude".to_owned());
@@ -263,25 +265,33 @@ mod tests {
     }
 
     /// The title `conn hook` sets ends with the suffix the match looks for, whatever the
-    /// headline; a long headline is cut at a word; without one, the directory names it.
-    /// Mutation: match the suffix anywhere in the title, cut mid-word, or drop the directory
-    /// fallback.
+    /// headline; a given name comes before the gist's headline; a long headline is cut at a
+    /// word; without one, the directory names it.
+    /// Mutation: match the suffix anywhere in the title, prefer the gist to the given name,
+    /// cut mid-word, or drop the directory fallback.
     #[tokio::test]
     async fn a_pinned_title_is_found_by_its_session_whatever_its_headline() {
         let session =
             crate::types::SessionId::parse("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d").unwrap();
+        let gist = Some("Schema question: which column to drop.");
+        let conn = Some(std::path::Path::new("/work/conn"));
         assert_eq!(
-            session_title(Some("Map labels"), None, &session),
+            session_title(Some("Map labels"), gist, conn, &session),
             "Map labels · 0a1b2c3d"
         );
         assert_eq!(
-            session_title(None, Some(std::path::Path::new("/work/conn")), &session),
-            "conn · 0a1b2c3d"
+            session_title(None, gist, conn, &session),
+            "Schema question · 0a1b2c3d"
         );
-        assert_eq!(session_title(None, None, &session), "Claude · 0a1b2c3d");
+        assert_eq!(session_title(None, None, conn, &session), "conn · 0a1b2c3d");
+        assert_eq!(
+            session_title(None, None, None, &session),
+            "Claude · 0a1b2c3d"
+        );
         assert_eq!(
             session_title(
                 Some("Renaming histogram buckets between graphs through a reviewed change"),
+                None,
                 None,
                 &session
             ),

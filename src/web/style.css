@@ -453,6 +453,23 @@ button.reply-mark {
   border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); resize: vertical;
 }
 button.reply-remove { position: absolute; top: 4px; right: 4px; padding: 0 6px; border: 0; background: none; color: var(--muted); }
+/* The line the keys are on in a reply: the block whose ↩ has the focus. */
+.replyable.composing :is(p, li, h3, h4, pre):has(> .reply-mark:focus),
+.replyable.composing tr:has(> td > .reply-mark:focus) {
+  background: var(--gist-bg); outline: 1px solid var(--accent); border-radius: 2px;
+}
+button.reply-mark:focus { background: var(--accent); color: var(--panel); }
+
+/* The keys of the level the keyboard is at, shown with ? and while moving between a reply's
+   lines. */
+.keys-bar {
+  position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%); z-index: 20;
+  padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap;
+  background: var(--panel); color: var(--muted); font-size: 12px; box-shadow: 0 1px 4px rgb(0 0 0 / 0.2);
+}
+/* While it shows, the page scrolls past it, and a line or card a key moves to stays above it. */
+html.keys-shown { scroll-padding-bottom: 48px; }
+html.keys-shown body { padding-bottom: 48px; }
 
 .cmd { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0; }
 .cmd pre {

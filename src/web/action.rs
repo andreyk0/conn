@@ -406,7 +406,13 @@ pub enum FocusOutcome {
 impl FocusOutcome {
     /// The reply the page's script reads: a short `outcome` word and a `detail` line.
     pub fn to_json(&self) -> Value {
-        let (outcome, detail) = match self {
+        let (outcome, detail) = self.words();
+        json!({"outcome": outcome, "detail": detail})
+    }
+
+    /// The `outcome` word and the `detail` line a person reads.
+    pub fn words(&self) -> (&'static str, String) {
+        match self {
             Self::Focused => ("focused", "The terminal is focused.".to_owned()),
             // The session is running in each case below but `NoTerminal`, so none of them
             // offers the resume command: it would run the session a second time.
@@ -436,8 +442,7 @@ impl FocusOutcome {
                  \u{201c}Claude Code\u{201d})."
                     .to_owned(),
             ),
-        };
-        json!({"outcome": outcome, "detail": detail})
+        }
     }
 }
 
@@ -578,7 +583,10 @@ async fn known(effects: &Effects<'_>, session: &SessionId) -> Result<(), ActionE
 }
 
 /// Raises the window whose title is the session's, when exactly one has it.
-async fn focus(effects: &Effects<'_>, session: &SessionId) -> Result<FocusOutcome, ActionError> {
+pub(super) async fn focus(
+    effects: &Effects<'_>,
+    session: &SessionId,
+) -> Result<FocusOutcome, ActionError> {
     let title = {
         let model = effects.model.read().await;
         let view = model

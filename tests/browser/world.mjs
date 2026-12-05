@@ -1,11 +1,12 @@
 // A world for one test: a real `conn serve` over a scratch Claude directory and state
 // directory, with the programs it runs (`claude`, `niri`, `gh`, `acli`, `notify-send`,
 // `xdg-open`) replaced by stubs first on its PATH. `claude agents` and `niri msg windows` print
-// what the test last set; the others fail or do nothing, so nothing leaves the machine.
+// what the test last set, and a window niri is asked to focus is written down; the others fail
+// or do nothing, so nothing leaves the machine.
 
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,7 +72,9 @@ export class World {
       claude: script(
         `[ "$1 $2 $3" = "agents --json --all" ] && exec cat '${dir}/listing.json'\nexit 1`,
       ),
-      niri: script(`exec cat '${dir}/windows.json'`),
+      niri: script(
+        `case "$*" in *focus-window*) echo "$*" >> '${dir}/focused.log'; exit 0;; esac\nexec cat '${dir}/windows.json'`,
+      ),
       gh: script('echo "a stub: no GitHub here" >&2\nexit 1'),
       acli: script('echo "a stub: no Jira here" >&2\nexit 1'),
       'notify-send': script('exit 0'),
@@ -100,14 +103,89 @@ export class World {
     await writeFile(path.join(this.dir, 'windows.json'), JSON.stringify(windows));
   }
 
+  /// The ids of the windows niri was asked to focus, in order.
+  async focused() {
+    const log = await readFile(path.join(this.dir, 'focused.log'), 'utf8').catch(() => '');
+    return log
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => Number(line.split('--id ')[1]));
+  }
+
+  /// A transcript for the listed session `id` (whose `name` is its directory's, as
+  /// `interactive` gives it): one typed prompt and a finished turn whose text is `text`, ended a
+  /// minute ago.
+  async setTurn({ id, name, text }) {
+    const cwd = `/home/dev/${name}`;
+    const project = path.join(this.dir, 'claude/projects', cwd.replaceAll('/', '-'));
+    await mkdir(project, { recursive: true });
+    const at = (secondsAgo) => new Date(Date.now() - secondsAgo * 1000).toISOString();
+    const common = { isSidechain: false, userType: 'external', entrypoint: 'cli', cwd, sessionId: id, version: '2.1.312' };
+    const records = [
+      {
+        ...common,
+        parentUuid: null,
+        promptId: 'b1000000-0000-4000-8000-000000000001',
+        type: 'user',
+        message: { role: 'user', content: 'Placeholder prompt.' },
+        uuid: 'a0000000-0000-4000-8000-000000000001',
+        timestamp: at(120),
+        origin: { kind: 'human' },
+        promptSource: 'typed',
+      },
+      {
+        ...common,
+        parentUuid: 'a0000000-0000-4000-8000-000000000001',
+        type: 'assistant',
+        message: {
+          model: 'claude-opus-5',
+          id: 'msg_placeholder',
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'text', text }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 2, output_tokens: 10 },
+        },
+        uuid: 'a0000000-0000-4000-8000-000000000002',
+        timestamp: at(61),
+      },
+      {
+        ...common,
+        parentUuid: 'a0000000-0000-4000-8000-000000000002',
+        type: 'system',
+        subtype: 'turn_duration',
+        durationMs: 59000,
+        messageCount: 2,
+        timestamp: at(60),
+        uuid: 'a0000000-0000-4000-8000-000000000003',
+        isMeta: false,
+      },
+    ];
+    await writeFile(path.join(project, `${id}.jsonl`), records.map((r) => JSON.stringify(r) + '\n').join(''));
+  }
+
+  /// Runs `conn next` in this world: its exit code and what it printed.
+  next() {
+    return new Promise((resolve) => {
+      execFile(BINARY, ['next'], { env: this.#env() }, (error, stdout, stderr) => {
+        resolve({ code: error ? error.code : 0, stdout, stderr });
+      });
+    });
+  }
+
+  #env() {
+    return {
+      ...process.env,
+      PATH: `${path.join(this.dir, 'bin')}:${process.env.PATH}`,
+      HOME: path.join(this.dir, 'home'),
+      CONN_CONFIG: path.join(this.dir, 'config.toml'),
+    };
+  }
+
   async #serve() {
     this.server = spawn(BINARY, ['serve', '--port', String(this.port)], {
-      env: {
-        ...process.env,
-        PATH: `${path.join(this.dir, 'bin')}:${process.env.PATH}`,
-        HOME: path.join(this.dir, 'home'),
-        CONN_CONFIG: path.join(this.dir, 'config.toml'),
-      },
+      env: this.#env(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     this.log = '';
@@ -125,21 +203,31 @@ export class World {
     this.signIn = await within(signIn, START_MS, 'conn serve printed no sign-in URL');
   }
 
+  /// Stops the server and starts another over the same world, with a new sign-in URL: the
+  /// transcripts are found when it starts (afterwards only every half minute).
+  async restart() {
+    await this.#interrupt();
+    await this.#serve();
+  }
+
   /// Ctrl-C, then the directory is removed. Fails when the server outlives `STOP_MS`.
   async stop() {
     try {
-      if (this.server && this.server.exitCode === null) {
-        const exited = once(this.server, 'exit');
-        this.server.kill('SIGINT');
-        try {
-          await within(exited, STOP_MS, `conn serve did not stop in ${STOP_MS} ms of Ctrl-C`);
-        } catch (error) {
-          this.server.kill('SIGKILL');
-          throw error;
-        }
-      }
+      await this.#interrupt();
     } finally {
       await rm(this.dir, { recursive: true, force: true });
+    }
+  }
+
+  async #interrupt() {
+    if (!this.server || this.server.exitCode !== null) return;
+    const exited = once(this.server, 'exit');
+    this.server.kill('SIGINT');
+    try {
+      await within(exited, STOP_MS, `conn serve did not stop in ${STOP_MS} ms of Ctrl-C`);
+    } catch (error) {
+      this.server.kill('SIGKILL');
+      throw error;
     }
   }
 }

@@ -126,6 +126,11 @@ pub enum Command {
         #[command(flatten)]
         actor: Actor,
     },
+    /// Raise the terminal of the next card in the inbox: the card after the one whose terminal
+    /// was focused last, wherever the focus is now, wrapping round; the one waiting longest
+    /// when that terminal has no card. Asks the running `conn serve`; bind it to a key in the
+    /// compositor.
+    Next,
     /// Pin your answer to something the user asked you to explain or clarify, read from stdin:
     /// the session's page lists it, so it can be found after the terminal scrolls past it.
     Answer {
@@ -295,6 +300,7 @@ fn is_hook(command: &Command) -> bool {
         | Command::Wait { .. }
         | Command::Rollout { .. }
         | Command::Defer { .. }
+        | Command::Next
         | Command::Answer { .. } => false,
     }
 }
@@ -316,8 +322,26 @@ pub async fn dispatch(command: Command) -> anyhow::Result<()> {
         | Command::Rollout { .. }
         | Command::Defer { .. } => run_ledger(command)?,
         Command::Answer { question, actor } => pin_answer(question, actor)?,
+        Command::Next => next().await?,
     }
     Ok(())
+}
+
+/// `conn next`: asks the server to raise the next inbox card's terminal and prints what it
+/// did; fails when no terminal was raised, so a key binding's script can tell.
+async fn next() -> anyhow::Result<()> {
+    use crate::web::control::{NextReply, ask_next};
+    let config = Config::load()?;
+    let reply = ask_next(&config.paths.state_dir).await?;
+    match reply {
+        NextReply::Raised { .. } => {
+            writeln!(std::io::stdout(), "{}", reply.words())?;
+            Ok(())
+        }
+        NextReply::Empty | NextReply::NoTerminal { .. } | NextReply::NotRaised { .. } => {
+            anyhow::bail!("{}", reply.words())
+        }
+    }
 }
 
 /// What `conn answer` tells the session once the answer is pinned.
@@ -424,6 +448,7 @@ fn run_ledger(command: Command) -> anyhow::Result<()> {
         | Command::Replay { .. }
         | Command::Snapshot { .. }
         | Command::Answer { .. }
+        | Command::Next
         | Command::Guard => anyhow::bail!("not a ledger command"),
     };
     let config = Config::load()?;
@@ -583,6 +608,7 @@ mod tests {
             | Command::Rollout { .. }
             | Command::Defer { .. }
             | Command::Answer { .. }
+            | Command::Next
             | Command::Guard => None,
         };
         assert_eq!(sign_in_of(&["serve"]), Some(SignIn::Print));

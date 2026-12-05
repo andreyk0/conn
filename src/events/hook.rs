@@ -139,10 +139,8 @@ fn answer(config: &Config, payload: &serde_json::Value) -> Option<serde_json::Va
         .map(std::path::PathBuf::from);
     let given = given_name(config, &session, now);
     let title = session_title(
-        given
-            .as_ref()
-            .map(GivenName::as_str)
-            .or_else(|| gist.as_deref().and_then(crate::gist::headline)),
+        given.as_ref().map(GivenName::as_str),
+        gist.as_deref(),
         cwd.as_deref(),
         &session,
     );

@@ -33,8 +33,6 @@ const OTHER_PATH_CHARS_MAX: usize = 32;
 /// prompt puts in the page, not the cut a reader sees. The page cuts a name to the width it has
 /// (`a.name` in the stylesheet), and the session's own page shows it whole.
 const NAME_CHARS_MAX: usize = 240;
-/// How many characters of a session's id name it where nothing better does.
-const SHORT_ID_CHARS: usize = 8;
 
 /// The words a session is named by, whole; each page decides how much of them it shows.
 pub(super) enum SessionName {
@@ -79,7 +77,7 @@ pub(super) fn session_name(ctx: &Ctx<'_>, titles: &Titles, id: &SessionId) -> Se
     if let Some(ai) = present(&titles.ai) {
         return SessionName::AiTitled(ai);
     }
-    let short_id = redact(&id.as_str().chars().take(SHORT_ID_CHARS).collect::<String>());
+    let short_id = redact(id.short());
     let prompt = ctx
         .model
         .prompts
