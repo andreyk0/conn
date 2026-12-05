@@ -233,6 +233,11 @@ refuses a memory-backed location, where the file would not survive the crash.
 `just check` runs the formatter check, clippy and the tests. `just install` puts the release
 build at `~/.cargo/bin/conn`; a running `conn serve` keeps the old binary until restarted.
 
+`just browser` tests the page script in Playwright, which needs Node; `just check` does not.
+Each test starts a real `conn serve` over a scratch world (`tests/browser/world.mjs`): a Claude
+directory and state directory of its own, and stubs for `claude`, `niri`, `gh`, `acli`,
+`notify-send` and `xdg-open` first on its `PATH`, so nothing it does leaves the machine.
+
 The tests include a leak check (`tests/no_leaks.rs`) that keeps personal and company data out
 of commits. It fails when a committable file, staged or in the working tree, holds your home
 path, your git email or an email address outside the reserved example domains (`example.com`,

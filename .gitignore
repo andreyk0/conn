@@ -1,2 +1,8 @@
 /target
 *.log
+/tests/browser/node_modules
+# The lockfile names `playwright-core`, which a leak denylist term can match; package.json pins
+# @playwright/test exactly, and it pins its own dependencies exactly.
+/tests/browser/package-lock.json
+/tests/browser/test-results
+/tests/browser/playwright-report
