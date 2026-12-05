@@ -432,8 +432,11 @@ pub enum WaitStanding {
 pub enum Waiting {
     /// The next finish of a rollout: a release, the user's to run and often not today.
     Release { rollout: Slug, run: ReleaseRun },
-    /// Another session's ticket or topic, a time, or someone, in the ledger's words.
+    /// Another session's ticket or topic, or a time, in the ledger's words: conn sees it end.
     Other { on: String },
+    /// What `--for` described, in the session's words. Nothing tells conn whose move it is (a
+    /// session often declares one on the human), so it places no card: the turn's gist does.
+    Described { on: String },
 }
 
 /// Whether the release a session waits on is being run.
@@ -544,9 +547,11 @@ impl Claim {
 
     const fn of_turn(standing: &Standing, ask: Option<Ask>) -> Self {
         match (standing, ask) {
-            (Standing::Over, _) | (Standing::Normal, None | Some(Ask::Decide | Ask::Act)) => {
-                Self::OnYou
-            }
+            (Standing::Over, _)
+            | (
+                Standing::Normal | Standing::Waiting(Waiting::Described { .. }),
+                None | Some(Ask::Decide | Ask::Act),
+            ) => Self::OnYou,
             (
                 Standing::Waiting(Waiting::Release {
                     run: ReleaseRun::NotStarted,
@@ -554,10 +559,24 @@ impl Claim {
                 }),
                 _,
             ) => Self::Elsewhere(Elsewhere::Release),
-            (Standing::Waiting(_), _) | (Standing::Normal, Some(Ask::Others)) => {
-                Self::Elsewhere(Elsewhere::Others)
-            }
-            (Standing::Normal, Some(Ask::Nothing)) => Self::Elsewhere(Elsewhere::Report),
+            (
+                Standing::Waiting(
+                    Waiting::Release {
+                        run: ReleaseRun::Running,
+                        ..
+                    }
+                    | Waiting::Other { .. },
+                ),
+                _,
+            )
+            | (
+                Standing::Normal | Standing::Waiting(Waiting::Described { .. }),
+                Some(Ask::Others),
+            ) => Self::Elsewhere(Elsewhere::Others),
+            (
+                Standing::Normal | Standing::Waiting(Waiting::Described { .. }),
+                Some(Ask::Nothing),
+            ) => Self::Elsewhere(Elsewhere::Report),
         }
     }
 }
@@ -818,11 +837,12 @@ mod tests {
 
     /// The inbox's rule: what is on the human, and why the rest is not. A question or a block
     /// is on the human whatever its gist says, a quota hold never; for a finished turn, one
-    /// with no gist yet is on the human, and a declared wait outranks the gist.
+    /// with no gist yet is on the human, and a wait conn sees end outranks the gist, while a
+    /// described one (`--for`) leaves the turn to it.
     /// Mutation, each ran red on its row: send an unread gist (`None`) elsewhere; read the
     /// gist before the wait; drop the quota check; read a block's gist; let a wait hide a turn
     /// that ends on a question; file a running release
-    /// as `Release`; swap `Others` and `Report`.
+    /// as `Release`; swap `Others` and `Report`; let a described wait place as `Others`.
     #[test]
     fn the_inbox_holds_what_waits_on_the_human() {
         use Elsewhere::{Others, QuotaHold, Release, Report};
@@ -831,6 +851,9 @@ mod tests {
         let not_started = Standing::Waiting(release(ReleaseRun::NotStarted));
         let running = Standing::Waiting(release(ReleaseRun::Running));
         let on_other = Standing::Waiting(other());
+        let described = Standing::Waiting(Waiting::Described {
+            on: "the user to merge #42".into(),
+        });
         for (card, standing, ask, expected) in [
             (&turn, &Standing::Normal, None, Claim::OnYou),
             (&turn, &Standing::Normal, Some(Ask::Decide), Claim::OnYou),
@@ -869,6 +892,21 @@ mod tests {
             ),
             (&turn, &running, None, Claim::Elsewhere(Others)),
             (&turn, &on_other, Some(Ask::Act), Claim::Elsewhere(Others)),
+            // A described wait places nothing: the gist does, as with no wait.
+            (&turn, &described, None, Claim::OnYou),
+            (&turn, &described, Some(Ask::Decide), Claim::OnYou),
+            (
+                &turn,
+                &described,
+                Some(Ask::Others),
+                Claim::Elsewhere(Others),
+            ),
+            (
+                &turn,
+                &described,
+                Some(Ask::Nothing),
+                Claim::Elsewhere(Report),
+            ),
             (
                 &quota,
                 &Standing::Normal,

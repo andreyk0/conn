@@ -123,8 +123,10 @@ A card leaves when you answer the session or press **Done**, or when its gist or
 wait says it no longer needs you and you have read its answers; the card you last clicked stays put, saying so, while you are
 on it. The rest is
 counted under the queue ("Also on the Sessions page: 1 waiting on others, 1 FYI"): finished turns
-that only report or wait on others, a session whose declared wait (see "Who owns what") has not
-come, and quota holds. A declared wait that is over puts the card back in the queue; a question
+that only report or wait on others, a session whose declared wait (see "Who owns what") on a
+rollout, ticket, topic or time has not come, and quota holds. A `--for` wait hides nothing: its
+words may well describe your move, so the card goes where its gist says. A declared wait that
+is over puts the card back in the queue; a question
 is yours whatever the session waits on; and once you prompt a waiting session, its next turn is
 placed by what it says, not by the wait it declared before.
 

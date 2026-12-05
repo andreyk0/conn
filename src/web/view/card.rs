@@ -801,30 +801,44 @@ fn pin_toggle(session: &str, pin: Pin) -> Markup {
 
 /// What the card waits for. The wait the session declared in the ledger says it when it is
 /// what places the card, since the session said so itself; otherwise the gist's reading of
-/// the card does.
+/// the card does, with a described wait, which places nothing, as its tooltip.
 fn ask_badge(entry: &CardEntry) -> Option<Markup> {
-    if let Some(waiting) = entry.standing.waiting() {
-        return Some(match waiting {
-            Waiting::Release {
-                rollout,
-                run: ReleaseRun::NotStarted,
-            } => html! {
-                span.badge.ask-release title="the session waits for you to run this release" {
-                    "Waits on release: " (rollout.as_str())
-                }
-            },
-            Waiting::Release {
-                rollout,
-                run: ReleaseRun::Running,
-            } => html! { span.badge.ask-others { "Release running: " (rollout.as_str()) } },
-            Waiting::Other { on } => html! {
-                span.badge.ask-others { "Waiting on: " (redact(on)) }
-            },
-        });
+    let described = match entry.standing.waiting() {
+        Some(Waiting::Described { on }) => Some(on),
+        Some(waiting @ (Waiting::Release { .. } | Waiting::Other { .. })) => {
+            return Some(declared_badge(waiting));
+        }
+        None => None,
+    };
+    entry.ask.map(|ask| {
+        html! {
+            span class={ "badge ask-" (ask_class(ask)) }
+                title=[described.map(|on| format!("the session says it waits for: {}", redact(on).as_str()))] {
+                (ask_words(ask))
+            }
+        }
+    })
+}
+
+/// The badge of a wait that places its card.
+fn declared_badge(waiting: &Waiting) -> Markup {
+    match waiting {
+        Waiting::Release {
+            rollout,
+            run: ReleaseRun::NotStarted,
+        } => html! {
+            span.badge.ask-release title="the session waits for you to run this release" {
+                "Waits on release: " (rollout.as_str())
+            }
+        },
+        Waiting::Release {
+            rollout,
+            run: ReleaseRun::Running,
+        } => html! { span.badge.ask-others { "Release running: " (rollout.as_str()) } },
+        Waiting::Other { on } | Waiting::Described { on } => html! {
+            span.badge.ask-others { "Waiting on: " (redact(on)) }
+        },
     }
-    entry
-        .ask
-        .map(|ask| html! { span class={ "badge ask-" (ask_class(ask)) } { (ask_words(ask)) } })
 }
 
 /// What the card waits for, and the session's gist: the reminder of what it is about. A gist

@@ -714,7 +714,10 @@ fn wait_standing(state: Option<WaitState<'_>>) -> WaitStanding {
                     Some(_) => ReleaseRun::Running,
                 },
             },
-            on @ (WaitOn::Subject(_) | WaitOn::Until(_) | WaitOn::For(_)) => Waiting::Other {
+            on @ (WaitOn::Subject(_) | WaitOn::Until(_)) => Waiting::Other {
+                on: followups::on_words(on),
+            },
+            on @ WaitOn::For(_) => Waiting::Described {
                 on: followups::on_words(on),
             },
         }),
@@ -1835,7 +1838,7 @@ mod tests {
                     rollout: Slug::parse("portal").unwrap(),
                     run: ReleaseRun::Running,
                 }),
-                WaitStanding::Waiting(Waiting::Other {
+                WaitStanding::Waiting(Waiting::Described {
                     on: "a teammate's review".to_owned(),
                 }),
                 WaitStanding::Over,

@@ -93,7 +93,10 @@ prose), so the sessions declare it, in `ledger.jsonl`:
   that need the user now, and the card's badge says the wait instead of the gist's reading of the
   card, since the session declared it: "Waits on release: checkout" for a release nobody runs (often
   the user's to start), "Release running: checkout" once someone runs it, and "Waiting on:
-  <what>" for any other wait. The map colours such a session the same way (below). A wait
+  <what>" for a ticket, topic or time. A `--for` wait places nothing: conn cannot see whose move
+  its words describe, and sessions declare them on the user, so its turn is placed by its gist
+  as if no wait were declared, with the words as the badge's tooltip. The map colours a waiting
+  session the same way (below). A wait
   speaks for the session's cards only until the user next prompts it: the turn a later prompt
   starts is placed by what it says, like any other, so a wait the session forgot to clear never
   hides a later decision. The wait itself stays listed until it is cleared or over.
