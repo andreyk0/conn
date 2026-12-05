@@ -107,6 +107,8 @@ pub struct Parts {
 pub struct App {
     inner: Arc<Parts>,
     names: Arc<Names>,
+    /// `true` once the server stops: every build stream then ends.
+    stopping: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl App {
@@ -114,7 +116,14 @@ impl App {
         Self {
             names: Arc::new(Names::on_port(parts.port)),
             inner: Arc::new(parts),
+            stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
         }
+    }
+
+    /// Ends every open build stream, and every one opened after. A graceful shutdown waits for
+    /// each open connection to finish, and a build stream never does on its own.
+    pub fn stop_streams(&self) {
+        self.stopping.send_replace(true);
     }
 }
 
@@ -176,12 +185,14 @@ pub async fn serve(
         SignIn::Print => {}
         SignIn::PrintAndOpen => open(opener.as_ref(), &url),
     }
+    let stopper = app.clone();
     axum::serve(listener, router(app))
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             if let Err(error) = tokio::signal::ctrl_c().await {
                 tracing::warn!(%error, "cannot wait for an interrupt; serving until killed");
                 std::future::pending::<()>().await;
             }
+            stopper.stop_streams();
         })
         .await
         .map_err(WebError::Serve)
@@ -326,8 +337,15 @@ async fn last_terminal(app: &App) -> Response {
 /// The stream of the model's builds: a `build` event at once and one after each build, each
 /// carrying when it was built. A browser holds one, in one tab, and passes each build on to its
 /// other tabs, which then ask for their own page's fingerprint: an HTTP/1.1 browser opens at
-/// most six connections to a host, and a stream per tab would hold them all.
+/// most six connections to a host, and a stream per tab would hold them all. It ends when the
+/// server stops ([`App::stop_streams`]); the page then opens it again, on the next server.
 fn events(app: &App) -> Response {
+    use futures_util::StreamExt;
+    let mut stopping = app.stopping.subscribe();
+    let stopped = async move {
+        // An error is the sender gone with the app, which ends the stream all the same.
+        let _ = stopping.wait_for(|stopping| *stopping).await;
+    };
     let mut builds = app.inner.handle.builds();
     // The latest build is announced at once, then each one after it.
     builds.mark_changed();
@@ -337,7 +355,8 @@ fn events(app: &App) -> Response {
         let data = serde_json::json!({ "built": built.as_millisecond() });
         let event = Event::default().event("build").data(data.to_string());
         Some((Ok::<_, std::convert::Infallible>(event), builds))
-    });
+    })
+    .take_until(stopped);
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response()

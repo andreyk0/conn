@@ -387,6 +387,7 @@ fn fixture() -> Model {
 
 struct Site {
     router: Router,
+    app: App,
     runner: Arc<FakeRunner>,
     /// What the poller's tasks ran: the listing, and the `acli` reads of the work items.
     poller_runner: Arc<FakeRunner>,
@@ -437,7 +438,8 @@ async fn site_with(
         clock: Arc::new(move || now),
     });
     Site {
-        router: router(app),
+        router: router(app.clone()),
+        app,
         runner,
         poller_runner,
         scratch,
@@ -1266,10 +1268,8 @@ fn shown_fingerprint(reply: &Reply) -> String {
     rest.split('"').next().unwrap().to_owned()
 }
 
-/// The first event of the build stream: its headers, and the event as sent. The stream does
-/// not end, so only its first frame is read.
-async fn first_event(site: &Site) -> (HeaderMap, String) {
-    use futures_util::StreamExt;
+/// The build stream, opened: its headers and its body.
+async fn open_events(site: &Site) -> (HeaderMap, axum::body::BodyDataStream) {
     let request = Request::builder()
         .uri("/events")
         .header(HOST.0, HOST.1)
@@ -1279,12 +1279,43 @@ async fn first_event(site: &Site) -> (HeaderMap, String) {
     let response = site.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let (parts, body) = response.into_parts();
-    let frame = tokio::time::timeout(Duration::from_secs(10), body.into_data_stream().next())
+    (parts.headers, body.into_data_stream())
+}
+
+/// The stream's next frame as text, or `None` once it has ended; ten seconds at most.
+async fn next_frame(body: &mut axum::body::BodyDataStream) -> Option<String> {
+    use futures_util::StreamExt;
+    tokio::time::timeout(Duration::from_secs(10), body.next())
         .await
-        .expect("no event in ten seconds")
-        .unwrap()
-        .unwrap();
-    (parts.headers, String::from_utf8(frame.to_vec()).unwrap())
+        .expect("neither a frame nor the end in ten seconds")
+        .map(|frame| String::from_utf8(frame.unwrap().to_vec()).unwrap())
+}
+
+/// The first event of the build stream: its headers, and the event as sent. The stream does
+/// not end, so only its first frame is read.
+async fn first_event(site: &Site) -> (HeaderMap, String) {
+    let (headers, mut body) = open_events(site).await;
+    (
+        headers,
+        next_frame(&mut body)
+            .await
+            .expect("the stream ended at once"),
+    )
+}
+
+/// A stopping server ends every build stream, the open ones and any opened after, so its
+/// graceful shutdown is not held open by a page.
+/// Mutation, each ran red (the poller's next build arrives on the stream instead of its end):
+/// leave out `take_until`; make `stop_streams` send `false`.
+#[tokio::test]
+async fn a_stopping_server_ends_its_build_streams() {
+    let site = fixture_site("events-stop").await;
+    let (_, mut open) = open_events(&site).await;
+    assert!(next_frame(&mut open).await.is_some());
+    site.app.stop_streams();
+    assert_eq!(next_frame(&mut open).await, None);
+    let (_, mut later) = open_events(&site).await;
+    assert_eq!(next_frame(&mut later).await, None);
 }
 
 /// A page carries the fingerprint of what it shows, and asking for the page's fingerprint
