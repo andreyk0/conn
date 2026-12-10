@@ -1625,10 +1625,11 @@ async fn a_session_page_opens_with_its_whole_card_then_its_earlier_turn_ends() {
 /// the order of `Left`, and drawn on the Sessions page, where only a card still in the inbox's
 /// queue has a Done button. A card that left on its own is drawn hidden in its place in the
 /// queue, for the page script to keep showing while the human is on it; a card marked done is
-/// not drawn at all.
+/// not drawn at all. The held card's Done is the page's, not a form.
 /// Mutation, each ran red: keep an FYI card in the inbox; draw the FYI card unhidden, or out of
 /// its place; hold the done card too; count the done card as FYI; swap the footer's order; give
-/// the Sessions page's FYI card a Done button.
+/// the Sessions page's FYI card a Done button; draw the held card with no Done, or with the
+/// queue's.
 #[tokio::test]
 async fn the_inbox_keeps_only_what_is_on_you_and_counts_the_rest() {
     let mut model = fixture();
@@ -1656,7 +1657,11 @@ async fn the_inbox_keeps_only_what_is_on_you_and_counts_the_rest() {
         &inbox,
         r#"<p class="muted left">Also on the <a href="/sessions">Sessions page</a>: 1 FYI, 1 marked done.</p>"#,
     );
-    assert!(card_of(&inbox.body, 1).contains(">Done</button>"));
+    assert!(card_of(&inbox.body, 1).contains(r#"action="/seen""#));
+    // The held card's Done lets it go in the page; nothing on the server holds it to mark.
+    let kept = card_of(&inbox.body, 2);
+    assert!(kept.contains(r#"<button class="let-go" type="button""#));
+    assert!(!kept.contains(r#"action="/seen""#));
 
     let sessions = page(&site, "/sessions").await;
     assert!(card_of(&sessions.body, 1).contains(">Done</button>"));

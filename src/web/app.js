@@ -67,6 +67,30 @@
   // A session's next card is another card.
   const keyOf = (card) => card.id + '@' + card.dataset.since;
 
+  // Calls `then` each time the human looks away from the page: its window loses the focus or
+  // its tab is hidden. A page going away, the reload every few seconds above all, turns hidden
+  // as it unloads: that is not the human looking away.
+  const onLookAway = (() => {
+    let unloading = false;
+    window.addEventListener('beforeunload', () => {
+      unloading = true;
+    });
+    window.addEventListener('pagehide', () => {
+      unloading = true;
+    });
+    window.addEventListener('pageshow', () => {
+      unloading = false;
+    });
+    return (then) => {
+      window.addEventListener('blur', () => {
+        if (!unloading) then();
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden' && !unloading) then();
+      });
+    };
+  })();
+
   // --- what changed since the human last looked away ---
   //
   // Each pending card is its `keyOf`. When the window loses focus or is hidden, the cards then
@@ -130,24 +154,7 @@
       if (!record || !card || !card.dataset.since) return;
       write({ ...record, done: [...(record.done ?? []), keyOf(card)] });
     };
-    // A page going away, the reload every few seconds above all, turns hidden as it unloads:
-    // that is not the human looking away, and recording it would clear the marks at once.
-    let unloading = false;
-    window.addEventListener('beforeunload', () => {
-      unloading = true;
-    });
-    window.addEventListener('pagehide', () => {
-      unloading = true;
-    });
-    window.addEventListener('pageshow', () => {
-      unloading = false;
-    });
-    window.addEventListener('blur', () => {
-      if (!unloading) away();
-    });
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden' && !unloading) away();
-    });
+    onLookAway(away);
     show();
     return { done };
   })();
@@ -548,8 +555,18 @@
   // it was after it no longer needs them: the server draws such a card hidden in its place, and
   // only this one is shown. A card clicked on another page was never in the inbox to keep. It is
   // the card, not its session: the session's next card is one the human has not seen, and is
-  // not kept.
+  // not kept. It is kept while they stay on the inbox looking at it: looking away, opening
+  // another page, or pressing its Done lets it go.
   const HELD_KEY = 'conn.inbox.held';
+  const letGo = () => {
+    try {
+      sessionStorage.removeItem(HELD_KEY);
+    } catch (error) {
+      // No storage: nothing was kept.
+    }
+  };
+  onLookAway(letGo);
+  if (location.pathname !== '/') letGo();
   try {
     const kept = sessionStorage.getItem(HELD_KEY);
     const held = [...document.querySelectorAll('[data-held] article.card[data-since]')]
@@ -558,6 +575,14 @@
     if (held) held.hidden = false;
   } catch (error) {
     // No storage: a card that leaves the inbox leaves it.
+  }
+  for (const button of document.querySelectorAll('[data-held] button.let-go')) {
+    button.addEventListener('click', (event) => {
+      // Not a click choosing the card, which would keep it again.
+      event.stopPropagation();
+      letGo();
+      button.closest('[data-held]').hidden = true;
+    });
   }
   // The card chosen on this page and the page's cards, in order, as they stood then: once the
   // chosen card is gone (marked done, its session ended), j and k go on from where it was.

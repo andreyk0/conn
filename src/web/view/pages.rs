@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use maud::{Markup, html};
 
 use super::card::{
-    Fold, inbox_card, live_card, post_form, session_about, session_name, session_row,
+    Fold, inbox_card, kept_card, live_card, post_form, session_about, session_name, session_row,
 };
 use super::fmt::{Kind, ago, clock, questions, redact, trigger_phrase};
 use super::reply::waiting_turn;
@@ -64,15 +64,16 @@ pub(super) fn inbox(ctx: &Ctx<'_>) -> Markup {
 
 /// A card that left the inbox without the human doing anything, its gist or its session's wait
 /// having moved it: drawn hidden in its place in the queue, so that the page script can keep it
-/// showing while it is the card the human is on (the one they clicked last). Nothing they are
-/// reading is taken from under them; any other such card is simply gone.
+/// showing while it is the card the human is on (the one they clicked last), until they look
+/// away or press its Done. Nothing they are reading is taken from under them; any other such
+/// card is simply gone.
 fn held_card(ctx: &Ctx<'_>, entry: &CardEntry, why: Elsewhere) -> Markup {
     html! {
         div.held data-held hidden {
             p.muted.held-note {
                 "No longer needs you (" (Left::Elsewhere(why).words()) "): kept here while you are on it."
             }
-            (inbox_card(ctx, entry))
+            (kept_card(ctx, entry))
         }
     }
 }

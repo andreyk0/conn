@@ -192,3 +192,66 @@ test('the card of the terminal focused last is marked, and the mark follows the 
   await expect(card(page, ALPHA)).not.toHaveClass(/\bterminal\b/);
   expect(await reloaded(page)).toBe(false);
 });
+
+/// Alpha's turn end and beta's permission prompt in the inbox; alpha chosen with a click, then
+/// put on a wait, which takes its card out of the queue: the page keeps it, shown in its place.
+/// The hold outlives the page's own reloads.
+const heldAlpha = async (page, world) => {
+  await world.setSessions([
+    interactive({ id: ALPHA, name: 'alpha', status: 'idle' }),
+    interactive({ id: BETA, name: 'beta', status: 'waiting', waitingFor: 'permission prompt' }),
+  ]);
+  await world.setTurn({ id: ALPHA, name: 'alpha', text: 'Ready for review.' });
+  await world.restart();
+  await signIn(page, world);
+  await card(page, ALPHA).locator('.cwd').click();
+  await world.wait(ALPHA, 'rollout:ship');
+  const kept = page.locator('[data-held]').filter({ has: card(page, ALPHA) });
+  await expect(kept).toBeVisible();
+  await page.reload();
+  await expect(kept).toBeVisible();
+  return kept;
+};
+
+// Mutation: drop `onLookAway(letGo)` (red: the card is still kept after the reload).
+test('the card kept in the inbox goes once the window loses the focus', async ({ page, world }) => {
+  const kept = await heldAlpha(page, world);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.reload();
+  await expect(card(page, BETA)).toBeVisible();
+  await expect(kept).toBeHidden();
+});
+
+// Mutation: drop the `visibilitychange` listener from `onLookAway` (red: still kept).
+test('the card kept in the inbox goes once its tab is hidden', async ({ page, world }) => {
+  const kept = await heldAlpha(page, world);
+  // A headless page is never hidden: the tab is made to say it is, for this one event.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.visibilityState;
+  });
+  await page.reload();
+  await expect(card(page, BETA)).toBeVisible();
+  await expect(kept).toBeHidden();
+});
+
+// Mutation: drop the let-go on a page other than the inbox (red: kept on coming back).
+test('the card kept in the inbox goes once another page is opened', async ({ page, world }) => {
+  const kept = await heldAlpha(page, world);
+  await page.goto(`${world.origin}/sessions`);
+  await page.goto(`${world.origin}/`);
+  await expect(card(page, BETA)).toBeVisible();
+  await expect(kept).toBeHidden();
+});
+
+// Mutation: drop `stopPropagation` (red: the click chooses the card again, kept after the
+// reload); drop `letGo()` from the button (red: likewise).
+test("the kept card's Done lets it go at once and for good", async ({ page, world }) => {
+  const kept = await heldAlpha(page, world);
+  await kept.getByRole('button', { name: 'Done' }).click();
+  await expect(kept).toBeHidden();
+  await page.reload();
+  await expect(card(page, BETA)).toBeVisible();
+  await expect(kept).toBeHidden();
+});

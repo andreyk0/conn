@@ -168,8 +168,19 @@ export class World {
   /// Runs `conn <walk>` in this world (`next`, `prev`, `first` or `last`): its exit code and what
   /// it printed.
   walk(walk = 'next') {
+    return this.#conn([walk]);
+  }
+
+  /// Runs `conn wait <waited>` for session `id`, which takes its card out of the inbox's queue.
+  async wait(id, waited) {
+    const run = await this.#conn(['wait', waited, '--session', id, '--then', 'carry on']);
+    if (run.code !== 0) throw new Error(`conn wait failed (${run.code}): ${run.stderr}`);
+  }
+
+  /// Runs `conn` with `args` in this world: its exit code and what it printed.
+  #conn(args) {
     return new Promise((resolve) => {
-      execFile(BINARY, [walk], { env: this.#env() }, (error, stdout, stderr) => {
+      execFile(BINARY, args, { env: this.#env() }, (error, stdout, stderr) => {
         resolve({ code: error ? error.code : 0, stdout, stderr });
       });
     });

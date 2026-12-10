@@ -575,8 +575,41 @@ pub(super) enum Fold {
     Whole,
 }
 
-/// The card of an inbox entry.
+/// What a card's Done does, if it has one.
+#[derive(Debug, Clone, Copy)]
+enum Done<'e> {
+    /// A card in the inbox's queue: Done marks `entry` on the server, and the card leaves every
+    /// page's inbox until its session waits anew.
+    Mark(&'e CardEntry),
+    /// A card the page keeps in the inbox only while the human is on it: Done lets it go in
+    /// this tab, which is the only place keeping it.
+    LetGo,
+    /// No Done: a card out of the inbox's queue, drawn where the page does not keep it.
+    Absent,
+}
+
+impl<'e> Done<'e> {
+    /// The Done of a card drawn on its own account, not kept by the page.
+    fn of(entry: Option<&'e CardEntry>) -> Self {
+        match entry.map(|entry| (entry, entry.place())) {
+            Some((entry, Place::Inbox)) => Self::Mark(entry),
+            Some((_, Place::Done | Place::Elsewhere(_))) | None => Self::Absent,
+        }
+    }
+}
+
+/// The card of an inbox entry in the inbox's queue.
 pub(super) fn inbox_card(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
+    entry_card(ctx, entry, Done::of(Some(entry)))
+}
+
+/// The card of an inbox entry that left the queue, drawn for the page to keep while the human
+/// is on it.
+pub(super) fn kept_card(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
+    entry_card(ctx, entry, Done::LetGo)
+}
+
+fn entry_card(ctx: &Ctx<'_>, entry: &CardEntry, done: Done<'_>) -> Markup {
     session_card(
         ctx,
         &entry.session,
@@ -584,13 +617,23 @@ pub(super) fn inbox_card(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
         ctx.model.session(&entry.session),
         Some(entry),
         Fold::Folded,
+        done,
     )
 }
 
 /// The card of a live session, with its pending card when it has one.
 pub(super) fn live_card(ctx: &Ctx<'_>, view: &SessionView, fold: Fold) -> Markup {
     let id = &view.session.id;
-    session_card(ctx, id, &view.titles, Some(view), ctx.model.card(id), fold)
+    let entry = ctx.model.card(id);
+    session_card(
+        ctx,
+        id,
+        &view.titles,
+        Some(view),
+        entry,
+        fold,
+        Done::of(entry),
+    )
 }
 
 /// How many of the session's pinned answers its page has not shown, linking to them; nothing
@@ -609,7 +652,8 @@ fn answers_chip(view: &SessionView) -> Markup {
 /// A session as a card, drawn the same wherever it is so it is recognised the same: its mark
 /// and name, what it is doing, where it works, the human's latest prompt to it, then its
 /// pending card's text or, with none, the start of its latest turn end. `view` is the session,
-/// which the model has for every card it builds; `entry` is its pending card.
+/// which the model has for every card it builds; `entry` is its pending card; `done` what its
+/// Done does, which depends on the page drawing it.
 fn session_card(
     ctx: &Ctx<'_>,
     id: &SessionId,
@@ -617,6 +661,7 @@ fn session_card(
     view: Option<&SessionView>,
     entry: Option<&CardEntry>,
     fold: Fold,
+    done: Done<'_>,
 ) -> Markup {
     let name = session_name(ctx, titles, id);
     let activity = view.map(|v| &v.session.activity);
@@ -680,7 +725,11 @@ fn session_card(
             (link_chips(ctx, id, links))
             div.actions {
                 (reach.button())
-                @if let (Some(entry), Some(Place::Inbox)) = (entry, place) { (done_button(ctx, entry)) }
+                @match done {
+                    Done::Mark(entry) => (done_button(ctx, entry)),
+                    Done::LetGo => (let_go_button()),
+                    Done::Absent => {},
+                }
             }
             (link_note(withheld))
             (reach.below())
@@ -719,6 +768,14 @@ fn done_button(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
     }
     fields.push(("tickets", &tickets));
     post_button(PostRoute::Seen, &fields, "Done", "")
+}
+
+/// The Done of a card the page keeps: it marks nothing on the server, since nothing there holds
+/// the card in the inbox, and the page script stops keeping it.
+fn let_go_button() -> Markup {
+    html! {
+        button.let-go type="button" title="No longer kept here; it stays on the Sessions page" { "Done" }
+    }
 }
 
 /// The pending card's text, and the turn end before it, folded away in a list.
