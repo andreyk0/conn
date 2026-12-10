@@ -597,7 +597,7 @@ fn a_deferral_holds_a_close_check_off_until_its_time() {
     );
     assert_eq!(
         run(&Request::Who { subject: None }, &path, &context(DAY)).unwrap(),
-        "The ledger is empty: nothing is claimed, waited on, rolling out or deferred."
+        "The ledger is empty: nothing is claimed, waited on, rolling out, deferred or to be reminded of."
     );
 }
 
@@ -1007,4 +1007,234 @@ fn a_time_wait_about_a_ticket_ends_when_it_closes_and_old_lines_still_read() {
         "act": {"wait": {"on": {"until": "2026-11-16T20:16:00Z"}, "then": "re-check"}}});
     let loaded = store::parse(format!("{old}\n").as_bytes());
     assert_eq!(loaded.bad_lines, []);
+}
+
+fn remind(minute: i64, check: &str) -> Request {
+    Request::Remind {
+        at: at(minute),
+        check: note(check),
+    }
+}
+
+fn remind_done(id: &str) -> Request {
+    Request::RemindDone {
+        id: ReminderId::parse(id).unwrap(),
+    }
+}
+
+/// A session sets as many reminders as it likes, each with an id the answer prints and its own
+/// time; the open ones read back by time. One for a time already past, or this instant, is
+/// refused, since the check is due.
+/// Mutation: replace an earlier reminder of the session (red, one left); compare `at` with `<`
+/// in place of `<=` (red, at the instant); sort by id in place of time (red, order).
+#[test]
+fn a_session_holds_many_reminders_and_one_for_a_past_time_is_refused() {
+    let mut world = World::new();
+    let answer = world.act(1, 0, remind(DAY, "look at the graphs")).unwrap();
+    assert_eq!(
+        answer,
+        "Reminder r1 set for Nov 6 17:33; then check: look at the graphs\n\
+         It does not change your wait or where your card sits. When it is done, run `conn remind --done r1`."
+    );
+    world.act(1, 1, remind(2 * DAY, "the second look")).unwrap();
+    world
+        .act(2, 2, remind(DAY / 2, "another session's"))
+        .unwrap();
+
+    let open: Vec<(String, Instant, SessionId)> = world
+        .ledger
+        .reminders()
+        .into_iter()
+        .map(|r| (r.id.to_string(), r.at, r.by.clone()))
+        .collect();
+    assert_eq!(
+        open,
+        [
+            ("r3".to_owned(), at(DAY / 2), sid(2)),
+            ("r1".to_owned(), at(DAY), sid(1)),
+            ("r2".to_owned(), at(2 * DAY), sid(1)),
+        ]
+    );
+
+    for (minute, written) in [(20, "Nov 5 17:53"), (25, "Nov 5 17:58")] {
+        assert_eq!(
+            world.act(1, 25, remind(minute, "now")),
+            Err(Refusal::RemindPast {
+                at: written.to_owned()
+            })
+        );
+    }
+    assert_eq!(world.ledger.reminders().len(), 3);
+}
+
+/// Any session ends a reminder by its id, which then leaves the ledger and is not given to the
+/// next one; an id that is not open is refused, whether ended or never made.
+/// Mutation: end only the setter's own (red, session 2's attempt refused); number the next from
+/// the open reminders only (red, the new one is r1); accept an unknown id (red); ignore the
+/// end in the fold (red).
+#[test]
+fn a_reminder_ends_by_id_from_any_session_and_its_id_is_not_reused() {
+    let mut world = World::new();
+    world.act(1, 0, remind(DAY, "look at the graphs")).unwrap();
+    assert_eq!(
+        world.act(2, 1, remind_done("r1")).unwrap(),
+        "Reminder r1 is done: look at the graphs"
+    );
+    assert_eq!(world.ledger.reminders(), Vec::<&Reminder>::new());
+    let id = ReminderId::parse("r1").unwrap();
+    assert_eq!(
+        world.act(1, 2, remind_done("r1")),
+        Err(Refusal::NoReminder { id })
+    );
+    let nine = ReminderId::parse("r9").unwrap();
+    assert_eq!(
+        world.act(1, 2, remind_done("r9")),
+        Err(Refusal::NoReminder { id: nine })
+    );
+    let answer = world.act(1, 3, remind(DAY, "again")).unwrap();
+    assert!(answer.starts_with("Reminder r2 set for"), "{answer}");
+}
+
+/// A reminder is not a wait: setting one leaves the session's wait, every session's waits, the
+/// claims and the releases exactly as they were, and the wait stays whatever the reminder's time.
+/// Mutation: make a reminder replace the session's wait (red); make it clear the wait (red).
+#[test]
+fn a_reminder_leaves_waits_claims_and_releases_alone() {
+    let mut world = World::new();
+    world.act(1, 0, claim("ABC-1", IfOwned::Refuse)).unwrap();
+    world
+        .act(
+            1,
+            1,
+            Request::Wait {
+                on: WaitOn::Rollout(slug("checkout")),
+                then: note("re-run E2E"),
+                ticket: None,
+            },
+        )
+        .unwrap();
+    let now = at(10);
+    let before = world.ledger.clone();
+    world.act(1, 2, remind(1, "x")).unwrap_err();
+    world.act(1, 3, remind(DAY, "look")).unwrap();
+    world.act(2, 4, remind(DAY, "look too")).unwrap();
+    assert_eq!(
+        world.ledger.wait_of(&sid(1), now),
+        before.wait_of(&sid(1), now)
+    );
+    assert!(world.ledger.wait_of(&sid(1), now).is_some());
+    assert_eq!(world.ledger.waits(now), before.waits(now));
+    assert_eq!(world.ledger.claims(), before.claims());
+    assert_eq!(world.ledger.releases(now), before.releases(now));
+}
+
+/// A reminder is one line each way, its id written `r<number>` in plain digits; a line naming
+/// anything else is a bad line, not a reminder.
+/// Mutation: skip the plain-digits check in `ReminderId::parse` (red, `r07` and `r+7` are
+/// accepted).
+#[test]
+fn a_reminder_is_a_line_with_its_id() {
+    let made = Entry {
+        at: at(0),
+        session: sid(1),
+        act: Act::Remind {
+            id: ReminderId::parse("r7").unwrap(),
+            at: at(DAY),
+            check: note("the invoices match"),
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(&made).unwrap()["act"],
+        json!({"remind": {"id": "r7", "at": "2026-11-06T17:33:20Z", "check": "the invoices match"}})
+    );
+    let done = Entry {
+        at: at(1),
+        session: sid(2),
+        act: Act::RemindDone {
+            id: ReminderId::parse("r7").unwrap(),
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(&done).unwrap()["act"],
+        json!({"remind_done": {"id": "r7"}})
+    );
+    for text in ["r1", "r10", "r4294967295"] {
+        assert_eq!(ReminderId::parse(text).unwrap().to_string(), text);
+    }
+    for text in [
+        "",
+        "r",
+        "7",
+        "R7",
+        "r0",
+        "r07",
+        "r+7",
+        "r-7",
+        "r7 ",
+        "r4294967296",
+        "rr7",
+    ] {
+        assert!(ReminderId::parse(text).is_err(), "{text:?} was accepted");
+        let mut bad = serde_json::to_value(&done).unwrap();
+        bad["act"]["remind_done"]["id"] = json!(text);
+        assert_eq!(
+            store::parse(format!("{bad}\n").as_bytes()).bad_lines.len(),
+            1
+        );
+    }
+}
+
+/// An act this binary does not know, as a binary older than the reminder reads a reminder, is
+/// one bad line: named, the lines around it still read, and nothing is rewritten.
+/// Mutation: stop the parse at the first bad line (red); drop the bad line from the list (red).
+#[test]
+fn an_act_this_binary_does_not_know_is_one_bad_line() {
+    let made = json!({"at": "2026-11-05T17:33:20Z", "session": sid(1).to_string(),
+        "act": {"remind": {"id": "r1", "at": "2026-11-06T17:33:20Z", "check": "x"}}});
+    let claim = json!({"at": "2026-11-05T17:34:20Z", "session": sid(1).to_string(),
+        "act": {"claim": {"subject": "ABC-1"}}});
+    let unknown = json!({"at": "2026-11-05T17:33:20Z", "session": sid(1).to_string(),
+        "act": {"a_later_act": {"id": "r1"}}});
+    let loaded = store::parse(format!("{unknown}\n{claim}\n").as_bytes());
+    assert_eq!(loaded.bad_lines.len(), 1);
+    assert_eq!(loaded.bad_lines.first().map(|bad| bad.line), Some(1));
+    assert!(loaded.ledger.owner(&subject("ABC-1")).is_some());
+    // This binary reads the line an older one cannot.
+    let known = store::parse(format!("{made}\n").as_bytes());
+    assert_eq!(known.bad_lines, []);
+    assert_eq!(known.ledger.reminders().len(), 1);
+}
+
+/// `conn who` lists the open reminders, by time, with the session that set them, and says one
+/// is due once its time has come; an ended one is gone.
+/// Mutation: leave reminders out of `who` (red); drop the due mark (red); keep an ended one (red).
+#[test]
+fn who_lists_open_reminders() {
+    let dir = Scratch::new("ledger-remind");
+    let path = dir.join(LEDGER_FILE);
+    let sessions = sessions();
+    let zone = TimeZone::UTC;
+    let context = |me: u8, minute: i64| Context {
+        sessions: &sessions,
+        me: Some(sid(me)),
+        now: at(minute),
+        zone: &zone,
+    };
+    let who = Request::Who { subject: None };
+    run(&remind(2 * DAY, "the later one"), &path, &context(2, 0)).unwrap();
+    run(&remind(DAY, "look at the graphs"), &path, &context(1, 1)).unwrap();
+    run(&remind(DAY / 2, "to end"), &path, &context(1, 2)).unwrap();
+    run(&remind_done("r3"), &path, &context(2, 3)).unwrap();
+    assert_eq!(
+        run(&who, &path, &context(1, 4)).unwrap(),
+        "Reminders:\n\
+         - r2 for Nov 6 17:33 by session 00000001 \"one\", running: look at the graphs\n\
+         - r1 for Nov 7 17:33 by session 00000002 \"two\", running: the later one"
+    );
+    assert_eq!(
+        run(&who, &path, &context(1, DAY)).unwrap(),
+        "Reminders:\n\
+         - r2 for Nov 6 17:33 (due) by session 00000001 \"one\", running: look at the graphs\n\
+         - r1 for Nov 7 17:33 by session 00000002 \"two\", running: the later one"
+    );
 }

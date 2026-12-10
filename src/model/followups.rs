@@ -3,9 +3,10 @@
 //! Every row is a rule over facts conn already holds, never a model's reading: a comment on a
 //! work item after the user's latest one, a session's wait that is over while the session sits
 //! still, a release sessions wait on that nobody runs, a claim whose owner is gone, the work
-//! items in a status the user named as waiting for their close check. A row names who acts (the
-//! session that holds the context, a new session, or the user) and the prompt to hand it; the
-//! page only shows them, and the human's own paste or Enter starts anything.
+//! items in a status the user named as waiting for their close check, a reminder whose time has
+//! come. A row names who acts (the session that holds the context, a new session, or the user)
+//! and the prompt to hand it; the page only shows them, and the human's own paste or Enter
+//! starts anything.
 //!
 //! The close checks are one row, a sweep, because one session checking each item's exit
 //! criteria in turn costs less than a session per item. An item not ready for its check stays
@@ -21,7 +22,8 @@ use crate::config::FollowUpsConfig;
 use crate::jira::WorkItemKey;
 use crate::jira::comments::Unseen;
 use crate::ledger::{
-    CloseCheck, Deferral, Ledger, Note, Outcome, Release, Run, Slug, Subject, WaitOn, WaitState,
+    CloseCheck, Deferral, Ledger, Note, Outcome, Release, Reminder, Run, Slug, Subject, Timing,
+    WaitOn, WaitState,
 };
 use crate::model::{SessionView, StatusSection, WorkItemRow, WorkItemsView};
 use crate::types::{ActivityKind, Instant, JiraKey, SafeUrl, SessionId};
@@ -37,6 +39,8 @@ pub enum FollowUpsView {
         /// Items waiting for their close check that are not ready for it: the soonest due
         /// first, then those with no date.
         not_yet: Vec<NotYet>,
+        /// Reminders whose time has not come (`conn remind`): the soonest first.
+        reminders: Vec<Reminder>,
     },
 }
 
@@ -154,6 +158,8 @@ pub enum Due {
     },
     /// Work items whose close check can be done now, for one session to sweep; never empty.
     CloseChecks { items: Vec<CloseCheckDue> },
+    /// A reminder's time has come and nobody has ended it.
+    Reminder(Reminder),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,7 +250,7 @@ impl FollowUp {
                 .min()
                 .unwrap_or(Tier::OwnerGone),
             Due::Topic { .. } => Tier::OwnerGone,
-            Due::Wait { .. } => Tier::WaitOver,
+            Due::Wait { .. } | Due::Reminder(_) => Tier::WaitOver,
             Due::Release { .. } => Tier::Release,
             Due::CloseChecks { .. } => Tier::Closing,
         }
@@ -290,17 +296,20 @@ pub fn build(
         WorkItemsView::NoJira | WorkItemsView::NeverRead | WorkItemsView::Failed(_) => &[],
     };
     let closing = Closing::sort(config, listed, ledger, &views, now);
+    let (reminders_due, reminders) = reminders(ledger, &views, now);
     let mut due: Vec<FollowUp> = tickets(config, listed, ledger, &views)
         .into_iter()
         .chain(close_checks(closing.due, &views))
         .chain(topics(ledger, &views))
         .chain(waits(ledger, &views, now))
         .chain(releases(ledger, now))
+        .chain(reminders_due)
         .collect();
     due.sort_by_key(|follow_up| (follow_up.tier(), follow_up.since.is_none(), follow_up.since));
     FollowUpsView::On {
         due,
         not_yet: closing.not_yet,
+        reminders,
     }
 }
 
@@ -584,6 +593,38 @@ fn waits(ledger: &Ledger, views: &[&SessionView], now: Instant) -> Vec<FollowUp>
         .collect()
 }
 
+/// The open reminders at `now`: those whose time has come as rows, handed to the session that
+/// set them while it can be picked up, else to a new one in its directory; and those whose
+/// time has not, soonest first. A session at work is handed its reminder too: unlike a wait,
+/// no hook tells it.
+fn reminders(
+    ledger: &Ledger,
+    views: &[&SessionView],
+    now: Instant,
+) -> (Vec<FollowUp>, Vec<Reminder>) {
+    let mut due = Vec::new();
+    let mut not_yet = Vec::new();
+    for reminder in ledger.reminders() {
+        match reminder.timing(now) {
+            Timing::NotYet => not_yet.push(reminder.clone()),
+            Timing::Due => due.push(FollowUp {
+                since: Some(reminder.at),
+                handler: match presence(views, &reminder.by) {
+                    Some(presence) => Handler::Session {
+                        id: reminder.by.clone(),
+                        presence,
+                    },
+                    None => Handler::NewSession {
+                        dir: dir_of(views, std::slice::from_ref(&reminder.by)),
+                    },
+                },
+                due: Due::Reminder(reminder.clone()),
+            }),
+        }
+    }
+    (due, not_yet)
+}
+
 /// Releases sessions wait on that nobody runs.
 fn releases(ledger: &Ledger, now: Instant) -> Vec<FollowUp> {
     ledger
@@ -662,6 +703,7 @@ impl FollowUp {
             }
             Due::Release { .. } => None,
             Due::CloseChecks { items } => Some(sweep_prompt(items)),
+            Due::Reminder(reminder) => Some(reminder_prompt(reminder, fresh)),
         }
     }
 }
@@ -696,6 +738,20 @@ fn sweep_prompt(items: &[CloseCheckDue]) -> String {
     )
 }
 
+/// The check a session asked to be reminded of, and the command that ends the reminder, last.
+fn reminder_prompt(reminder: &Reminder, fresh: bool) -> String {
+    let Reminder { id, check, .. } = reminder;
+    let opening = if fresh {
+        "A session that has ended asked to be reminded of this. It is time"
+    } else {
+        "You asked to be reminded of this, and it is time"
+    };
+    format!(
+        "{opening}: {}\n\nDo it, and tell me what you found. Then end the reminder: `conn remind --done {id}`",
+        check.as_str()
+    )
+}
+
 /// A wait's subject in words, as a prompt says it.
 pub fn on_words(on: &WaitOn) -> String {
     match on {
@@ -718,7 +774,7 @@ mod tests {
 
     use super::*;
     use crate::jira::comments::Unseen;
-    use crate::ledger::{Act, Entry};
+    use crate::ledger::{Act, Entry, ReminderId};
     use crate::model::StatusSection;
     use crate::testutil::{secs, session_id as sid, session_view};
     use crate::types::{Activity, JiraKey, JiraPrefix, ListingStatus};
@@ -1013,6 +1069,7 @@ mod tests {
                 session.as_str().rsplit('-').next().unwrap_or_default()
             ),
             Due::Release { rollout, .. } => format!("release {}", rollout.as_str()),
+            Due::Reminder(reminder) => format!("reminder {}", reminder.id),
             Due::CloseChecks { items } => {
                 let keys: Vec<String> = items.iter().map(|due| due.item.key.to_string()).collect();
                 format!("close checks {}", keys.join(" "))
@@ -1099,7 +1156,7 @@ mod tests {
     /// by why before when (red).
     #[test]
     fn an_item_not_ready_waits_with_why_and_a_reached_one_says_what_to_check() {
-        let FollowUpsView::On { due, not_yet } = view_now() else {
+        let FollowUpsView::On { due, not_yet, .. } = view_now() else {
             panic!("the config turns the page on");
         };
         let held: Vec<(String, Hold)> = not_yet
@@ -1163,7 +1220,7 @@ mod tests {
         let config = FollowUpsConfig {
             close_statuses: vec!["Done-ish".to_owned()],
         };
-        let FollowUpsView::On { due, not_yet } = build(
+        let FollowUpsView::On { due, not_yet, .. } = build(
             &config,
             &work_items(),
             &ledger(),
@@ -1256,6 +1313,175 @@ mod tests {
         assert!(
             rows.iter()
                 .any(|row| label(row) == "release portal" && row.prompt().is_none())
+        );
+    }
+
+    // Reminders. Goal: a reminder is listed apart until its time, then is a row for the session
+    // that set it (a new one when it is gone), sorted among the rows by its time; one ended is
+    // nowhere. Method: the ledger above, plus reminders written out below, built at instant 100.
+
+    fn remind(session: u8, written: i64, id: &str, at: i64, check: &str) -> Entry {
+        entry(
+            session,
+            written,
+            Act::Remind {
+                id: ReminderId::parse(id).unwrap(),
+                at: secs(at),
+                check: Note::parse(check).unwrap(),
+            },
+        )
+    }
+
+    /// Session 1 (idle) holds r1 and r2, both to come; 2 (dormant) r3, 9 (gone) r4, 3 (working)
+    /// r5 and 8 (gone, in the model) r7, all due; 1's r6 was due and ended by 3.
+    fn ledger_with_reminders() -> Ledger {
+        let mut entries = ledger().entries().to_vec();
+        entries.extend([
+            remind(1, 80, "r1", 150, "look at the canary graphs"),
+            remind(1, 81, "r2", 120, "re-read the vendor's reply"),
+            remind(2, 82, "r3", 60, "compare the two exports"),
+            remind(9, 83, "r4", 40, "ask whether the key rotated"),
+            remind(3, 84, "r5", 70, "see if the job finished"),
+            remind(1, 85, "r6", 90, "a stale one"),
+            entry(
+                3,
+                86,
+                Act::RemindDone {
+                    id: ReminderId::parse("r6").unwrap(),
+                },
+            ),
+            remind(8, 87, "r7", 95, "look at the dashboard"),
+        ]);
+        Ledger::fold(entries)
+    }
+
+    fn build_with_reminders() -> (Vec<FollowUp>, Vec<Reminder>) {
+        let config = FollowUpsConfig {
+            close_statuses: vec!["Prod".to_owned()],
+        };
+        let gone = [session_view(8, None, Activity::Gone { background: None })];
+        match build(
+            &config,
+            &work_items(),
+            &ledger_with_reminders(),
+            &sessions(),
+            &gone,
+            secs(100),
+        ) {
+            FollowUpsView::On { due, reminders, .. } => (due, reminders),
+            FollowUpsView::Off => panic!("the config turns the page on"),
+        }
+    }
+
+    fn reminder_row(label_text: &str) -> FollowUp {
+        build_with_reminders()
+            .0
+            .into_iter()
+            .find(|row| label(row) == label_text)
+            .unwrap()
+    }
+
+    /// A reminder whose time is after 100 is listed apart, the soonest first, with its session;
+    /// one at or before it is a row; an ended one is neither.
+    /// Mutation: swap the two timings (red); leave an ended reminder in the fold's map (red, r6
+    /// appears as a row).
+    #[test]
+    fn a_reminder_waits_until_its_time_and_an_ended_one_is_nowhere() {
+        let (due, not_yet) = build_with_reminders();
+        let waiting: Vec<(String, Instant, SessionId)> = not_yet
+            .iter()
+            .map(|r| (r.id.to_string(), r.at, r.by.clone()))
+            .collect();
+        assert_eq!(
+            waiting,
+            [
+                ("r2".to_owned(), secs(120), sid(1)),
+                ("r1".to_owned(), secs(150), sid(1)),
+            ]
+        );
+        let rows: Vec<String> = due
+            .iter()
+            .map(label)
+            .filter(|label| label.starts_with("reminder"))
+            .collect();
+        assert_eq!(
+            rows,
+            ["reminder r4", "reminder r3", "reminder r5", "reminder r7"]
+        );
+    }
+
+    /// A due reminder sorts among the other rows by its time, with the waits that are over:
+    /// after the wait over since 30, before the release.
+    /// Mutation: give it its own tier after every other (red, it moves to the end); drop its
+    /// time as the row's `since` (red, the order among reminders and waits).
+    #[test]
+    fn due_reminders_sort_with_the_other_rows_by_their_time() {
+        let labels: Vec<String> = build_with_reminders().0.iter().map(label).collect();
+        assert_eq!(
+            labels,
+            [
+                "ABC-1",
+                "wait of 000000000002",
+                "reminder r4",
+                "reminder r3",
+                "reminder r5",
+                "reminder r7",
+                "release portal",
+                "topic:handover",
+                "ABC-3",
+                "close checks ABC-5 ABC-7 ABC-9 ABC-11",
+            ]
+        );
+        assert_eq!(reminder_row("reminder r4").since, Some(secs(40)));
+    }
+
+    /// The session that set it, whatever it is doing; a new session, in its directory when a
+    /// session of that id is still known, when it is gone.
+    /// Mutation: hand a dormant session's reminder to a new session (red); drop the directory
+    /// (red, r7); hide a working session's reminder (red, r5 missing).
+    #[test]
+    fn a_reminder_goes_to_its_session_else_a_new_one() {
+        assert_eq!(
+            reminder_row("reminder r3").handler,
+            Handler::Session {
+                id: sid(2),
+                presence: Presence::Dormant
+            }
+        );
+        assert_eq!(
+            reminder_row("reminder r5").handler,
+            Handler::Session {
+                id: sid(3),
+                presence: Presence::Working
+            }
+        );
+        assert_eq!(
+            reminder_row("reminder r4").handler,
+            Handler::NewSession { dir: None }
+        );
+        assert_eq!(
+            reminder_row("reminder r7").handler,
+            Handler::NewSession {
+                dir: Some(PathBuf::from("/home/dev/proj-8"))
+            }
+        );
+    }
+
+    /// The prompt says what to check and ends with the exact command that ends the reminder;
+    /// a new session is told the one who asked has ended.
+    /// Mutation: drop the id from the command (red); put the command before the check (red);
+    /// word the owner's prompt as a new session's (red).
+    #[test]
+    fn a_reminder_prompt_says_what_to_check_and_ends_with_the_done_command() {
+        assert_eq!(
+            reminder_row("reminder r3").prompt().unwrap(),
+            "You asked to be reminded of this, and it is time: compare the two exports\n\n\
+             Do it, and tell me what you found. Then end the reminder: `conn remind --done r3`"
+        );
+        assert_eq!(
+            reminder_row("reminder r4").prompt().unwrap(),
+            "A session that has ended asked to be reminded of this. It is time: ask whether the key rotated\n\n\
+             Do it, and tell me what you found. Then end the reminder: `conn remind --done r4`"
         );
     }
 }

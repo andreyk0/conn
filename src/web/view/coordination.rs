@@ -15,7 +15,8 @@ use crate::ledger::Held;
 use crate::ledger::command::local_time;
 use crate::ledger::shared::{OwnerThen, Shared, SharedWrite};
 use crate::ledger::{
-    Act, CloseCheck, Entry, Finish, Outcome, Release, Slug, Subject, WaitOn, WaitState,
+    Act, CloseCheck, Entry, Finish, Outcome, Release, Reminder, Slug, Subject, Timing, WaitOn,
+    WaitState,
 };
 use crate::model::{SourceState, Titles};
 use crate::types::outward::Target;
@@ -67,10 +68,16 @@ pub(super) fn session_section(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
         .filter(|entry| entry.session == *id)
         .take(RECENT_ENTRIES)
         .collect();
+    let reminders: Vec<&Reminder> = ledger
+        .reminders()
+        .into_iter()
+        .filter(|reminder| reminder.by == *id)
+        .collect();
     html! {
         @if !mine.is_empty() || ledger.wait_of(id, ctx.now).is_some() || !ledger.claims_of(id).is_empty() {
             h2 { "Coordination" }
             (session_line(ctx, id))
+            @if !reminders.is_empty() { (reminders_list(ctx, &reminders)) }
             @if !mine.is_empty() {
                 ol.ledger-log reversed {
                     @for entry in &mine {
@@ -404,17 +411,23 @@ pub(super) fn ledger(ctx: &Ctx<'_>) -> Markup {
     let releases = ledger.releases(ctx.now);
     let waits = ledger.waits(ctx.now);
     let deferred = ledger.deferred(ctx.now);
-    let empty = claims.is_empty() && releases.is_empty() && waits.is_empty() && deferred.is_empty();
+    let reminders = ledger.reminders();
+    let empty = claims.is_empty()
+        && releases.is_empty()
+        && waits.is_empty()
+        && deferred.is_empty()
+        && reminders.is_empty();
     html! {
         h2 #ledger { "What the sessions declared" }
         p.muted {
             "Who owns each shared ticket, rollout and topic (conn claim), what each idle session \
-             waits for and will do next (conn wait), the rollouts (conn rollout), and the \
-             shipped tickets whose close check cannot be done yet (conn defer). A Jira write to \
-             a ticket another running session owns is refused by the guard."
+             waits for and will do next (conn wait), the rollouts (conn rollout), the shipped \
+             tickets whose close check cannot be done yet (conn defer), and what sessions asked \
+             to be reminded of (conn remind). A Jira write to a ticket another running session \
+             owns is refused by the guard."
         }
         @if empty {
-            p.empty { "Nothing is owned, rolling out, waited on or deferred." }
+            p.empty { "Nothing is owned, rolling out, waited on, deferred or to be reminded of." }
         }
         @if !waits.is_empty() {
             h3 { "Waiting" }
@@ -446,6 +459,10 @@ pub(super) fn ledger(ctx: &Ctx<'_>) -> Markup {
                     }
                 }
             }
+        }
+        @if !reminders.is_empty() {
+            h3 { "Reminders" }
+            (reminders_list(ctx, &reminders))
         }
         @if !ledger.entries().is_empty() {
             h3 { "Recent" }
@@ -647,6 +664,27 @@ fn act_words(ctx: &Ctx<'_>, entry: &Entry) -> Markup {
             "deferred the close check of " (subject(ctx, &Subject::Ticket(ticket.clone())))
             " until " (when(ctx, *until)) ": " (redact(check.as_str()))
         },
+        Act::Remind { id, at, check } => html! {
+            "set reminder " code { (id) } " for " (when(ctx, *at)) ": " (redact(check.as_str()))
+        },
+        Act::RemindDone { id } => html! { "ended reminder " code { (id) } },
+    }
+}
+
+/// The reminders not yet ended, each with its time, what to check and who set it; the one
+/// list for the map's ledger and a session's page.
+fn reminders_list(ctx: &Ctx<'_>, reminders: &[&Reminder]) -> Markup {
+    html! {
+        ul.reminders {
+            @for reminder in reminders {
+                li class=@match reminder.timing(ctx.now) { Timing::Due => "over", Timing::NotYet => "waiting" } {
+                    code { (reminder.id) } " " (when(ctx, reminder.at))
+                    @if reminder.timing(ctx.now) == Timing::Due { " (due)" }
+                    ": " (redact(reminder.check.as_str()))
+                    span.muted { " (" (who(ctx, &reminder.by)) ")" }
+                }
+            }
+        }
     }
 }
 

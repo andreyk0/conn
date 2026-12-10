@@ -17,7 +17,7 @@ use crate::answers::{self, Answer, AnswerText};
 use crate::config::Config;
 use crate::events::settings::SettingsPatch;
 use crate::ledger::command::{Context as LedgerContext, IfOwned, Request, Sessions};
-use crate::ledger::{Note, Outcome, Slug, Subject, WaitOn};
+use crate::ledger::{Note, Outcome, ReminderId, Slug, Subject, WaitOn};
 use crate::types::{Instant, JiraKey, SessionId};
 use crate::util::runner::{CommandRunner, TokioRunner};
 use crate::web::{SignIn, control};
@@ -123,6 +123,23 @@ pub enum Command {
         /// What to check then ("a week of error rates under 0.1%").
         #[arg(long, value_parser = Note::parse)]
         check: Note,
+        #[command(flatten)]
+        actor: Actor,
+    },
+    /// Ask to be reminded to check something at a time, without touching your wait or your
+    /// card: the Follow-ups page lists it, and offers it as due once its time comes. Any number
+    /// may be open at once. Prints the reminder's id; `--done <id>` ends it.
+    #[command(group(clap::ArgGroup::new("action").required(true).args(["at", "done"])))]
+    Remind {
+        /// Remind from this time: 2026-11-06T09:00 (local) or an RFC 3339 timestamp.
+        #[arg(long, value_parser = parse_until, requires = "check")]
+        at: Option<Instant>,
+        /// What to check then ("the canary's error rate is still flat").
+        #[arg(long, value_parser = Note::parse, conflicts_with = "done")]
+        check: Option<Note>,
+        /// End this reminder (r3), whichever session set it.
+        #[arg(long, value_parser = ReminderId::parse)]
+        done: Option<ReminderId>,
         #[command(flatten)]
         actor: Actor,
     },
@@ -311,6 +328,7 @@ fn is_hook(command: &Command) -> bool {
         | Command::Wait { .. }
         | Command::Rollout { .. }
         | Command::Defer { .. }
+        | Command::Remind { .. }
         | Command::Next
         | Command::Prev
         | Command::First
@@ -334,7 +352,8 @@ pub async fn dispatch(command: Command) -> anyhow::Result<()> {
         | Command::Who { .. }
         | Command::Wait { .. }
         | Command::Rollout { .. }
-        | Command::Defer { .. } => run_ledger(command)?,
+        | Command::Defer { .. }
+        | Command::Remind { .. } => run_ledger(command)?,
         Command::Answer { question, actor } => pin_answer(question, actor)?,
         Command::Next => walk(control::Request::Next).await?,
         Command::Prev => walk(control::Request::Previous).await?,
@@ -462,6 +481,12 @@ fn run_ledger(command: Command) -> anyhow::Result<()> {
             },
             Some(actor),
         ),
+        Command::Remind {
+            at,
+            check,
+            done,
+            actor,
+        } => (remind_request(at, check, done)?, Some(actor)),
         Command::Serve { .. }
         | Command::Hook { .. }
         | Command::Replay { .. }
@@ -511,6 +536,20 @@ fn wait_request(
         (_, _, _) => anyhow::bail!("name one thing to wait on"),
     };
     Ok(Request::Wait { on, then, ticket })
+}
+
+/// The one thing `conn remind`'s flags name; clap has already required exactly one of `--at`
+/// and `--done`, and a `--check` with `--at`.
+fn remind_request(
+    at: Option<Instant>,
+    check: Option<Note>,
+    done: Option<ReminderId>,
+) -> anyhow::Result<Request> {
+    match (at, check, done) {
+        (Some(at), Some(check), None) => Ok(Request::Remind { at, check }),
+        (None, None, Some(id)) => Ok(Request::RemindDone { id }),
+        (_, _, _) => anyhow::bail!("give --at with --check, or --done"),
+    }
 }
 
 /// Starts the poller and serves its model, and the changes the human may make to what they
@@ -629,6 +668,7 @@ mod tests {
             | Command::Wait { .. }
             | Command::Rollout { .. }
             | Command::Defer { .. }
+            | Command::Remind { .. }
             | Command::Answer { .. }
             | Command::Next
             | Command::Prev
@@ -829,5 +869,76 @@ mod tests {
             .is_err()
         );
         assert!(parse(&["defer", "ABC-1", "--until", "next week", "--check", "x"]).is_err());
+    }
+
+    /// A reminder is a time with what to check then, or the id of one to end; nothing else, and
+    /// not both. `--at` reads what `conn wait --until` reads.
+    /// Mutation: make `remind_request` answer a time and a check with the end of a reminder
+    /// (red). The clap constraints (`requires`, `conflicts_with`, the group) are each also
+    /// refused by `remind_request`, and `--done 7` also by the id's plain-digits check, so
+    /// removing only one of those leaves this test green.
+    #[test]
+    fn a_reminder_is_a_time_and_a_check_or_the_id_to_end() {
+        let request = |args: &[&str]| match parse(args).map(|cli| cli.command) {
+            Ok(Command::Remind {
+                at, check, done, ..
+            }) => remind_request(at, check, done).map_err(|e| e.to_string()),
+            Ok(_) => Err("not a reminder".to_owned()),
+            Err(error) => Err(error.to_string()),
+        };
+        let instant = |text: &str| text.parse::<Instant>().unwrap();
+        assert_eq!(
+            request(&[
+                "remind",
+                "--at",
+                "2026-11-20T09:00:00Z",
+                "--check",
+                "the canary"
+            ]),
+            Ok(Request::Remind {
+                at: instant("2026-11-20T09:00:00Z"),
+                check: Note::parse("the canary").unwrap(),
+            })
+        );
+        assert!(matches!(
+            request(&["remind", "--at", "2026-11-20T09:00", "--check", "x"]),
+            Ok(Request::Remind { .. })
+        ));
+        assert_eq!(
+            request(&["remind", "--done", "r12"]),
+            Ok(Request::RemindDone {
+                id: ReminderId::parse("r12").unwrap()
+            })
+        );
+        for refused in [
+            &["remind"][..],
+            &["remind", "--at", "2026-11-20T09:00:00Z"],
+            &["remind", "--check", "x"],
+            &["remind", "--done", "7"],
+            &["remind", "--done", "r1", "--check", "x"],
+            &[
+                "remind",
+                "--done",
+                "r1",
+                "--at",
+                "2026-11-20T09:00:00Z",
+                "--check",
+                "x",
+            ],
+            &["remind", "--at", "tomorrow", "--check", "x"],
+            &["remind", "--at", "2026-11-20T09:00:00Z", "--check", "  "],
+        ] {
+            assert!(request(refused).is_err(), "{refused:?} was accepted");
+        }
+        let session = parse(&[
+            "remind",
+            "--at",
+            "2026-11-20T09:00:00Z",
+            "--check",
+            "x",
+            "--session",
+            "00000001-0000-0000-0000-000000000000",
+        ]);
+        assert!(session.is_ok(), "{session:?}");
     }
 }

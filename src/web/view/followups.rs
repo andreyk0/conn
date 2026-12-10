@@ -10,8 +10,8 @@ use super::Ctx;
 use super::coordination::{pending_words, subject, who};
 use super::fmt::{ago, ahead, external_link, moment, redact};
 use super::reach::Reach;
-use crate::ledger::Deferral;
 use crate::ledger::command::local_time;
+use crate::ledger::{Deferral, Reminder};
 use crate::model::followups::{
     ClosingItem, Due, FollowUp, FollowUpsView, Handler, Hold, NotYet, Over, Presence, TicketReason,
     on_words,
@@ -24,21 +24,25 @@ use crate::util::shell::quote;
 const MENTIONS_SHOWN: usize = 3;
 
 pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
-    let (rows, not_yet) = match &ctx.model.followups {
+    let (rows, not_yet, reminders) = match &ctx.model.followups {
         FollowUpsView::Off => {
             return html! {
                 p.empty { "Follow-ups are off: add a [followups] section to the config to list what is due here." }
             };
         }
-        FollowUpsView::On { due, not_yet } => (due, not_yet),
+        FollowUpsView::On {
+            due,
+            not_yet,
+            reminders,
+        } => (due, not_yet, reminders),
     };
     html! {
         p.muted {
             "What is due and who is best placed to act: comments on your work items after your \
              latest one, sessions whose wait is over, releases sessions wait on that nobody runs, \
-             claims whose owner is gone, and one sweep over the work items ready for their close \
-             check. Each comes with a prompt for the session that should act; you paste it \
-             and press Enter."
+             claims whose owner is gone, reminders whose time has come, and one sweep over the work \
+             items ready for their close check. Each comes with a prompt for the session that \
+             should act; you paste it and press Enter."
         }
         (comments_note(ctx))
         @if rows.is_empty() { p.empty { "Nothing is due." } }
@@ -56,6 +60,31 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
                     @for item in not_yet { (not_yet_row(ctx, item)) }
                 }
             }
+        }
+        @if !reminders.is_empty() {
+            h2 { "Reminders" }
+            p.muted {
+                "Sessions asked to be reminded (conn remind); each becomes due at its time and \
+                 ends with conn remind --done."
+            }
+            table.reminders {
+                thead { tr { th { "When" } th { "In" } th { "Set by" } th { "To check" } } }
+                tbody {
+                    @for reminder in reminders { (reminder_row(ctx, reminder)) }
+                }
+            }
+        }
+    }
+}
+
+/// One reminder not yet due: when, how far off, the session that set it, and what to check.
+fn reminder_row(ctx: &Ctx<'_>, reminder: &Reminder) -> Markup {
+    html! {
+        tr {
+            td.when { strong { (moment(ctx.zone, reminder.at, ctx.now)) } }
+            td.when.muted { (ahead(reminder.at, ctx.now)) }
+            td { (who(ctx, &reminder.by)) " " code { (reminder.id) } }
+            td.muted { (redact(reminder.check.as_str())) }
         }
     }
 }
@@ -165,6 +194,9 @@ fn what(ctx: &Ctx<'_>, due: &Due) -> Markup {
         Due::Release { rollout, .. } => {
             html! { code { "rollout:" (rollout.as_str()) } " release pending" }
         }
+        Due::Reminder(reminder) => {
+            html! { "Reminder " code { (reminder.id) } " of " (who(ctx, &reminder.by)) }
+        }
     }
 }
 
@@ -223,6 +255,12 @@ fn why(ctx: &Ctx<'_>, row: &FollowUp) -> Markup {
             p.clash {
                 (pending_words(waiting.len())) " Waiting: "
                 @for (i, id) in waiting.iter().enumerate() { @if i > 0 { ", " } (who(ctx, id)) }
+            }
+        },
+        Due::Reminder(reminder) => html! {
+            p {
+                strong.over { "Reminder due" } " " (ago(reminder.at, ctx.now)) ": "
+                (redact(reminder.check.as_str()))
             }
         },
         Due::CloseChecks { items } => html! {

@@ -34,7 +34,7 @@ these subcommands.
   tables, so a rule is judged on real history before it is trusted live.
 - **`conn snapshot`** writes a markdown file of sessions and their resume commands, so a crash costs
   a few pastes.
-- **`conn claim`, `release`, `who`, `wait`, `rollout` and `defer`** are run by the sessions
+- **`conn claim`, `release`, `who`, `wait`, `rollout`, `defer` and `remind`** are run by the sessions
   themselves to keep the coordination ledger, and **`conn guard`** runs as a `PreToolUse` hook on
   Jira writes to hold them to it. See "The coordination ledger".
 - **`conn answer --question "<a few words>"`**, the answer on stdin, is run by a session when it
@@ -110,6 +110,14 @@ prose), so the sessions declare it, in `ledger.jsonl`:
   month-end run. One per ticket; a new one replaces it, and one for a time already past is
   refused, since the check is due. Written by the session that ships the ticket or by a close
   check that finds it is too soon, so a ticket costs at most one early check.
+- **Reminders.** `conn remind --at <time> --check "<what to check then>"` asks to be reminded
+  of something at a time, and prints the reminder's short id (`r3`). It is independent of the
+  session's wait and of where its card sits: the inbox, the waits and the pending rule never
+  read it. A session holds any number, a new one replaces none, and one for a time already past
+  is refused, since the check is due. `conn remind --done <id>`, from any session, ends one.
+  Until its time a reminder is listed on the Follow-ups page, soonest first; from then it is a
+  due row for the session that set it (a new session in its directory when that one is gone),
+  whose prompt says what to check and ends with the `--done` command.
 - **The guard.** `conn guard`, registered before the Jira tools that comment on, transition, edit
   or log work on a ticket, refuses the call when another session that may still be running owns
   the ticket, and tells the agent who it is. It lets through anything it cannot read or decide:

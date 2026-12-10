@@ -1,10 +1,11 @@
 //! The coordination ledger: who owns which shared thing, what each idle session waits for,
-//! which rollouts are running, and which shipped tickets cannot have their close check yet.
+//! which rollouts are running, which shipped tickets cannot have their close check yet, and
+//! what sessions asked to be reminded of.
 //!
-//! Sessions write it themselves through `conn claim`, `conn wait`, `conn rollout` and `conn
-//! defer`, because none of it can be read back out of a transcript: whether a session waits on
-//! a rollout, and what it means to do once the rollout lands, is prose. The pages, the hooks
-//! and `conn who` read it.
+//! Sessions write it themselves through `conn claim`, `conn wait`, `conn rollout`, `conn defer`
+//! and `conn remind`, because none of it can be read back out of a transcript: whether a
+//! session waits on a rollout, and what it means to do once the rollout lands, is prose. The
+//! pages, the hooks and `conn who` read it.
 //!
 //! `ledger.jsonl` in the state directory, one [`Entry`] per line, appended under a lock by the
 //! commands that check the ledger before they write (see [`store`]).
@@ -20,13 +21,15 @@ pub mod store;
 mod tests;
 
 use std::fmt;
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
 use crate::types::{Instant, JiraKey, SessionId};
 
 pub use fold::{
-    CloseCheck, Deferral, Finish, Held, Ledger, Release, Rollout, Run, Wait, WaitState,
+    CloseCheck, Deferral, Finish, Held, Ledger, Release, Reminder, Rollout, Run, Timing, Wait,
+    WaitState,
 };
 
 /// The ledger file, inside the state directory.
@@ -154,6 +157,65 @@ impl TryFrom<String> for Slug {
 impl From<Slug> for String {
     fn from(slug: Slug) -> Self {
         slug.0
+    }
+}
+
+/// The short name of a reminder, `r7`, by which `conn remind --done` ends it.
+///
+/// Witnesses an `r` and a positive number written in plain digits, so one reminder has one
+/// spelling. The commands give each new reminder the number after the highest the ledger has
+/// ever held ([`Ledger::next_reminder_id`]); a done one's number is not given again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ReminderId(NonZeroU32);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0:?} is not a reminder id: write r<number>, as `conn remind` printed it (r1, r2, ...)")]
+pub struct ReminderIdError(String);
+
+const REMINDER_PREFIX: char = 'r';
+
+impl ReminderId {
+    pub const FIRST: Self = Self(NonZeroU32::MIN);
+
+    pub fn parse(text: &str) -> Result<Self, ReminderIdError> {
+        let refuse = || ReminderIdError(text.to_owned());
+        let digits = text.strip_prefix(REMINDER_PREFIX).ok_or_else(refuse)?;
+        let number: NonZeroU32 = digits.parse().map_err(|_| refuse())?;
+        let id = Self(number);
+        // `+7` and `007` parse as numbers but are not how an id is written.
+        if id.to_string() == text {
+            Ok(id)
+        } else {
+            Err(refuse())
+        }
+    }
+
+    /// The id after this one. A ledger is capped at 16 MiB, far fewer lines than `u32::MAX`
+    /// reminders, so the saturation is not reached.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
+impl fmt::Display for ReminderId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{REMINDER_PREFIX}{}", self.0)
+    }
+}
+
+impl TryFrom<String> for ReminderId {
+    type Error = ReminderIdError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text)
+    }
+}
+
+impl From<ReminderId> for String {
+    fn from(id: ReminderId) -> Self {
+        id.to_string()
     }
 }
 
@@ -290,6 +352,17 @@ pub enum Act {
         ticket: JiraKey,
         until: Instant,
         check: Note,
+    },
+    /// The session asks to be reminded, from `at`, to check `check`. Independent of the
+    /// session's wait and of its card; a session holds any number of them.
+    Remind {
+        id: ReminderId,
+        at: Instant,
+        check: Note,
+    },
+    /// The reminder is ended, by any session: it is no longer listed.
+    RemindDone {
+        id: ReminderId,
     },
 }
 

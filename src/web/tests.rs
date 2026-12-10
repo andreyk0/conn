@@ -3707,6 +3707,7 @@ async fn the_followups_page_hands_each_prompt_to_whoever_acts() {
     model.followups = crate::model::followups::FollowUpsView::On {
         due: followup_rows(),
         not_yet: not_yet_rows(),
+        reminders: Vec::new(),
     };
     let site = site("followups", model, Vec::new()).await;
     let reply = page(&site, "/followups").await;
@@ -3758,6 +3759,115 @@ async fn the_followups_page_hands_each_prompt_to_whoever_acts() {
         &reply,
         r#"<tr><td class="when"><strong>Sat Jan 16 08:00</strong></td><td class="when muted">in 1 d</td><td><code>ABC-12</code> <span class="muted">a shipped ticket</span></td><td>deferred by <span class="who running"><a href="/sessions/00000000-0000-4000-8000-000000000003">Schema question</a></span></td><td class="muted">the November invoices match</td></tr>"#,
     );
+}
+
+fn reminder(id: &str, check_at: i64, by: u8, check: &str) -> crate::ledger::Reminder {
+    crate::ledger::Reminder {
+        id: crate::ledger::ReminderId::parse(id).unwrap(),
+        at: at(check_at),
+        check: crate::ledger::Note::parse(check).unwrap(),
+        by: sid(by),
+        since: at(7200),
+    }
+}
+
+/// A reminder whose time has not come is listed under "Reminders" with when, how far off, the
+/// session that set it (linked) and what to check; one whose time has come is a row for its
+/// session, whose prompt carries the check and ends with the command that ends it. The check is
+/// the session's words, so it is escaped. The nav counts the rows only.
+/// Mutation: drop the "Reminders" table (red); drop the session's link or the id (red); end the
+/// prompt before the done command (red); drop the due row's "Reminder due" line (red).
+#[tokio::test]
+async fn the_followups_page_lists_reminders_and_hands_a_due_one_over() {
+    use crate::model::followups::{Due, FollowUp, FollowUpsView, Handler, Presence};
+    let mut model = fixture();
+    model.followups = FollowUpsView::On {
+        due: vec![FollowUp {
+            due: Due::Reminder(reminder("r3", 3600, 8, "compare the <two> exports")),
+            handler: Handler::Session {
+                id: sid(8),
+                presence: Presence::Dormant,
+            },
+            since: Some(at(3600)),
+        }],
+        not_yet: Vec::new(),
+        reminders: vec![reminder("r5", -86_400, 3, "look at the canary graphs")],
+    };
+    let site = site("followups-reminders", model, Vec::new()).await;
+    let reply = page(&site, "/followups").await;
+    assert_has(
+        &reply,
+        r#"<a href="/followups" class="active">Follow-ups (1)</a>"#,
+    );
+    assert_has(&reply, r"<h3>Reminder <code>r3</code> of <span");
+    assert_has(
+        &reply,
+        "<strong class=\"over\">Reminder due</strong> 1 h ago: compare the &lt;two&gt; exports",
+    );
+    assert_has(
+        &reply,
+        "<pre>cd /home/dev/proj-8 &amp;&amp; claude --resume 00000000-0000-4000-8000-000000000008 'You asked to be reminded of this, and it is time: compare the &lt;two&gt; exports\n\nDo it, and tell me what you found. Then end the reminder: `conn remind --done r3`'</pre>",
+    );
+    assert_has(&reply, "<h2>Reminders</h2>");
+    assert_has(
+        &reply,
+        r#"<tr><td class="when"><strong>Sat Jan 16 08:00</strong></td><td class="when muted">in 1 d</td><td><span class="who running"><a href="/sessions/00000000-0000-4000-8000-000000000003">Schema question</a></span> <code>r5</code></td><td class="muted">look at the canary graphs</td></tr>"#,
+    );
+}
+
+/// Every page that shows the ledger lists a reminder not ended, from the map's lists to the
+/// session's page and its log, with the time, the check (escaped) and the session; a due one
+/// says so; an ended one is on none of the lists, only in the log.
+/// Mutation: drop the map's "Reminders" list (red); drop the session page's list (red); drop
+/// the due mark (red); keep an ended reminder in the fold (red, its check shows in the lists).
+#[tokio::test]
+async fn a_reminder_shows_wherever_the_ledger_is() {
+    use crate::ledger::{Act, Entry, Note, ReminderId};
+    let mut model = fixture();
+    let mut coordination = coordination(false);
+    let mut written = |session: u8, secs_ago: i64, act| {
+        coordination.ledger.apply(Entry {
+            at: at(secs_ago),
+            session: sid(session),
+            act,
+        });
+    };
+    let remind = |id: &str, secs_ago: i64, check: &str| Act::Remind {
+        id: ReminderId::parse(id).unwrap(),
+        at: at(secs_ago),
+        check: Note::parse(check).unwrap(),
+    };
+    written(2, 20, remind("r1", -86_400, "look at <graphs>"));
+    written(2, 19, remind("r2", 3600, "the one that is due"));
+    written(2, 18, remind("r3", -3600, "the ended one"));
+    written(
+        4,
+        17,
+        Act::RemindDone {
+            id: ReminderId::parse("r3").unwrap(),
+        },
+    );
+    model.coordination = coordination;
+    let site = site("reminders-everywhere", model, Vec::new()).await;
+    let waiting = r#"<li class="waiting"><code>r1</code> Jan 16 08:00: look at &lt;graphs&gt;<span class="muted"> ("#;
+    let over = r#"<li class="over"><code>r2</code> Jan 15 07:00 (due): the one that is due<span class="muted"> ("#;
+    let map = page(&site, "/map").await;
+    assert_has(&map, "<h3>Reminders</h3>");
+    assert_has(&map, waiting);
+    assert_has(&map, over);
+    assert_lacks(&map, "<code>r3</code> Jan");
+    assert_has(
+        &map,
+        "set reminder <code>r1</code> for Jan 16 08:00: look at &lt;graphs&gt;",
+    );
+    assert_has(&map, "ended reminder <code>r3</code>");
+    let session = page(&site, &format!("/sessions/{}", sid(2))).await;
+    assert_has(&session, waiting);
+    assert_has(&session, over);
+    assert_has(&session, "set reminder <code>r1</code>");
+    assert_lacks(&session, "<code>r3</code> Jan");
+    let other = page(&site, &format!("/sessions/{}", sid(3))).await;
+    assert_lacks(&other, "<code>r1</code>");
 }
 
 /// One follow-up per way of handing a prompt over: an idle session in a terminal, a dormant

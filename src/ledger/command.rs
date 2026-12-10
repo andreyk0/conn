@@ -1,5 +1,5 @@
-//! `conn claim`, `release`, `who`, `wait`, `rollout` and `defer`: what each decides, and the
-//! words it answers with.
+//! `conn claim`, `release`, `who`, `wait`, `rollout`, `defer` and `remind`: what each decides,
+//! and the words it answers with.
 //!
 //! The decisions are pure: they take the ledger, which sessions are running, and the time,
 //! and return the entries to append or a [`Refusal`]. The answers are written for the agent
@@ -13,8 +13,8 @@ use jiff::tz::TimeZone;
 
 use super::store::{self, LedgerError, Loaded, UpdateError};
 use super::{
-    Act, CloseCheck, Deferral, Entry, Finish, Ledger, Note, Outcome, Run, Slug, Subject, WaitOn,
-    WaitState,
+    Act, CloseCheck, Deferral, Entry, Finish, Ledger, Note, Outcome, Reminder, ReminderId, Run,
+    Slug, Subject, Timing, WaitOn, WaitState,
 };
 use crate::jira::resolution::ClosedTickets;
 use crate::sessions::proc::SystemProc;
@@ -148,6 +148,13 @@ pub enum Request {
         until: Instant,
         check: Note,
     },
+    Remind {
+        at: Instant,
+        check: Note,
+    },
+    RemindDone {
+        id: ReminderId,
+    },
 }
 
 /// What a claim does to a subject another session that may still be running owns.
@@ -191,6 +198,14 @@ pub enum Refusal {
          deferring it."
     )]
     DeferPast { ticket: JiraKey, until: String },
+    #[error(
+        "{at} has already passed: the check is due now. Do it instead of setting a reminder for it."
+    )]
+    RemindPast { at: String },
+    #[error(
+        "no open reminder {id}: it was ended already, or never made. `conn who` lists the open ones."
+    )]
+    NoReminder { id: ReminderId },
 }
 
 /// Why a command failed.
@@ -288,6 +303,8 @@ pub fn decide(
             until,
             check,
         } => draft.defer(ticket, *until, check)?,
+        Request::Remind { at, check } => draft.remind(*at, check)?,
+        Request::RemindDone { id } => draft.remind_done(*id)?,
     }
     Ok((draft.entries, draft.answer.trim_end().to_owned()))
 }
@@ -540,6 +557,44 @@ impl Draft<'_> {
         Ok(())
     }
 
+    /// Refused for a time already past, as a deferral is: the check is due. Never replaces
+    /// another reminder; the answer says the id that ends this one.
+    fn remind(&mut self, at: Instant, check: &Note) -> Result<(), Refusal> {
+        if at <= self.context.now {
+            return Err(Refusal::RemindPast {
+                at: when(at, self.context),
+            });
+        }
+        let id = self.ledger.next_reminder_id();
+        self.say(format_args!(
+            "Reminder {id} set for {}; then check: {check}",
+            when(at, self.context)
+        ));
+        self.say(format_args!(
+            "It does not change your wait or where your card sits. When it is done, run \
+             `conn remind --done {id}`."
+        ));
+        self.push(Act::Remind {
+            id,
+            at,
+            check: check.clone(),
+        });
+        Ok(())
+    }
+
+    /// Any session ends any open reminder; one that is not open is refused, since the id the
+    /// caller holds names nothing.
+    fn remind_done(&mut self, id: ReminderId) -> Result<(), Refusal> {
+        match self.ledger.reminder(id) {
+            Some(reminder) => {
+                self.say(format_args!("Reminder {id} is done: {}", reminder.check));
+                self.push(Act::RemindDone { id });
+                Ok(())
+            }
+            None => Err(Refusal::NoReminder { id }),
+        }
+    }
+
     /// For a rollout's tickets that another session owns: the rule that the rollout reports
     /// to the owner and leaves the ticket to it.
     fn owners_to_tell(&mut self, ships: &[Subject]) {
@@ -600,9 +655,16 @@ fn who(loaded: &Loaded, subject: Option<&Subject>, context: &Context<'_>) -> Str
     let rollouts = ledger.rollouts();
     let waits = ledger.waits(context.now);
     let deferred = ledger.deferred(context.now);
-    if claims.is_empty() && rollouts.is_empty() && waits.is_empty() && deferred.is_empty() {
+    let reminders = ledger.reminders();
+    if claims.is_empty()
+        && rollouts.is_empty()
+        && waits.is_empty()
+        && deferred.is_empty()
+        && reminders.is_empty()
+    {
         out.push_str(
-            "The ledger is empty: nothing is claimed, waited on, rolling out or deferred.\n",
+            "The ledger is empty: nothing is claimed, waited on, rolling out, deferred or \
+             to be reminded of.\n",
         );
     }
     if !claims.is_empty() {
@@ -639,10 +701,31 @@ fn who(loaded: &Loaded, subject: Option<&Subject>, context: &Context<'_>) -> Str
             let _ = writeln!(out, "- {}", deferral_line(key, deferral, context));
         }
     }
+    if !reminders.is_empty() {
+        out.push_str("Reminders:\n");
+        for reminder in reminders {
+            let _ = writeln!(out, "- {}", reminder_line(reminder, context));
+        }
+    }
     for bad in &loaded.bad_lines {
         let _ = writeln!(out, "Unreadable: ledger {bad}");
     }
     out.trim_end().to_owned()
+}
+
+/// `r3 for Nov 20 09:00 (due) by session …: <check>`.
+fn reminder_line(reminder: &Reminder, context: &Context<'_>) -> String {
+    let due = match reminder.timing(context.now) {
+        Timing::NotYet => "",
+        Timing::Due => " (due)",
+    };
+    format!(
+        "{} for {}{due} by session {}: {}",
+        reminder.id,
+        when(reminder.at, context),
+        context.sessions.describe(&reminder.by),
+        reminder.check
+    )
 }
 
 /// `ABC-1's close check is deferred until Nov 20 09:00 by session …: <check>`.

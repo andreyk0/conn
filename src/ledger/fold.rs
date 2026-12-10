@@ -2,12 +2,12 @@
 //!
 //! The fold trusts the order of the file and the checks the commands made before writing (see
 //! [`super::command`]): a claim replaces the owner, a wait replaces the session's wait, a
-//! deferral replaces the ticket's. It
+//! deferral replaces the ticket's, a reminder joins the session's others until it is ended. It
 //! keeps every entry as well, for the pages' timelines.
 
 use std::collections::HashMap;
 
-use super::{Act, Entry, Note, Outcome, Slug, Subject, WaitOn};
+use super::{Act, Entry, Note, Outcome, ReminderId, Slug, Subject, WaitOn};
 use crate::jira::resolution::{Closed, ClosedTickets};
 use crate::types::{Instant, JiraKey, SessionId};
 
@@ -154,6 +154,33 @@ pub struct Deferral {
     pub since: Instant,
 }
 
+/// A reminder a session set and nobody has ended: from `at`, check `check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reminder {
+    pub id: ReminderId,
+    pub at: Instant,
+    pub check: Note,
+    pub by: SessionId,
+    pub since: Instant,
+}
+
+/// Whether a reminder's time has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timing {
+    NotYet,
+    Due,
+}
+
+impl Reminder {
+    pub fn timing(&self, now: Instant) -> Timing {
+        if self.at <= now {
+            Timing::Due
+        } else {
+            Timing::NotYet
+        }
+    }
+}
+
 /// Whether a shipped ticket's close check can be done at a given time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseCheck<'l> {
@@ -171,6 +198,7 @@ pub struct Ledger {
     waits: HashMap<SessionId, Wait>,
     rollouts: HashMap<Slug, Rollout>,
     deferrals: HashMap<JiraKey, Deferral>,
+    reminders: HashMap<ReminderId, Reminder>,
     entries: Vec<Entry>,
     /// The tickets Jira was last read to have closed; not from the ledger's lines, given by
     /// whoever loaded it ([`Ledger::knowing_closed`]).
@@ -280,8 +308,59 @@ impl Ledger {
                     },
                 );
             }
+            Act::Remind {
+                id,
+                at: when,
+                check,
+            } => {
+                self.reminders.insert(
+                    *id,
+                    Reminder {
+                        id: *id,
+                        at: *when,
+                        check: check.clone(),
+                        by: session.clone(),
+                        since: *at,
+                    },
+                );
+            }
+            Act::RemindDone { id } => {
+                self.reminders.remove(id);
+            }
         }
         self.entries.push(entry);
+    }
+
+    /// Every reminder not yet ended, by the time it is for, then its id.
+    pub fn reminders(&self) -> Vec<&Reminder> {
+        let mut reminders: Vec<_> = self.reminders.values().collect();
+        reminders.sort_by_key(|reminder| (reminder.at, reminder.id));
+        reminders
+    }
+
+    /// The reminder, while it is not ended.
+    pub fn reminder(&self, id: ReminderId) -> Option<&Reminder> {
+        self.reminders.get(&id)
+    }
+
+    /// The id for the next reminder: after the highest ever written, ended ones included, so
+    /// an id names one reminder for good.
+    pub fn next_reminder_id(&self) -> ReminderId {
+        self.entries
+            .iter()
+            .filter_map(|entry| match &entry.act {
+                Act::Remind { id, .. } => Some(*id),
+                Act::Claim { .. }
+                | Act::Release { .. }
+                | Act::Wait { .. }
+                | Act::Unwait
+                | Act::RolloutStart { .. }
+                | Act::RolloutFinish { .. }
+                | Act::Defer { .. }
+                | Act::RemindDone { .. } => None,
+            })
+            .max()
+            .map_or(ReminderId::FIRST, ReminderId::next)
     }
 
     /// Whether `ticket`'s close check can be done at `now`.
@@ -323,7 +402,9 @@ impl Ledger {
                 | Act::Unwait
                 | Act::RolloutStart { .. }
                 | Act::RolloutFinish { .. }
-                | Act::Defer { .. } => {}
+                | Act::Defer { .. }
+                | Act::Remind { .. }
+                | Act::RemindDone { .. } => {}
             }
         }
         owner
