@@ -20,27 +20,34 @@ pub enum Moment {
 }
 
 /// How the ledger and pinned answers are used, said once at each start (and after a compaction).
-/// Kept short: every session reads it.
+/// Kept short: every session reads it. Each line opens with the moment it applies to, since a
+/// session meets the moment many turns after reading this.
 const HOW: &str = "\
-conn: sessions on this machine coordinate through the `conn` ledger.
-- Before you act on a ticket, rollout or follow-up another session may also touch, run `conn who \
+conn: sessions on this machine coordinate through the `conn` ledger. Each line names a moment, \
+then what to run at it.
+- Before you act on a ticket, rollout or follow-up another session may also touch: `conn who \
 <it>`. If no one owns it, `conn claim <it>` (ABC-123, rollout:<name>, topic:<name>); if someone \
 does, send them what you have (SendMessage) instead of acting on it. Jira writes to a ticket \
 another running session owns are refused.
+- Before you run a release or a deploy: `conn rollout start <name> --ships <ticket>...`; after \
+it: `conn rollout finish <name> --outcome shipped|rolled-back|abandoned`. Report to each shipped \
+ticket's owner; leave the ticket to it.
 - When you stop to wait for a rollout, another session's ticket or topic, a time or someone other \
-than the user, run `conn wait rollout:<name> | ABC-123 | topic:<name> | --until <time> | --for \
-\"<what>\" --then \"<what you will do>\"`; `conn wait --clear` once you pick the work back up. \
-When the next step is the user's (an answer, a review, a merge, an approval), declare no wait: \
-end your turn, and its card reaches the user's inbox, which a wait would take it out of. A release, \
-including one only the user can run, is a rollout: `conn wait rollout:<name>`, never `--for`. \
-When your part of a ticket or topic others wait on is done, `conn release` it: that ends their \
-wait. A time or `--for` wait that is about a ticket takes `--ticket ABC-123`: the wait is over \
+than the user: `conn wait rollout:<name> | ABC-123 | topic:<name> | --until <time> | --for \
+\"<what>\" --then \"<what you will do>\"`; `conn wait --clear` once you pick the work back up. A \
+release, including one only the user can run, is a rollout: `conn wait rollout:<name>`, never \
+`--for`. A time or `--for` wait that is about a ticket takes `--ticket ABC-123`: the wait is over \
 once Jira resolves it, whoever closes it.
-- When you run a release: `conn rollout start <name> --ships <ticket>...` before, `conn rollout \
-finish <name> --outcome shipped|rolled-back|abandoned` after. Report to each shipped ticket's \
-owner; leave the ticket to it.
-- When a shipped ticket's exit criteria can only be checked after a date or a period, run `conn \
-defer ABC-123 --until <time> --check \"<what to check then>\"`, so nobody checks it before then.
+- When the next step is the user's (an answer, a review, a merge, an approval): declare no wait; \
+end your turn, and its card reaches the user's inbox, which a wait would take it out of.
+- When you say something will be checked later (in two hours, tomorrow, after a job runs) and \
+you are not waiting on it, as when the user's answer comes first: `conn remind --at <time> \
+--check \"<what to check>\"`. The card stays in the inbox; the reminder reaches the user's \
+Follow-ups page when it is due. A check promised only in words is never done.
+- When a shipped ticket's exit criteria can only be checked after a date or a period: `conn defer \
+ABC-123 --until <time> --check \"<what to check then>\"`, so nobody checks it before then.
+- When your part of a ticket or topic others wait on is done: `conn release` it; that ends their \
+wait.
 - When you answer something the user asked you to explain, clarify or justify (not a decision \
 you asked them for), also pin it: `conn answer --question \"<what was asked, in a few words>\"` \
 with the answer on stdin, written to stand on its own, before you give it; then end your turn \
