@@ -101,6 +101,26 @@ impl Redacted<String> {
     pub fn prefix(&self, max: usize) -> Self {
         Self(self.0.chars().take(max).collect())
     }
+
+    /// At most `max` characters: the text itself when it fits, else its first and last halves
+    /// joined by a marker, so a closing line survives the cut. Cut after the redaction, as
+    /// [`Self::prefix`] is.
+    #[must_use]
+    pub fn ends(&self, max: usize) -> Self {
+        const GAP: &str = "\n[…]\n";
+        let count = self.0.chars().count();
+        if count <= max {
+            return self.clone();
+        }
+        let kept = max.saturating_sub(GAP.chars().count());
+        // The head takes the smaller half when `kept` is odd.
+        let head = kept / 2;
+        let tail = kept - head;
+        let mut text: String = self.0.chars().take(head).collect();
+        text.push_str(GAP);
+        text.extend(self.0.chars().skip(count - tail));
+        Self(text)
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +216,18 @@ mod tests {
 
     /// A pattern that cannot compile would mask every page whole, so this is the one test that
     /// proves the others exercise the real patterns.
+    /// A long text keeps its start and its end around a marker, within `max`; a short one is
+    /// whole. Mutation: keep only the head (the closing line is lost), or skip one character
+    /// too few (the length is over `max`).
+    #[test]
+    fn a_cut_keeps_both_ends_of_the_text() {
+        let text = format!("start {} I'll re-check after 22:00.", "x".repeat(100));
+        let cut = Redacted::of(&text).ends(40);
+        assert_eq!(cut.as_str(), "start xxxxxxxxxxx\n[…]\ncheck after 22:00.");
+        assert_eq!(cut.as_str().chars().count(), 40);
+        assert_eq!(Redacted::of("short").ends(40).as_str(), "short");
+    }
+
     #[test]
     fn every_pattern_compiles() {
         assert!(Redactor::build().is_ok());

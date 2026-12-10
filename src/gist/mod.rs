@@ -211,9 +211,28 @@ pub struct Input {
     pub covers: Instant,
     /// The latest [`PROMPTS_SHOWN`] prompts, oldest first, each cut.
     prompts: Vec<Redacted<String>>,
-    /// The card's text, cut.
+    /// The card's text, its start and its end kept when it is cut.
     latest: Redacted<String>,
     previous: Option<Redacted<String>>,
+    pub reply: Reply,
+}
+
+/// Whether the card's text is the reply that ended a turn. Only that reply's promises are kept
+/// as [`Later`]: a question or a permission prompt is read from other text (the question, the
+/// turn end before it), whose promise the turn's own end may have kept or dropped since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    TurnEnd,
+    Other,
+}
+
+impl Reply {
+    fn of(card: &PendingCard) -> Self {
+        match card {
+            PendingCard::Turn { .. } => Self::TurnEnd,
+            PendingCard::Asked { .. } | PendingCard::Blocked { .. } => Self::Other,
+        }
+    }
 }
 
 impl Input {
@@ -229,8 +248,9 @@ impl Input {
                 .skip(skipped)
                 .map(|held| held.text.prefix(PROMPT_CHARS_MAX))
                 .collect(),
-            latest: card_text(entry).prefix(LATEST_CHARS_MAX),
+            latest: card_text(entry).ends(LATEST_CHARS_MAX),
             previous: previous.map(|gist| gist.text.clone()),
+            reply: Reply::of(&entry.card),
         }
     }
 }
@@ -323,9 +343,9 @@ fn prompt(input: &Input) -> String {
 struct WireAnswer {
     gist: String,
     waiting_on: Ask,
-    /// Required: an answer without it is refused, so the model is asked again rather than
-    /// recorded as having said "none".
-    later: Later,
+    /// Absent when the model left it out: the gist is kept, unclassified, rather than lost
+    /// for want of the one field.
+    later: Option<Later>,
 }
 
 /// The gist of `input`'s card, or why there is none.
@@ -333,10 +353,10 @@ pub async fn write(runner: &dyn CommandRunner, input: &Input) -> Result<Gist, Gi
     let answer = oneshot::answer(runner, &prompt(input), TIMEOUT)
         .await
         .map_err(GistError::Run)?;
-    gist_of(&answer)
+    gist_of(&answer, input.reply)
 }
 
-fn gist_of(answer: &WireAnswer) -> Result<Gist, GistError> {
+fn gist_of(answer: &WireAnswer, reply: Reply) -> Result<Gist, GistError> {
     let text = answer.gist.trim();
     if text.is_empty() {
         return Err(GistError::Empty);
@@ -344,7 +364,10 @@ fn gist_of(answer: &WireAnswer) -> Result<Gist, GistError> {
     Ok(Gist {
         text: Redacted::of(text).prefix(GIST_CHARS_MAX),
         ask: answer.waiting_on,
-        later: Some(answer.later),
+        later: match reply {
+            Reply::TurnEnd => answer.later,
+            Reply::Other => None,
+        },
     })
 }
 
@@ -584,13 +607,13 @@ mod tests {
         assert_eq!(write(&empty, &input).await, Err(GistError::Empty));
     }
 
-    /// The model must answer `later` now: each value parses to its variant, and an answer
-    /// without it, or with a value outside the three, is refused as malformed.
-    /// Mutation: give `later` a serde default (the missing row is a gist), take `none` for
+    /// Each `later` value parses to its variant; an answer without it is a gist left
+    /// unclassified, and one with a value outside the three is refused as malformed.
+    /// Mutation: take `none` for
     /// `nothing` (the `none` row is refused), or map `check` to `Release` (the check row reads
     /// `Release`).
     #[tokio::test]
-    async fn the_answer_says_what_is_left_for_later_and_cannot_omit_it() {
+    async fn the_answer_says_what_is_left_for_later() {
         let input = Input::of(&entry(turn("r", 5)), &[], None);
         let answer = |later: &str| {
             let runner = FakeRunner::new([Ok(printed(&format!(
@@ -607,14 +630,34 @@ mod tests {
             let gist = answer(&format!(r#","later":"{wire}""#)).await.unwrap();
             assert_eq!(gist.later, Some(expected), "{wire}");
         }
-        for (row, later) in [("missing", ""), ("unknown", r#","later":"tomorrow""#)] {
-            assert!(
-                matches!(
-                    answer(later).await,
-                    Err(GistError::Run(OneshotError::Malformed { .. }))
-                ),
-                "{row}"
-            );
+        assert_eq!(answer("").await.unwrap().later, None, "missing");
+        assert!(matches!(
+            answer(r#","later":"tomorrow""#).await,
+            Err(GistError::Run(OneshotError::Malformed { .. }))
+        ));
+    }
+
+    /// Only a turn end's reply keeps what it leaves for later: a question card is read from
+    /// the question and a permission card from the turn end before it, whose promise is not
+    /// this card's. Mutation: keep `later` whatever the card (the question row reads `Check`).
+    #[tokio::test]
+    async fn only_a_turn_end_keeps_what_it_leaves_for_later() {
+        let asked = PendingCard::Asked {
+            session: id(1),
+            asked: asked(),
+            since: at(5),
+        };
+        for (row, card, expected) in [
+            ("turn end", turn("r", 5), Some(Later::Check)),
+            ("question", asked, None),
+        ] {
+            let runner = FakeRunner::new([Ok(printed(
+                r#"{"gist":"g","waiting_on":"decide","later":"check"}"#,
+            ))]);
+            let gist = write(&runner, &Input::of(&entry(card), &[], None))
+                .await
+                .unwrap();
+            assert_eq!(gist.later, expected, "{row}");
         }
     }
 }

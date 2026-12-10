@@ -150,19 +150,29 @@ impl EventLog {
     }
 }
 
-/// One finished turn of a session: the prompt that began it and the Stop that ended it.
+/// One finished turn of a session: the prompt that began it and the Stop that ended it. A
+/// session woken with no prompt (a background task finishing) stops more than once in a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Turn {
     pub began: Instant,
+    /// The Stop before the last one, or the prompt when the turn stopped once: the final
+    /// reply came after it.
+    pub resumed: Instant,
     pub ended: Instant,
 }
 
 impl Turn {
-    /// Whether `at` falls within the turn, its prompt and its Stop included. A card's turn end
-    /// is the transcript's time for the last message, a few milliseconds before the Stop hook
-    /// is received, so it is matched to a turn by this, never by equality with `ended`.
-    pub fn holds(&self, at: Instant) -> bool {
+    /// Whether `at` falls within the turn, its prompt and its Stop included.
+    pub fn spans(&self, at: Instant) -> bool {
         (self.began..=self.ended).contains(&at)
+    }
+
+    /// Whether a card's turn end at `at` is this turn's final reply. That time is the
+    /// transcript's for the last message, a few milliseconds before the Stop hook is
+    /// received, so it is matched by the stretch the reply was written in, never by equality
+    /// with `ended`; an earlier stop's reply in the same turn is not the final one.
+    pub fn ends_with(&self, at: Instant) -> bool {
+        self.resumed < at && at <= self.ended
     }
 }
 
@@ -334,8 +344,9 @@ fn latest_turn(bytes: &[u8], session: &SessionId, before: Instant) -> Option<Tur
         if !line.windows(needle.len()).any(|window| window == needle) {
             continue;
         }
-        // A line that is not an event of this session leaves the answer as it is: at worst
-        // a nudge is missed.
+        // A line that is not an event of this session leaves the answer as it is, unlogged:
+        // `conn serve` reads the same log and reports every bad line, and the cost here is at
+        // worst a missed nudge.
         let Ok(LogLine::Payload {
             received_at,
             payload,
@@ -359,7 +370,11 @@ fn latest_turn(bytes: &[u8], session: &SessionId, before: Instant) -> Option<Tur
             Ok(HookEvent::Stop {
                 session: of, at, ..
             }) if of == *session => {
-                turn = prompt.map(|began| Turn { began, ended: at });
+                turn = prompt.map(|began| Turn {
+                    began,
+                    resumed: turn.map_or(began, |earlier: Turn| earlier.ended),
+                    ended: at,
+                });
             }
             Ok(
                 HookEvent::SessionStart { .. }
@@ -596,16 +611,24 @@ mod tests {
         )
     }
 
+    /// The turn from `began` to `ended` that stopped once.
     fn turn(began: u32, ended: u32) -> Turn {
+        continued(began, began, ended)
+    }
+
+    fn continued(began: u32, resumed: u32, ended: u32) -> Turn {
+        let at = |sec: u32| at(&format!("2026-10-28T12:00:{sec:02}Z"));
         Turn {
-            began: at(&format!("2026-10-28T12:00:{began:02}Z")),
-            ended: at(&format!("2026-10-28T12:00:{ended:02}Z")),
+            began: at(began),
+            resumed: at(resumed),
+            ended: at(ended),
         }
     }
 
     /// The latest turn is the prompt before the latest Stop, found among other sessions' lines,
     /// and only when nothing of the session came after that Stop but the prompt being answered.
-    /// Mutation, each ran red on its row: take the first Stop (the two-turns row), keep the first Stop of a continued turn, keep the turn
+    /// Mutation, each ran red on its row: take the first Stop (the two-turns row), keep the
+    /// first Stop of a continued turn, or the prompt as where its final reply began; keep the turn
     /// across a later prompt (the unanswered-prompt row), count events at or after `before`
     /// (the answered-prompt row ends the turn early), match another session's events (the other
     /// row, and the quoting row once the prefilter is the only check), keep a Stop with no prompt before it (the no-prompt row), read a prompt as the
@@ -675,7 +698,7 @@ mod tests {
                 "a second Stop after the prompt (a continued turn)",
                 vec![me(1, "UserPromptSubmit"), me(5, "Stop"), me(7, "Stop")],
                 9,
-                Some(turn(1, 7)),
+                Some(continued(1, 5, 7)),
             ),
             (
                 "another session's prompt quoting this id",

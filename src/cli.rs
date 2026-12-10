@@ -89,7 +89,7 @@ pub enum Command {
         #[arg(value_parser = Subject::parse)]
         waited: Option<Subject>,
         /// Wait until this time: 2026-11-06T09:00 (local) or an RFC 3339 timestamp.
-        #[arg(long, value_parser = parse_until)]
+        #[arg(long, value_parser = parse_time)]
         until: Option<Instant>,
         /// Wait for something only words can say ("the vendor to pick a time").
         #[arg(long = "for", value_parser = Note::parse)]
@@ -118,7 +118,7 @@ pub enum Command {
         #[arg(value_parser = parse_ticket)]
         ticket: JiraKey,
         /// Not before this time: 2026-11-06T09:00 (local) or an RFC 3339 timestamp.
-        #[arg(long, value_parser = parse_until)]
+        #[arg(long, value_parser = parse_time)]
         until: Instant,
         /// What to check then ("a week of error rates under 0.1%").
         #[arg(long, value_parser = Note::parse)]
@@ -132,7 +132,7 @@ pub enum Command {
     #[command(group(clap::ArgGroup::new("action").required(true).args(["at", "done"])))]
     Remind {
         /// Remind from this time: 2026-11-06T09:00 (local) or an RFC 3339 timestamp.
-        #[arg(long, value_parser = parse_until, requires = "check")]
+        #[arg(long, value_parser = parse_time, requires = "check")]
         at: Option<Instant>,
         /// What to check then ("the canary's error rate is still flat").
         #[arg(long, value_parser = Note::parse, conflicts_with = "done")]
@@ -220,8 +220,8 @@ impl Actor {
 /// Set by Claude Code in the environment of every command a session runs.
 const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 
-/// `--until`: an RFC 3339 timestamp, or a civil date and time in the local zone.
-fn parse_until(text: &str) -> Result<Instant, String> {
+/// `--until` and `--at`: an RFC 3339 timestamp, or a civil date and time in the local zone.
+fn parse_time(text: &str) -> Result<Instant, String> {
     text.parse::<Instant>()
         .or_else(|_| {
             text.replace(' ', "T")
@@ -510,7 +510,23 @@ fn run_ledger(command: Command) -> anyhow::Result<()> {
     let path = config.paths.state_dir.join(ledger::LEDGER_FILE);
     let answer = ledger::command::run(&request, &path, &context)?;
     writeln!(std::io::stdout(), "{answer}")?;
+    if let Some(note) = followups_note(&request, config.followups.as_ref()) {
+        writeln!(std::io::stdout(), "{note}")?;
+    }
     Ok(())
+}
+
+/// What a session setting a reminder must know when the Follow-ups page is off: its promise
+/// that the user is handed the reminder when it is due does not hold.
+fn followups_note(
+    request: &Request,
+    followups: Option<&crate::config::FollowUpsConfig>,
+) -> Option<&'static str> {
+    (matches!(request, Request::Remind { .. }) && followups.is_none()).then_some(
+        "The Follow-ups page is off (no [followups] in conn's config), so nobody is handed \
+         this reminder when it is due: it shows only on the map and this session's page. Tell \
+         the user what to check and when.",
+    )
 }
 
 /// The one wait `conn wait`'s flags name; clap has already required exactly one target.
@@ -940,5 +956,24 @@ mod tests {
             "00000001-0000-0000-0000-000000000000",
         ]);
         assert!(session.is_ok(), "{session:?}");
+    }
+
+    /// A reminder set while the Follow-ups page is off says nobody will be handed it; with the
+    /// page on, or for any other command, nothing is added. Mutation: drop the
+    /// `followups.is_none()` condition (the on row speaks), or the `Remind` match (the done row
+    /// speaks).
+    #[test]
+    fn a_reminder_says_when_the_followups_page_is_off() {
+        let remind = Request::Remind {
+            at: Instant::from_second(1).unwrap(),
+            check: Note::parse("x").unwrap(),
+        };
+        let done = Request::RemindDone {
+            id: ReminderId::FIRST,
+        };
+        let on = crate::config::FollowUpsConfig::default();
+        assert!(followups_note(&remind, None).is_some(), "off");
+        assert_eq!(followups_note(&remind, Some(&on)), None, "on");
+        assert_eq!(followups_note(&done, None), None, "done");
     }
 }

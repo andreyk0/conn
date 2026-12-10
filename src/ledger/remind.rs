@@ -43,8 +43,10 @@ once Jira resolves it, whoever closes it.
 end your turn, and its card reaches the user's inbox, which a wait would take it out of.
 - When you say something will be checked later (in two hours, tomorrow, after a job runs) and \
 you are not waiting on it, as when the user's answer comes first: `conn remind --at <time> \
---check \"<what to check>\"`. The card stays in the inbox; the reminder reaches the user's \
-Follow-ups page when it is due. A check promised only in words is never done.
+--check \"<what to check>\"`, at the time the job will have run. The card stays in the inbox; the \
+reminder reaches the user's Follow-ups page when it is due. A check promised only in words is \
+never done.
+- A <time> is local, as 2026-11-06T09:00, or an RFC 3339 timestamp.
 - When a shipped ticket's exit criteria can only be checked after a date or a period: `conn defer \
 ABC-123 --until <time> --check \"<what to check then>\"`, so nobody checks it before then.
 - When your part of a ticket or topic others wait on is done: `conn release` it; that ends their \

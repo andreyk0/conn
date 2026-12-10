@@ -568,16 +568,14 @@ fn waits(ledger: &Ledger, views: &[&SessionView], now: Instant) -> Vec<FollowUp>
                     at: closed.at.unwrap_or(now),
                 },
             };
-            let handler = match presence(views, session) {
-                Some(Presence::Working) => return None,
-                Some(presence) => Handler::Session {
-                    id: session.clone(),
-                    presence,
-                },
-                None => Handler::NewSession {
-                    dir: dir_of(views, std::slice::from_ref(session)),
-                },
-            };
+            let handler = handler_of(views, session);
+            if let Handler::Session {
+                presence: Presence::Working,
+                ..
+            } = handler
+            {
+                return None;
+            }
             let wait = state.wait();
             Some(FollowUp {
                 since: Some(over.at()),
@@ -609,20 +607,26 @@ fn reminders(
             Timing::NotYet => not_yet.push(reminder.clone()),
             Timing::Due => due.push(FollowUp {
                 since: Some(reminder.at),
-                handler: match presence(views, &reminder.by) {
-                    Some(presence) => Handler::Session {
-                        id: reminder.by.clone(),
-                        presence,
-                    },
-                    None => Handler::NewSession {
-                        dir: dir_of(views, std::slice::from_ref(&reminder.by)),
-                    },
-                },
+                handler: handler_of(views, &reminder.by),
                 due: Due::Reminder(reminder.clone()),
             }),
         }
     }
     (due, not_yet)
+}
+
+/// Who takes a row that belongs to `session`: the session itself while it can be picked up,
+/// else a new session in its directory.
+fn handler_of(views: &[&SessionView], session: &SessionId) -> Handler {
+    match presence(views, session) {
+        Some(presence) => Handler::Session {
+            id: session.clone(),
+            presence,
+        },
+        None => Handler::NewSession {
+            dir: dir_of(views, std::slice::from_ref(session)),
+        },
+    }
 }
 
 /// Releases sessions wait on that nobody runs.

@@ -274,6 +274,7 @@ mod tests {
     //! instants.
 
     use super::*;
+    use crate::gist::Reply;
     use crate::testutil::{Scratch, secs as at, session_id as id};
     use crate::util::oneshot::OneshotError;
 
@@ -284,6 +285,7 @@ mod tests {
             prompts: Vec::new(),
             latest: Redacted::of(""),
             previous: None,
+            reply: Reply::TurnEnd,
         }
     }
 
