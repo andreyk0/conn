@@ -8,7 +8,7 @@
 //! prompt answers, and the session must have done nothing in that turn that would have
 //! registered it.
 
-use super::{Act, Ledger, WaitOn};
+use super::{Act, Ledger, Timing, WaitOn};
 use crate::events::Turn;
 use crate::gist::{Later, Written};
 use crate::types::{Instant, SessionId};
@@ -62,20 +62,21 @@ impl Nudge {
         (!registered).then_some(kind)
     }
 
-    /// Whether `session` still holds something registered for this kind in an earlier turn: a
-    /// reply that restates an open check is no new promise. A rollout wait is the standing wait
+    /// Whether `session` still holds a check for later from an earlier turn: a reminder or a
+    /// deferral whose time has not come. A reply that restates it is no new promise. The
+    /// trade: while one is pending, a genuinely new promise of the session is not nudged
+    /// either, since the gist cannot tell the two apart; once its time comes it is the
+    /// Follow-ups page's, and the nudge speaks again. A rollout wait is the standing wait
     /// [`Self::of`] already reads.
     fn held_open(self, ledger: &Ledger, session: &SessionId, now: Instant) -> bool {
         match self {
             Self::Check => {
-                ledger
-                    .reminders()
+                ledger.reminders().iter().any(|reminder| {
+                    reminder.by == *session && reminder.timing(now) == Timing::NotYet
+                }) || ledger
+                    .deferred(now)
                     .iter()
-                    .any(|reminder| reminder.by == *session)
-                    || ledger
-                        .deferred(now)
-                        .iter()
-                        .any(|(_, deferral)| deferral.by == *session)
+                    .any(|(_, deferral)| deferral.by == *session)
             }
             Self::Release => false,
         }
@@ -171,6 +172,18 @@ mod tests {
         }
     }
 
+    /// A reminder of session 1 written at `secs`, due at `due`.
+    fn remind_due(secs: i64, due: i64) -> Entry {
+        act(
+            secs,
+            Act::Remind {
+                id: crate::ledger::ReminderId::FIRST,
+                at: at(due),
+                check: note(),
+            },
+        )
+    }
+
     fn defer(secs: i64) -> Entry {
         defer_until(secs, secs + 3600)
     }
@@ -244,8 +257,9 @@ mod tests {
     /// its row: ignore the gist's `later` (the unclassified and `none` rows nudge); compare
     /// `covers` to the turn's end for equality (the row a few instants before the Stop is
     /// missed, as the transcript's time always is); bound the reply by the prompt instead of
-    /// the earlier stop (the earlier-stop row nudges); drop the upper bound (the later-turn row
-    /// nudges); drop the missing-turn guard; drop the standing-wait check.
+    /// the earlier stop (the earlier-stop row nudges), or include the earlier stop itself (its
+    /// row nudges); drop the upper bound (the later-turn row nudges); drop the missing-turn
+    /// guard; drop the standing-wait check.
     #[test]
     fn a_session_is_nudged_only_for_a_classified_gist_of_the_turn_just_ended() {
         let check = || written(200, Some(Later::Check));
@@ -288,6 +302,12 @@ mod tests {
                 None,
             ),
             (
+                "gist at the earlier stop itself",
+                written(120, Some(Later::Check)),
+                Some(turn()),
+                None,
+            ),
+            (
                 "gist of a later turn",
                 written(250, Some(Later::Check)),
                 Some(turn()),
@@ -307,10 +327,11 @@ mod tests {
     }
 
     /// What registers a check: a remind, a defer or any wait, written by this session during the
-    /// turn (prompt at 100, end at 200), or a remind or defer of this session still open from
-    /// before it. Mutation, each ran red on its row: count any session's act; drop `Wait` from
-    /// the kinds that register a check; invert the match; drop the open-remind or the
-    /// open-defer check, or count a done or reached one.
+    /// turn (prompt at 100, end at 200), or a remind or defer of this session from before it
+    /// whose time has not come. Mutation, each ran red on its row: count any session's act;
+    /// drop `Wait` from the kinds that register a check; invert the match; make the turn's
+    /// window exclusive (the start and end rows nudge); drop the open-remind or the open-defer
+    /// check, or count a done, due or reached one.
     #[test]
     fn a_check_is_registered_by_a_remind_defer_or_wait_of_this_turn() {
         let until = || WaitOn::Until(at(9_999));
@@ -327,8 +348,21 @@ mod tests {
                 vec![wait(50, until()), unwait(60)],
                 Some(Nudge::Check),
             ),
-            ("remind at the turn's end", vec![remind(1, 200)], None),
-            ("remind at the turn's start", vec![remind(1, 100)], None),
+            (
+                "remind at the turn's end, done since",
+                vec![remind(1, 200), remind_done(250)],
+                None,
+            ),
+            (
+                "remind at the turn's start, done since",
+                vec![remind(1, 100), remind_done(250)],
+                None,
+            ),
+            (
+                "a remind from before the turn, due since",
+                vec![remind_due(10, 250)],
+                Some(Nudge::Check),
+            ),
             (
                 "an open remind from before the turn",
                 vec![remind(1, 50)],

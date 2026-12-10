@@ -112,7 +112,9 @@ impl Redacted<String> {
         if count <= max {
             return self.clone();
         }
-        let kept = max.saturating_sub(GAP.chars().count());
+        let Some(kept) = max.checked_sub(GAP.chars().count()) else {
+            return self.prefix(max);
+        };
         // The head takes the smaller half when `kept` is odd.
         let head = kept / 2;
         let tail = kept - head;
@@ -214,11 +216,10 @@ mod tests {
         assert_eq!(shorter.as_str(), format!("{} [reda", "x".repeat(174)));
     }
 
-    /// A pattern that cannot compile would mask every page whole, so this is the one test that
-    /// proves the others exercise the real patterns.
     /// A long text keeps its start and its end around a marker, within `max`; a short one is
-    /// whole. Mutation: keep only the head (the closing line is lost), or skip one character
-    /// too few (the length is over `max`).
+    /// whole, and a `max` with no room for the marker keeps the start. Mutation: keep only the
+    /// head (the closing line is lost), skip one character too few (the length is over
+    /// `max`), or drop the no-room case (the marker alone is longer than 3).
     #[test]
     fn a_cut_keeps_both_ends_of_the_text() {
         let text = format!("start {} I'll re-check after 22:00.", "x".repeat(100));
@@ -226,8 +227,11 @@ mod tests {
         assert_eq!(cut.as_str(), "start xxxxxxxxxxx\n[…]\ncheck after 22:00.");
         assert_eq!(cut.as_str().chars().count(), 40);
         assert_eq!(Redacted::of("short").ends(40).as_str(), "short");
+        assert_eq!(Redacted::of(&text).ends(3).as_str(), "sta");
     }
 
+    /// A pattern that cannot compile would mask every page whole, so this is the one test that
+    /// proves the others exercise the real patterns.
     #[test]
     fn every_pattern_compiles() {
         assert!(Redactor::build().is_ok());
