@@ -13,11 +13,13 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::log::{LogLine, widen};
+use super::log::{EventLog, LogLine, widen};
 use super::{EventsError, HookEventName};
 use crate::config::{Config, ConfigError, DEFAULT_STATE_DIR};
+use crate::gist::Written;
 use crate::jira::resolution::ClosedTickets;
 use crate::ledger::command::{Context, Sessions};
+use crate::ledger::nudge::Nudge;
 use crate::ledger::remind::{self, Moment};
 use crate::ledger::{LEDGER_FILE, store};
 use crate::names::{self, GivenName};
@@ -110,8 +112,14 @@ pub fn run_hook() {
         report(error);
     }
     // The answer reads the gists and the session registry, which only a usable config locates.
-    if let (Ok(config), LogLine::Payload { payload, .. }) = (&config, &line)
-        && let Some(answer) = answer(config, payload)
+    if let (
+        Ok(config),
+        LogLine::Payload {
+            payload,
+            received_at,
+        },
+    ) = (&config, &line)
+        && let Some(answer) = answer(config, payload, *received_at)
     {
         let _ = writeln!(io::stdout(), "{answer}");
     }
@@ -119,7 +127,11 @@ pub fn run_hook() {
 
 /// The answer to a `SessionStart` or `UserPromptSubmit`: the session's title (what it is
 /// about, pinned to its id, see [`session_title`]) and the ledger's reminder as context.
-fn answer(config: &Config, payload: &serde_json::Value) -> Option<serde_json::Value> {
+fn answer(
+    config: &Config,
+    payload: &serde_json::Value,
+    received_at: Instant,
+) -> Option<serde_json::Value> {
     let name = payload.get("hook_event_name")?.as_str()?;
     let moment = match name {
         name if name == HookEventName::SessionStart.as_str() => Moment::Start,
@@ -129,10 +141,10 @@ fn answer(config: &Config, payload: &serde_json::Value) -> Option<serde_json::Va
     let session = SessionId::parse(payload.get("session_id")?.as_str()?).ok()?;
     let now = Instant::now();
     let gists = crate::gist::store::Store::load(&config.paths.state_dir, now);
-    let gist = gists
+    let written = gists
         .get(&session)
-        .and_then(crate::gist::store::Entry::written)
-        .map(|written| written.gist.text.as_str().to_owned());
+        .and_then(crate::gist::store::Entry::written);
+    let gist = written.map(|written| written.gist.text.as_str().to_owned());
     let cwd = payload
         .get("cwd")
         .and_then(serde_json::Value::as_str)
@@ -148,7 +160,7 @@ fn answer(config: &Config, payload: &serde_json::Value) -> Option<serde_json::Va
         hook_specific_output: Specific {
             hook_event_name: name,
             session_title: title,
-            additional_context: reminder(config, moment, &session, now),
+            additional_context: reminder(config, moment, &session, now, received_at, written),
         },
     })
     .ok()
@@ -206,8 +218,16 @@ struct Specific<'a> {
 }
 
 /// The ledger's reminder for `session` at this moment; nothing when the ledger has nothing for
-/// it or cannot be read.
-fn reminder(config: &Config, moment: Moment, session: &SessionId, now: Instant) -> Option<String> {
+/// it or cannot be read. A prompt, logged at `prompt_at`, also gets the nudge its session's
+/// last reply earned, judged by `written`, the latest gist stored for the session.
+fn reminder(
+    config: &Config,
+    moment: Moment,
+    session: &SessionId,
+    now: Instant,
+    prompt_at: Instant,
+    written: Option<&Written>,
+) -> Option<String> {
     let loaded = match store::read(&config.paths.state_dir.join(LEDGER_FILE)) {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -227,7 +247,24 @@ fn reminder(config: &Config, moment: Moment, session: &SessionId, now: Instant) 
         now,
         zone: &zone,
     };
-    remind::text(moment, &ledger, session, &context)
+    let nudge = match moment {
+        Moment::Start => None,
+        Moment::Prompt => Nudge::of(
+            &ledger,
+            session,
+            written,
+            || {
+                let log = EventLog::open(config.paths.state_dir.join(LOG_FILE));
+                log.latest_turn_before(session, prompt_at)
+                    .unwrap_or_else(|error| {
+                        report(error);
+                        None
+                    })
+            },
+            now,
+        ),
+    };
+    remind::text(moment, &ledger, session, &context, nudge)
 }
 
 /// One line on stderr. A failure to write it has nowhere further to go.
@@ -552,7 +589,7 @@ mod tests {
         let payload = serde_json::json!({"hook_event_name": "UserPromptSubmit",
             "session_id": session.as_str(), "cwd": "/home/dev/proj"});
         let title = || {
-            answer(&config, &payload).unwrap()["hookSpecificOutput"]["sessionTitle"]
+            answer(&config, &payload, at(NOW)).unwrap()["hookSpecificOutput"]["sessionTitle"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -606,7 +643,7 @@ mod tests {
         )
         .unwrap();
         let now = at(NOW);
-        let standing = reminder(&config, Moment::Prompt, &session, now).unwrap();
+        let standing = reminder(&config, Moment::Prompt, &session, now, now, None).unwrap();
         assert!(standing.contains("waiting until"), "{standing}");
 
         let mut closed = ClosedTickets::default();
@@ -619,7 +656,93 @@ mod tests {
             }),
         );
         closed.save(&state).unwrap();
-        let over = reminder(&config, Moment::Prompt, &session, now).unwrap();
+        let over = reminder(&config, Moment::Prompt, &session, now, now, None).unwrap();
         assert!(over.contains("is over: ABC-7 closed (Done)"), "{over}");
+    }
+
+    /// A prompt is nudged to register what its session's last reply promised for later, from the
+    /// gist stored for that turn and the event log; not when the session registered it in the
+    /// turn, nor at a start, nor when the log cannot be read (the prompt is then not failed).
+    /// Mutation, each ran red on its step: skip the nudge in `reminder`; pass `now` instead of the
+    /// prompt's own time as `prompt_at` (the log's current prompt ends the turn early); nudge at
+    /// `Moment::Start`; turn a log read error into a failure.
+    #[test]
+    fn a_prompt_after_a_promise_made_in_words_is_nudged_to_register_it() {
+        use crate::gist::store::{Entry, Store};
+        use crate::ledger::nudge::Nudge;
+        let dir = Scratch::new("hook-nudge");
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let session = SessionId::parse("00000000-0000-4000-8000-000000000003").unwrap();
+        let hook_line = |time: &str, event: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({"received_at": time, "payload": {
+                    "hook_event_name": event, "session_id": session.as_str(), "prompt": "p"}})
+            )
+        };
+        let log = state.join(LOG_FILE);
+        let events = [
+            hook_line("2026-11-10T10:00:00Z", "UserPromptSubmit"),
+            hook_line("2026-11-10T10:00:30Z", "Stop"),
+            hook_line("2026-11-10T10:05:00Z", "UserPromptSubmit"),
+        ];
+        std::fs::write(&log, events.concat()).unwrap();
+        let gists = serde_json::json!({"sessions": {session.as_str(): {
+            "covers": "2026-11-10T10:00:30Z", "at": "2026-11-10T10:00:40Z",
+            "gist": "g", "ask": "nothing", "later": "check"}}});
+        std::fs::write(state.join(crate::gist::store::FILE), gists.to_string()).unwrap();
+        let config = Config::parse(
+            &format!(
+                "[paths]\nstate_dir = \"{}\"\nclaude_dir = \"{}\"\n",
+                state.display(),
+                dir.join("claude").display()
+            ),
+            Path::new("/cfg.toml"),
+            Path::new("/home/dev"),
+        )
+        .unwrap();
+        let now = at("2026-11-10T10:05:01Z");
+        let prompt_at = at("2026-11-10T10:05:00Z");
+        let stored = Store::load(&state, now);
+        let written = stored.get(&session).and_then(Entry::written);
+        let said = |moment, prompt_at| reminder(&config, moment, &session, now, prompt_at, written);
+
+        assert_eq!(
+            said(Moment::Prompt, prompt_at).as_deref(),
+            Some(Nudge::Check.words())
+        );
+        let payload = serde_json::json!({"hook_event_name": "UserPromptSubmit",
+            "session_id": session.as_str(), "cwd": "/home/dev/proj"});
+        assert_eq!(
+            answer(&config, &payload, prompt_at).unwrap()["hookSpecificOutput"]["additionalContext"],
+            Nudge::Check.words(),
+            "the hook answers with the nudge, judged at the prompt's own time"
+        );
+        assert!(
+            !said(Moment::Start, prompt_at)
+                .unwrap()
+                .contains("registered nothing"),
+            "a start is not nudged"
+        );
+        assert_eq!(
+            said(Moment::Prompt, now),
+            None,
+            "the answered prompt must not count"
+        );
+
+        let registered = serde_json::json!({"at": "2026-11-10T10:00:20Z",
+            "session": session.as_str(),
+            "act": {"remind": {"id": "r1", "at": "2026-11-10T14:00:00Z", "check": "the job"}}});
+        std::fs::write(state.join(LEDGER_FILE), format!("{registered}\n")).unwrap();
+        assert_eq!(said(Moment::Prompt, prompt_at), None);
+
+        std::fs::remove_file(state.join(LEDGER_FILE)).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(
+            said(Moment::Prompt, prompt_at),
+            None,
+            "an unreadable log says nothing"
+        );
     }
 }

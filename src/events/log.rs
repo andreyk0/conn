@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::RawEvent;
 use super::hook::PAYLOAD_BYTES_MAX;
-use crate::types::Instant;
+use super::parse::parse;
+use super::{HookEvent, RawEvent};
+use crate::types::{Instant, SessionId};
 use crate::util::fs::{NonRegular, OpenRegularError, open_regular};
 
 /// The longest line a reader accepts.
@@ -21,6 +22,11 @@ use crate::util::fs::{NonRegular, OpenRegularError, open_regular};
 /// `unparsed` form can turn one stdin byte into a six-byte `\u00XX` escape, so the bound is
 /// six times the cap plus room for the keys and the timestamp.
 const LINE_BYTES_MAX: u64 = 6 * PAYLOAD_BYTES_MAX + 64 * 1024;
+
+/// The newest part of the log that [`EventLog::latest_turn_before`] reads. The log has grown by
+/// about half a megabyte a day of busy use, so this reaches back a couple of weeks; a turn
+/// that ended before it is not found, which the caller treats as "cannot tell".
+const TAIL_BYTES_MAX: u64 = 8 * 1024 * 1024;
 
 /// One line as `conn hook` writes it; the keys select the variant.
 #[derive(Debug, Serialize, Deserialize)]
@@ -118,6 +124,21 @@ impl EventLog {
         LogLines::open(&self.path, 0, PartialLine::Report, LINE_BYTES_MAX)
     }
 
+    /// The latest turn of `session` that ended before `before` and that no later prompt
+    /// followed, or `None` when the log's tail holds no such turn with both its prompt and its
+    /// end: the session's first turn after a start the hook did not see, or one too long ago.
+    ///
+    /// Reads the newest [`TAIL_BYTES_MAX`] bytes only, so the hook stays fast however long the
+    /// log has grown; a line that is not this session's event is skipped unparsed.
+    pub fn latest_turn_before(
+        &self,
+        session: &SessionId,
+        before: Instant,
+    ) -> Result<Option<Turn>, LogLineError> {
+        let tail = read_tail(&self.path, TAIL_BYTES_MAX)?;
+        Ok(latest_turn(&tail, session, before))
+    }
+
     /// The complete lines from `offset` on. Start at 0, then pass each `next_offset` back.
     pub fn read_from(&self, offset: u64) -> ReadBatch {
         let mut lines = LogLines::open(&self.path, offset, PartialLine::Defer, LINE_BYTES_MAX);
@@ -126,6 +147,22 @@ impl EventLog {
             events,
             next_offset: lines.offset,
         }
+    }
+}
+
+/// One finished turn of a session: the prompt that began it and the Stop that ended it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    pub began: Instant,
+    pub ended: Instant,
+}
+
+impl Turn {
+    /// Whether `at` falls within the turn, its prompt and its Stop included. A card's turn end
+    /// is the transcript's time for the last message, a few milliseconds before the Stop hook
+    /// is received, so it is matched to a turn by this, never by equality with `ended`.
+    pub fn holds(&self, at: Instant) -> bool {
+        (self.began..=self.ended).contains(&at)
     }
 }
 
@@ -256,6 +293,84 @@ fn open_at(path: &Path, offset: u64) -> Result<BufReader<File>, LogLineError> {
     }
     file.seek(SeekFrom::Start(offset)).map_err(unreadable)?;
     Ok(BufReader::new(file))
+}
+
+/// The last `max` bytes of the file, from the start of a line.
+fn read_tail(path: &Path, max: u64) -> Result<Vec<u8>, LogLineError> {
+    let unreadable = |source| LogLineError::Unreadable {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut file =
+        open_regular(OpenOptions::new().read(true), path).map_err(|error| match error {
+            OpenRegularError::Io(source) => unreadable(source),
+            OpenRegularError::NotRegular(kind) => LogLineError::NotRegular {
+                path: path.to_path_buf(),
+                kind,
+            },
+        })?;
+    let len = file.metadata().map_err(unreadable)?.len();
+    let start = len.saturating_sub(max);
+    file.seek(SeekFrom::Start(start)).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes).map_err(unreadable)?;
+    if start > 0 {
+        // The read began inside a line: drop it.
+        let first_line = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |at| at + 1);
+        bytes.drain(..first_line);
+    }
+    Ok(bytes)
+}
+
+/// The fold behind [`EventLog::latest_turn_before`], over the log's `bytes`.
+fn latest_turn(bytes: &[u8], session: &SessionId, before: Instant) -> Option<Turn> {
+    let needle = session.as_str().as_bytes();
+    let mut prompt = None;
+    let mut turn = None;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        if !line.windows(needle.len()).any(|window| window == needle) {
+            continue;
+        }
+        // A line that is not an event of this session leaves the answer as it is: at worst
+        // a nudge is missed.
+        let Ok(LogLine::Payload {
+            received_at,
+            payload,
+        }) = serde_json::from_slice(line)
+        else {
+            continue;
+        };
+        if received_at >= before {
+            continue;
+        }
+        match parse(&RawEvent {
+            received_at,
+            payload,
+        }) {
+            Ok(HookEvent::UserPromptSubmit {
+                session: of, at, ..
+            }) if of == *session => {
+                prompt = Some(at);
+                turn = None;
+            }
+            Ok(HookEvent::Stop {
+                session: of, at, ..
+            }) if of == *session => {
+                turn = prompt.map(|began| Turn { began, ended: at });
+            }
+            Ok(
+                HookEvent::SessionStart { .. }
+                | HookEvent::UserPromptSubmit { .. }
+                | HookEvent::Stop { .. }
+                | HookEvent::Unrecognised { .. },
+            )
+            | Err(_) => {}
+        }
+    }
+    turn
 }
 
 fn decode(line: &[u8], offset: u64) -> Result<RawEvent, LogLineError> {
@@ -458,6 +573,150 @@ mod tests {
                 kind: NonRegular::Fifo,
                 ..
             })]
+        ));
+    }
+
+    const ME: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const OTHER: &str = "0a1b2c3d-4e5f-4a6b-8c7d-000000000002";
+
+    /// A hook line of `session` at 12:00:`sec`.
+    fn hook(sec: u32, session: &str, event: &str) -> String {
+        format!(
+            r#"{{"received_at":"2026-10-28T12:00:{sec:02}Z","payload":{{"hook_event_name":"{event}","session_id":"{session}","prompt":"p"}}}}"#
+        )
+    }
+
+    fn turn_in(lines: &[String], before_sec: u32) -> Option<Turn> {
+        let mut text = lines.join("\n");
+        text.push('\n');
+        latest_turn(
+            text.as_bytes(),
+            &SessionId::parse(ME).unwrap(),
+            at(&format!("2026-10-28T12:00:{before_sec:02}Z")),
+        )
+    }
+
+    fn turn(began: u32, ended: u32) -> Turn {
+        Turn {
+            began: at(&format!("2026-10-28T12:00:{began:02}Z")),
+            ended: at(&format!("2026-10-28T12:00:{ended:02}Z")),
+        }
+    }
+
+    /// The latest turn is the prompt before the latest Stop, found among other sessions' lines,
+    /// and only when nothing of the session came after that Stop but the prompt being answered.
+    /// Mutation, each ran red on its row: take the first Stop (the two-turns row), keep the first Stop of a continued turn, keep the turn
+    /// across a later prompt (the unanswered-prompt row), count events at or after `before`
+    /// (the answered-prompt row ends the turn early), match another session's events (the other
+    /// row, and the quoting row once the prefilter is the only check), keep a Stop with no prompt before it (the no-prompt row), read a prompt as the
+    /// turn's start after its Stop.
+    #[test]
+    fn the_latest_turn_is_the_prompt_and_stop_just_before_this_prompt() {
+        let me = |sec, event| hook(sec, ME, event);
+        let other = |sec, event| hook(sec, OTHER, event);
+        for (row, lines, before, expected) in [
+            (
+                "one turn, the prompt being answered logged",
+                vec![
+                    me(1, "UserPromptSubmit"),
+                    me(5, "Stop"),
+                    me(9, "UserPromptSubmit"),
+                ],
+                9,
+                Some(turn(1, 5)),
+            ),
+            (
+                "two turns",
+                vec![
+                    me(1, "UserPromptSubmit"),
+                    me(5, "Stop"),
+                    me(6, "UserPromptSubmit"),
+                    me(8, "Stop"),
+                    me(9, "UserPromptSubmit"),
+                ],
+                9,
+                Some(turn(6, 8)),
+            ),
+            (
+                "another session between",
+                vec![
+                    me(1, "UserPromptSubmit"),
+                    other(2, "UserPromptSubmit"),
+                    other(3, "Stop"),
+                    me(5, "Stop"),
+                    other(6, "UserPromptSubmit"),
+                ],
+                9,
+                Some(turn(1, 5)),
+            ),
+            (
+                "a Stop with no prompt before it",
+                vec![me(5, "Stop")],
+                9,
+                None,
+            ),
+            (
+                "a prompt after the Stop that has not ended",
+                vec![
+                    me(1, "UserPromptSubmit"),
+                    me(5, "Stop"),
+                    me(6, "UserPromptSubmit"),
+                ],
+                9,
+                None,
+            ),
+            (
+                "a Stop after the prompt being answered",
+                vec![me(1, "UserPromptSubmit"), me(5, "Stop"), me(9, "Stop")],
+                9,
+                Some(turn(1, 5)),
+            ),
+            (
+                "a second Stop after the prompt (a continued turn)",
+                vec![me(1, "UserPromptSubmit"), me(5, "Stop"), me(7, "Stop")],
+                9,
+                Some(turn(1, 7)),
+            ),
+            (
+                "another session's prompt quoting this id",
+                vec![
+                    me(1, "UserPromptSubmit"),
+                    me(5, "Stop"),
+                    hook(6, OTHER, "UserPromptSubmit").replace(r#""p""#, &format!(r#""see {ME}""#)),
+                ],
+                9,
+                Some(turn(1, 5)),
+            ),
+            ("nothing logged", vec![other(1, "Stop")], 9, None),
+            (
+                "a line that is not an event",
+                vec![
+                    me(1, "UserPromptSubmit"),
+                    format!("not json {ME}"),
+                    me(5, "Stop"),
+                ],
+                9,
+                Some(turn(1, 5)),
+            ),
+        ] {
+            assert_eq!(turn_in(&lines, before), expected, "{row}");
+        }
+    }
+
+    /// The tail read starts at a line: a file longer than the window loses its partial first
+    /// line and keeps the rest; a shorter one is read whole; a missing log is unreadable.
+    /// Mutation: keep the partial first line (it is the first element), or drop the
+    /// `start > 0` guard (a window that is the whole file loses its first line).
+    #[test]
+    fn the_tail_starts_at_a_line_and_a_missing_log_is_unreadable() {
+        let dir = Scratch::new("tail");
+        let path = dir.join("events.jsonl");
+        std::fs::write(&path, "aaaa\nbbbb\ncccc\n").unwrap();
+        assert_eq!(read_tail(&path, 7).unwrap(), b"cccc\n");
+        assert_eq!(read_tail(&path, 100).unwrap(), b"aaaa\nbbbb\ncccc\n");
+        assert!(matches!(
+            read_tail(&dir.join("absent"), 100),
+            Err(LogLineError::Unreadable { .. })
         ));
     }
 }

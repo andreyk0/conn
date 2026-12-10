@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 
 use super::Ledger;
 use super::command::{Context, wait_state_words};
+use super::nudge::Nudge;
 use crate::types::SessionId;
 
 /// When the hook speaks.
@@ -55,12 +56,14 @@ with the answer itself, never with a note that you pinned it, since the card the
 shows only your last message. The user finds the pin on this session's page after the terminal \
 has scrolled past it. Pin answers only, never status or progress.";
 
-/// The text for `session` at this moment, or nothing to say.
+/// The text for `session` at this moment, or nothing to say. `nudge` is what its last reply
+/// left unregistered, if the hook found one; only a prompt has one.
 pub fn text(
     moment: Moment,
     ledger: &Ledger,
     session: &SessionId,
     context: &Context<'_>,
+    nudge: Option<Nudge>,
 ) -> Option<String> {
     let mut out = String::new();
     if moment == Moment::Start {
@@ -85,6 +88,9 @@ pub fn text(
                  --clear` or a new `conn wait`."
             );
         }
+    }
+    if let Some(nudge) = nudge {
+        let _ = write!(out, "\n{}", nudge.words());
     }
     let out = out.trim_start().to_owned();
     (!out.is_empty()).then_some(out)

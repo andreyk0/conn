@@ -13,6 +13,7 @@
 pub mod command;
 pub mod fold;
 pub mod guard;
+pub mod nudge;
 pub mod remind;
 pub mod shared;
 pub mod store;

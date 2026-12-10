@@ -643,7 +643,7 @@ fn the_hook_tells_a_session_what_it_owns_and_when_its_wait_is_over() {
             now: at(minute),
             zone: &world.zone,
         };
-        text(moment, &world.ledger, &sid(1), &context)
+        text(moment, &world.ledger, &sid(1), &context, None)
     };
     let start = say(&world, Moment::Start, 1).unwrap();
     assert!(

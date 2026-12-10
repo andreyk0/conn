@@ -129,6 +129,21 @@ prose), so the sessions declare it, in `ledger.jsonl`:
   which is how a waiting session learns its rollout landed without anyone relaying it. `Stop`
   gets nothing.
 
+- **The nudge.** A prompt also gets one paragraph when the session's last reply promised
+  something for later and the session registered nothing for it: `conn remind` for a check
+  at a later time, `conn wait rollout:<name>` for a next step that waits on a release. The
+  gist's `later` says which (see *A card's gist*); the hook only reads the stored gist, so
+  it costs no model call. It nudges when the gist is `Written` and classified `check` or
+  `release`; its `covers` is the end of the session's latest turn before this prompt, which
+  the hook finds in the tail of the event log (the newest 8 MiB, the one place a turn's
+  start and end are both recorded); the session wrote no act of the matching kind between
+  that turn's prompt and its end (check: `remind`, `defer` or any `wait`; release: a
+  rollout `wait` or `rollout start`); and it has no standing wait, which the hook already
+  speaks about. A gist stored before `later` existed is unclassified and never nudges; a gist
+  of an earlier turn never nudges; and only the first prompt after a turn end can, since a
+  later prompt has a later turn in front of it. Anything the hook cannot read (the gists, the
+  ledger, the log) means no nudge, and never a failed prompt.
+
 - **Collisions.** What sessions declare is compared with what their transcripts say they did.
   Each successful Jira comment, transition, edit or worklog, and each Slack post, is read from
   the transcript's tool calls (a refused or failed call is not a write). Over the last week, a
@@ -268,6 +283,14 @@ while a page was viewed in the last hour, two at a time; a failed run is tried a
 minutes, and the card shows the failure beside the earlier gist, if any. The gist is redacted,
 escaped and cut to 200 characters; the run has no tools, so the text it reads can only change
 what it writes.
+
+The run also classifies **what the reply leaves for later**, `later`: `check` (something will
+be checked or done at a later time or after a scheduled event), `release` (the next step waits
+on a release, rollout or deploy someone else runs, the user included) or `none` (anything else,
+in particular a next step that is the user's own answer, review, merge, apply or approval,
+whose prompt brings the session back). The model must answer it: an answer without it is
+refused like any other malformed one. A gist stored before it was asked carries no `later`, is
+unclassified, and is not rewritten as `none`; the hook's nudge reads it (see *Reminders*).
 
 ## Replying from a card
 

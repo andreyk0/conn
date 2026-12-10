@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
-use super::{Ask, Gist, GistError, Input};
+use super::{Ask, Gist, GistError, Input, Later};
 use crate::model::SourceState;
 use crate::types::{Instant, SessionId};
 use crate::util::fs::write_private;
@@ -100,6 +100,10 @@ struct WireGist {
     at: Instant,
     gist: String,
     ask: Ask,
+    /// Absent from lines written before the model was asked: not classified, which is not
+    /// the same as `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    later: Option<Later>,
 }
 
 impl Store {
@@ -224,6 +228,7 @@ impl Store {
                                 at: written.at,
                                 gist: written.gist.text.as_str().to_owned(),
                                 ask: written.gist.ask,
+                                later: written.gist.later,
                             },
                         )
                     })
@@ -255,6 +260,7 @@ fn read(path: &Path) -> Result<HashMap<SessionId, Entry>, String> {
                 gist: Gist {
                     text: Redacted::of(&wire.gist),
                     ask: wire.ask,
+                    later: wire.later,
                 },
             };
             (id, Entry::Written(written))
@@ -285,6 +291,7 @@ mod tests {
         Gist {
             text: Redacted::of(text),
             ask: Ask::Decide,
+            later: None,
         }
     }
 
@@ -387,5 +394,50 @@ mod tests {
         store.viewed(at(100));
         assert!(store.is_watched(at(100 + 3_600)));
         assert!(!store.is_watched(at(100 + 3_601)));
+    }
+
+    /// A line stored before `later` was asked loads as not classified, never as `none`; one
+    /// with it keeps it, and a gist without it is written without the key.
+    /// Mutation: default a missing `later` to `Some(Later::Nothing)` (the old line reads
+    /// `none`), drop `later` from `save` (the classified row loses it), or write `null` for an
+    /// absent one (the file's old-reader shape changes).
+    #[test]
+    fn a_gist_stored_without_later_is_not_classified() {
+        let dir = Scratch::new("later");
+        let line = |later: &str| {
+            format!(
+                r#"{{"sessions":{{"{}":{{"covers":"2026-12-01T10:00:00Z","at":"2026-12-01T10:00:05Z","gist":"g","ask":"act"{later}}}}}}}"#,
+                id(1)
+            )
+        };
+        let later_of = |dir: &Scratch| {
+            Store::load(dir, at(0))
+                .get(&id(1))
+                .and_then(Entry::written)
+                .map(|written| written.gist.later)
+        };
+        std::fs::write(dir.join(FILE), line("")).unwrap();
+        assert_eq!(later_of(&dir), Some(None));
+        std::fs::write(dir.join(FILE), line(r#","later":"release""#)).unwrap();
+        assert_eq!(later_of(&dir), Some(Some(Later::Release)));
+
+        let mut store = Store::load(&dir, at(0));
+        store.record(&input(1, 10), Ok(gist("unclassified")), at(11));
+        assert!(
+            !std::fs::read_to_string(dir.join(FILE))
+                .unwrap()
+                .contains("later")
+        );
+        let classified = Gist {
+            later: Some(Later::Check),
+            ..gist("classified")
+        };
+        store.record(&input(1, 20), Ok(classified), at(21));
+        assert!(
+            std::fs::read_to_string(dir.join(FILE))
+                .unwrap()
+                .contains(r#""later": "check""#)
+        );
+        assert_eq!(later_of(&dir), Some(Some(Later::Check)));
     }
 }

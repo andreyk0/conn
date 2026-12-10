@@ -1040,6 +1040,7 @@ async fn a_card_shows_its_gist_and_whom_it_waits_on() {
     let gist = |text: &str| Gist {
         text: Redacted::of(text),
         ask: Ask::Others,
+        later: None,
     };
     let failure = || GistError::Empty;
     for entry in &mut model.cards {

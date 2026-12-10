@@ -27,7 +27,7 @@ use crate::util::path::NonUtf8Path;
 
 pub use fold::{PromptEvent, SessionEvents, StopEvent, fold, fold_into};
 pub use hook::{LOG_FILE, run_hook};
-pub use log::{EventLog, LogLineError, ReadBatch};
+pub use log::{EventLog, LogLineError, ReadBatch, Turn};
 
 /// One line of the log: a hook payload exactly as Claude Code sent it, plus when it arrived.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
