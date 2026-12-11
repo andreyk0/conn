@@ -3,9 +3,11 @@
 //!
 //! A request is a pull request some message in the last [`LOOKBACK_DAYS`] links, open, written
 //! by someone else, and not yet approved by the user at its current commit. Its message is
-//! the newest one linking it. One read of the queue is a run per channel through the Slack
-//! connector (see [`headless`]) and a `gh pr view` per pull request; a channel or a pull
-//! request that cannot be read is a [`Problem`] beside what could, never a silent gap.
+//! the newest one linking it, at the top of a channel or among the first replies of a thread
+//! there. One read of the queue is a run per channel through the Slack connector (see
+//! [`headless`]), a run per thread that is new or has new replies since the last read, and a
+//! `gh pr view` per pull request; a channel, a thread or a pull request that cannot be read is
+//! a [`Problem`] beside what could, never a silent gap.
 
 pub mod classify;
 pub mod github;
@@ -14,7 +16,7 @@ pub mod journal;
 pub mod slack;
 pub mod watch;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::gh::{GhError, PullRequestRef};
 use crate::links::{Extractor, LinkContext};
@@ -22,7 +24,7 @@ use crate::types::{Instant, Link};
 use crate::util::runner::CommandRunner;
 use github::{CommitSha, PrFacts};
 use headless::HeadlessError;
-use slack::{ChannelId, Message};
+use slack::{ChannelId, Message, ThreadCache, ThreadParent};
 
 /// How far back a message still asks. Review requests are immediate: one older than this has
 /// been answered, given to someone else, or asked again, and the new ask is a new message.
@@ -54,6 +56,10 @@ pub enum Problem {
         channel: ChannelId,
         error: HeadlessError,
     },
+    Thread {
+        thread: ThreadParent,
+        error: HeadlessError,
+    },
     PullRequest {
         pr: PullRequestRef,
         error: GhError,
@@ -64,6 +70,12 @@ impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Channel { channel, error } => write!(f, "Slack channel {channel}: {error}"),
+            Self::Thread { thread, error } => write!(
+                f,
+                "Slack thread {} in {}: {error}",
+                thread.ts(),
+                thread.channel()
+            ),
             Self::PullRequest { pr, error } => write!(f, "{pr}: {error}"),
         }
     }
@@ -85,24 +97,45 @@ pub struct Queue {
 #[error("cannot tell who is signed in to gh: {0}")]
 pub struct NoLogin(pub GhError);
 
-/// Reads every channel, then asks GitHub about each pull request they link.
+/// Reads every channel and the first replies of each thread in it, then asks GitHub about
+/// each pull request they link. `threads` holds the replies read before, across reads.
 pub async fn read_queue(
     runner: &dyn CommandRunner,
     config: &ReviewsConfig,
     extractor: &Extractor,
+    threads: &mut ThreadCache,
     now: Instant,
 ) -> Result<Queue, NoLogin> {
     let me = github::login(runner).await.map_err(NoLogin)?;
     let mut problems = Vec::new();
     let mut messages = Vec::new();
+    let mut parents = Vec::new();
+    let mut read_channels = HashSet::new();
     for channel in &config.channels {
         match slack::read_channel(runner, channel, lookback_start(now)).await {
-            Ok(read) => messages.extend(read),
+            Ok(read) => {
+                messages.extend(read.messages);
+                parents.extend(read.parents);
+                read_channels.insert(channel.clone());
+            }
             Err(error) => problems.push(Problem::Channel {
                 channel: channel.clone(),
                 error,
             }),
         }
+    }
+    let thread_read = threads.read(runner, &parents, &read_channels).await;
+    messages.extend(thread_read.replies);
+    problems.extend(
+        thread_read
+            .failed
+            .into_iter()
+            .map(|(thread, error)| Problem::Thread { thread, error }),
+    );
+    // Not a problem: the next read, minutes away, reads them, and a health page saying the
+    // review source failed would be wrong.
+    for thread in &thread_read.deferred {
+        tracing::warn!(channel = %thread.channel(), ts = %thread.ts(), "a Slack thread is left for the next read of the review queue");
     }
     let mut requests = Vec::new();
     for (pr, message) in newest_per_pull_request(messages, extractor, now) {
@@ -169,7 +202,7 @@ pub fn newest_per_pull_request(
     let since = lookback_start(now).as_second();
     let mut newest: HashMap<PullRequestRef, Message> = HashMap::new();
     for message in messages {
-        if seconds_of(&message.ts).is_none_or(|at| at < since) {
+        if message.ts.seconds() < since {
             continue;
         }
         let prs: Vec<PullRequestRef> = extractor
@@ -180,9 +213,7 @@ pub fn newest_per_pull_request(
             .filter_map(|found| PullRequestRef::try_from(&found.link).ok())
             .collect();
         for pr in prs {
-            let newer = newest
-                .get(&pr)
-                .is_none_or(|held| ts_key(&held.ts) < ts_key(&message.ts));
+            let newer = newest.get(&pr).is_none_or(|held| held.ts < message.ts);
             if newer {
                 newest.insert(pr, message.clone());
             }
@@ -190,8 +221,7 @@ pub fn newest_per_pull_request(
     }
     let mut ordered: Vec<(PullRequestRef, Message)> = newest.into_iter().collect();
     ordered.sort_by(|(a_pr, a), (b_pr, b)| {
-        ts_key(&b.ts)
-            .cmp(&ts_key(&a.ts))
+        b.ts.cmp(&a.ts)
             .then_with(|| a_pr.to_string().cmp(&b_pr.to_string()))
     });
     ordered.truncate(REQUESTS_MAX);
@@ -202,22 +232,6 @@ pub fn newest_per_pull_request(
 fn lookback_start(now: Instant) -> Instant {
     now.saturating_sub(jiff::SignedDuration::from_hours(LOOKBACK_DAYS * 24))
         .unwrap_or(Instant::MIN)
-}
-
-/// When a message was posted, from its Slack timestamp.
-pub fn posted_at(ts: &str) -> Option<Instant> {
-    let (seconds, micros) = ts_key(ts)?;
-    Instant::new(seconds, i32::try_from(micros.saturating_mul(1000)).ok()?).ok()
-}
-
-fn seconds_of(ts: &str) -> Option<i64> {
-    ts_key(ts).map(|(seconds, _)| seconds)
-}
-
-/// A Slack timestamp as numbers, so `9.000001` sorts before `10.000000`.
-fn ts_key(ts: &str) -> Option<(i64, i64)> {
-    let (seconds, micros) = ts.split_once('.')?;
-    Some((seconds.parse().ok()?, micros.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -240,7 +254,7 @@ mod tests {
     fn message(ts: &str, text: &str) -> Message {
         Message {
             channel: ChannelId::parse("D0ABC123").unwrap(),
-            ts: ts.to_owned(),
+            ts: slack::SlackTs::parse(ts).unwrap(),
             author: "Ada".to_owned(),
             author_id: "U1".to_owned(),
             text: text.to_owned(),
@@ -309,6 +323,7 @@ mod tests {
             &crate::util::runner::TokioRunner,
             &reviews,
             &extractor,
+            &mut ThreadCache::default(),
             Instant::now(),
         )
         .await
@@ -351,6 +366,50 @@ mod tests {
             stdout: stdout.to_vec(),
             stderr: String::new(),
         }
+    }
+
+    /// A pull request asked for only in a thread reply is a request, asked by the reply.
+    /// Mutation: leave the thread parents unread (red, no request); drop the replies from the
+    /// messages (red, no request).
+    #[tokio::test]
+    async fn a_request_asked_in_a_thread_is_read() {
+        let channel = "Channel: #team (C0ABC123)\n\n\
+            === Message from Ada (U0AAA111) at t === \nMessage TS: 1793299000.000001\n\
+            > can someone help with access?\n> Thread: 1 replies (latest: t)\n";
+        let thread = "Channel: #team (C0ABC123)\n\n--- Reply 1 of 1 ---\n\
+            From: Bo (U0BBB222)\nTime: t\nMessage TS: 1793299500.000001\n\
+            > here: [the PR](<https://github.com/example-org/infra/pull/4242>)\n";
+        let answer = |dump: &str| {
+            serde_json::json!({"messages": dump, "pagination_info": "none"}).to_string()
+        };
+        let runner = crate::util::runner::FakeRunner::new([
+            Ok(printed(b"ada\n")),
+            Ok(headless::answered_run(slack::READ_TOOL, &answer(channel))),
+            Ok(headless::answered_run(slack::THREAD_TOOL, &answer(thread))),
+            Ok(printed(&view("OPEN", SHOWN))),
+        ]);
+        let config = ReviewsConfig {
+            channels: vec![ChannelId::parse("C0ABC123").unwrap()],
+        };
+        let queue = read_queue(
+            &runner,
+            &config,
+            &extractor(),
+            &mut ThreadCache::default(),
+            Instant::from_second(NOW).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(queue.problems, []);
+        let asked: Vec<(String, &str)> = queue
+            .requests
+            .iter()
+            .map(|r| (r.pr.to_string(), r.message.ts.as_str()))
+            .collect();
+        assert_eq!(
+            asked,
+            [("example-org/infra#4242".to_owned(), "1793299500.000001")]
+        );
     }
 
     const SHOWN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -396,14 +455,5 @@ mod tests {
             1,
             "no approval of a merged pull request"
         );
-    }
-
-    #[test]
-    fn a_slack_timestamp_is_a_time() {
-        assert_eq!(
-            posted_at("1793290000.000100").map(|at| at.to_string()),
-            Some("2026-10-29T16:06:40.0001Z".to_owned())
-        );
-        assert_eq!(posted_at("nope"), None);
     }
 }

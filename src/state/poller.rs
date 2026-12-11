@@ -50,7 +50,7 @@ use crate::pam::{Pam, RequestError};
 use crate::reviews::classify::Verdict;
 use crate::reviews::github::CommitSha;
 use crate::reviews::journal::{Entry as JournalEntry, Journal, JournalError};
-use crate::reviews::slack::{self, ChannelId};
+use crate::reviews::slack::{self, ChannelId, SlackTs, ThreadCache};
 use crate::reviews::watch::Watch;
 use crate::reviews::{self, ApproveError, ReviewsConfig, classify, read_queue};
 use crate::saves::system::SystemState;
@@ -440,7 +440,7 @@ impl Handle {
             author: request.facts.author.clone(),
             requester: request.message.author.clone(),
             channel: request.message.channel.as_str().to_owned(),
-            ts: request.message.ts.clone(),
+            ts: request.message.ts.as_str().to_owned(),
             verdict,
             flags,
         });
@@ -490,6 +490,7 @@ impl Handle {
         };
         let (channel, ts) = message.ok_or_else(not_approved)?;
         let channel = ChannelId::parse(&channel).map_err(|_| not_approved())?;
+        let ts = SlackTs::parse(&ts).map_err(|_| not_approved())?;
         self.react(runner, pr.to_owned(), head.to_owned(), channel, ts);
         Ok(())
     }
@@ -501,7 +502,7 @@ impl Handle {
         pr: String,
         head: String,
         channel: ChannelId,
-        ts: String,
+        ts: SlackTs,
     ) {
         let shared = Arc::clone(&self.shared);
         drop(tokio::spawn(async move {
@@ -1601,6 +1602,8 @@ async fn read_reviews(shared: Arc<Shared>, runner: Arc<dyn CommandRunner>) {
     };
     let mut ticker = tokio::time::interval(REVIEWS_CHECK_EVERY);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // Owned by this loop alone, as the reads are one at a time.
+    let mut threads = ThreadCache::default();
     // A supervisor loop: it ends when the Handle drops and aborts it. One read at a time.
     loop {
         tokio::select! {
@@ -1615,7 +1618,14 @@ async fn read_reviews(shared: Arc<Shared>, runner: Arc<dyn CommandRunner>) {
             }
             watch.started(now);
         }
-        let outcome = read_queue(&*runner, &reviews.config, &shared.extractor, now).await;
+        let outcome = read_queue(
+            &*runner,
+            &reviews.config,
+            &shared.extractor,
+            &mut threads,
+            now,
+        )
+        .await;
         match &outcome {
             Ok(queue) => {
                 for problem in &queue.problems {

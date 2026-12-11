@@ -180,7 +180,7 @@ mod tests {
             pr: PullRequestRef::new("example-org", "a", 1).unwrap(),
             message: super::super::slack::Message {
                 channel: super::super::slack::ChannelId::parse("D0ABC123").unwrap(),
-                ts: "1.000001".to_owned(),
+                ts: super::super::slack::SlackTs::parse("1.000001").unwrap(),
                 author: "Ada".to_owned(),
                 author_id: "U1".to_owned(),
                 text: String::new(),

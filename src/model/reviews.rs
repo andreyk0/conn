@@ -5,11 +5,11 @@
 
 use super::SourceState;
 use crate::gh::PullRequestRef;
+use crate::reviews::Request;
 use crate::reviews::classify::{FlaggedBy, Verdict};
 use crate::reviews::github::CommitSha;
 use crate::reviews::journal::Entry as JournalEntry;
 use crate::reviews::watch::{Reading, Watch};
-use crate::reviews::{Request, posted_at};
 use crate::types::{Instant, Link, LinkTargets, SafeUrl};
 use crate::util::redact::Redacted;
 
@@ -142,7 +142,7 @@ fn card(request: &Request, verdict: Option<&Verdict>, targets: &LinkTargets) -> 
     };
     let message_link = Link::SlackThread {
         channel: request.message.channel.as_str().to_owned(),
-        ts: request.message.ts.clone(),
+        ts: request.message.ts.as_str().to_owned(),
     };
     let facts = &request.facts;
     ReviewCard {
@@ -156,7 +156,7 @@ fn card(request: &Request, verdict: Option<&Verdict>, targets: &LinkTargets) -> 
         files: facts.files.len(),
         requester: Redacted::of(&request.message.author),
         request: Redacted::of(&request.message.text),
-        requested_at: posted_at(&request.message.ts),
+        requested_at: request.message.ts.posted_at(),
         message_url: message_link.url(targets).ok(),
         verdict: card_verdict(verdict),
     }
