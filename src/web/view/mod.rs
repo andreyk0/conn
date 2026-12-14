@@ -26,7 +26,7 @@ mod work_items;
 use std::cell::Cell;
 
 use jiff::tz::TimeZone;
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 
 use super::auth::{Token, Write};
 use super::route::{Asset, Page, TabIcon};
@@ -59,10 +59,10 @@ pub(super) enum Clock {
 pub(super) struct Fingerprint(u64);
 
 impl Fingerprint {
-    pub(super) fn of(page: &Markup) -> Self {
+    pub(super) fn of(page: Html) -> Self {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hasher = DefaultHasher::new();
-        page.0.hash(&mut hasher);
+        page.into_string().hash(&mut hasher);
         Self(hasher.finish())
     }
 }
@@ -125,7 +125,7 @@ impl<'a> Ctx<'a> {
 
     /// Third-party markdown as markup; the links it had to leave out are added to the count of
     /// the enclosing [`Ctx::counting_withheld`].
-    pub(super) fn markdown(&self, source: &Redacted<String>) -> Markup {
+    pub(super) fn markdown(&self, source: &Redacted<String>) -> Html {
         let rendered = markdown::render(self.extractor, self.targets, source);
         self.withheld
             .set(self.withheld.get().saturating_add(rendered.withheld));
@@ -134,7 +134,7 @@ impl<'a> Ctx<'a> {
 
     /// What `draw` draws, and how many links the markdown inside it left out: the count a card
     /// reports in its footnote. Nested calls each count their own.
-    pub(super) fn counting_withheld(&self, draw: impl FnOnce() -> Markup) -> (Markup, u32) {
+    pub(super) fn counting_withheld(&self, draw: impl FnOnce() -> Html) -> (Html, u32) {
         let outer = self.withheld.replace(0);
         let drawn = draw();
         (drawn, self.withheld.replace(outer))
@@ -142,7 +142,7 @@ impl<'a> Ctx<'a> {
 }
 
 /// The footnote under a body whose text had `withheld` anchors left out; nothing when none.
-pub(super) fn link_note(withheld: u32) -> Markup {
+pub(super) fn link_note(withheld: u32) -> Html {
     html! {
         @if withheld > 0 {
             p.muted {
@@ -170,7 +170,7 @@ pub(super) enum NotFound {
 pub(super) const STALE_AFTER_SECS: u64 = 15;
 
 /// The page for `page`.
-pub(super) fn render(ctx: &Ctx<'_>, page: &Page) -> Result<Markup, NotFound> {
+pub(super) fn render(ctx: &Ctx<'_>, page: &Page) -> Result<Html, NotFound> {
     let (nav, title, body) = match page {
         Page::Inbox => (Nav::Inbox, "Inbox", pages::inbox(ctx)),
         Page::FollowUps => (Nav::FollowUps, "Follow-ups", followups::page(ctx)),
@@ -269,7 +269,7 @@ impl Nav {
 /// Every page's `head`: the tab says `title · conn` beside conn's icon, so a pinned tab showing
 /// only the icon is still found, and the icon carries a dot while the inbox holds something.
 /// A page reloads itself, a hidden one about once a minute, so the dot follows the inbox.
-fn head(ctx: &Ctx<'_>, title: &str) -> Markup {
+fn head(ctx: &Ctx<'_>, title: &str) -> Html {
     let icon = match ctx.model.inbox_count() {
         0 => TabIcon::Calm,
         _ => TabIcon::Waiting,
@@ -287,7 +287,7 @@ fn head(ctx: &Ctx<'_>, title: &str) -> Markup {
     }
 }
 
-fn layout(ctx: &Ctx<'_>, current: Nav, title: &str, body: &Markup) -> Markup {
+fn layout(ctx: &Ctx<'_>, current: Nav, title: &str, body: &Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -315,7 +315,7 @@ fn layout(ctx: &Ctx<'_>, current: Nav, title: &str, body: &Markup) -> Markup {
 
 /// A local markdown file's page: the file rendered under its name and path. It does not
 /// reload itself, and the pop-up the script opens shows its `article`.
-pub(super) fn file(ctx: &Ctx<'_>, file: &LocalFile, text: &str) -> Markup {
+pub(super) fn file(ctx: &Ctx<'_>, file: &LocalFile, text: &str) -> Html {
     let name = fmt::redact(&file.file_name());
     let (body, withheld) = ctx.counting_withheld(|| ctx.markdown(&fmt::redact(text)));
     html! {
@@ -341,7 +341,7 @@ pub(super) fn file(ctx: &Ctx<'_>, file: &LocalFile, text: &str) -> Markup {
 
 /// The pop-up a file link opens: the script fills in the name, the link to the file's own
 /// page and the body.
-fn file_dialog() -> Markup {
+fn file_dialog() -> Html {
     html! {
         dialog #file-dialog.file-dialog aria-label="Local file" {
             div.file-dialog-bar {
@@ -354,7 +354,7 @@ fn file_dialog() -> Markup {
     }
 }
 
-fn header(ctx: &Ctx<'_>, current: Nav) -> Markup {
+fn header(ctx: &Ctx<'_>, current: Nav) -> Html {
     let model = ctx.model;
     let age = secs_since(ctx.built, ctx.now);
     let problems = problems(model);
@@ -457,7 +457,7 @@ enum Problem {
 }
 
 impl Problem {
-    fn markup(self) -> Markup {
+    fn markup(self) -> Html {
         match self {
             Self::Source { name, trouble } => html! { (name) " (" (trouble) ")" },
             Self::TailFaults { transcripts } => {
@@ -477,7 +477,7 @@ impl Problem {
     }
 }
 
-fn problem_list(problems: &[Problem]) -> Markup {
+fn problem_list(problems: &[Problem]) -> Html {
     html! {
         @for (at, problem) in problems.iter().enumerate() {
             @if at > 0 { ", " }

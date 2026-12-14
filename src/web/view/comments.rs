@@ -5,7 +5,7 @@
 //! and the ticket's "seen" mark ([`crate::jira::comments::unseen`]). Only a listed work item
 //! has its comments read, so any other ticket wears none.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use crate::jira::comments::Unseen;
@@ -14,7 +14,7 @@ use crate::types::SessionId;
 /// The badge of the ticket Jira writes as `key`: the count of comments the user has not seen,
 /// a question mark when Jira returned only part of the thread, and nothing when they have seen
 /// them all or they are not read yet.
-pub(super) fn badge(ctx: &Ctx<'_>, key: &str) -> Markup {
+pub(super) fn badge(ctx: &Ctx<'_>, key: &str) -> Html {
     let Some((label, title)) = label(ctx, key) else {
         return html! {};
     };

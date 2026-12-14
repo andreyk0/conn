@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::card::{
     Fold, inbox_card, kept_card, live_card, post_form, session_about, session_name, session_row,
@@ -25,7 +25,7 @@ const DORMANT_SHOWN_MAX: usize = 500;
 
 /// What an empty list says, which is calm only if every source was read and every session
 /// classified.
-fn nothing_here(ctx: &Ctx<'_>, calm: &str) -> Markup {
+fn nothing_here(ctx: &Ctx<'_>, calm: &str) -> Html {
     html! {
         @if everything_read(ctx.model) {
             p.empty { (calm) }
@@ -43,7 +43,7 @@ fn nothing_here(ctx: &Ctx<'_>, calm: &str) -> Markup {
 /// The queue of what waits on the human: the cards on them, the one waiting longest first,
 /// then the review requests; then what it leaves to the Sessions page, counted, so a card that
 /// is not here is never simply missing.
-pub(super) fn inbox(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn inbox(ctx: &Ctx<'_>) -> Html {
     let on_you = ctx.model.inbox().next().is_some();
     html! {
         (since_looked())
@@ -67,7 +67,7 @@ pub(super) fn inbox(ctx: &Ctx<'_>) -> Markup {
 /// showing while it is the card the human is on (the one they clicked last), until they look
 /// away or press its Done. Nothing they are reading is taken from under them; any other such
 /// card is simply gone.
-fn held_card(ctx: &Ctx<'_>, entry: &CardEntry, why: Elsewhere) -> Markup {
+fn held_card(ctx: &Ctx<'_>, entry: &CardEntry, why: Elsewhere) -> Html {
     html! {
         div.held data-held hidden {
             p.muted.held-note {
@@ -79,12 +79,12 @@ fn held_card(ctx: &Ctx<'_>, entry: &CardEntry, why: Elsewhere) -> Markup {
 }
 
 /// The line the page script fills in with what changed since the human last looked away.
-fn since_looked() -> Markup {
+fn since_looked() -> Html {
     html! { p #since-looked.since-looked hidden {} }
 }
 
 /// How many cards are on the Sessions page and not in the inbox, by why; nothing when none.
-fn left_to_sessions(cards: &[CardEntry]) -> Markup {
+fn left_to_sessions(cards: &[CardEntry]) -> Html {
     let mut counts: BTreeMap<Left, usize> = BTreeMap::new();
     for entry in cards {
         let left = match entry.place() {
@@ -132,7 +132,7 @@ impl Left {
 /// The box that hides the rows whose `data-filter` text does not contain what is typed (the
 /// page script reads it); kept in the URL, so the page's reloads keep it. `placeholder` says
 /// what a row's text holds.
-pub(super) fn filter_box(placeholder: &str) -> Markup {
+pub(super) fn filter_box(placeholder: &str) -> Html {
     html! {
         p {
             input #filter type="search" placeholder=(placeholder) size="40";
@@ -144,7 +144,7 @@ const SESSION_FILTER: &str = "filter by title, directory or gist";
 
 /// Every live session as a card, in the model's fixed order, so a session is where it was
 /// last time; what each is doing is on its card, and counted above them.
-pub(super) fn sessions(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn sessions(ctx: &Ctx<'_>) -> Html {
     let sessions = &ctx.model.sessions;
     let counts: Vec<String> = Kind::LIVE
         .into_iter()
@@ -171,7 +171,7 @@ pub(super) fn sessions(ctx: &Ctx<'_>) -> Markup {
 
 /// The dormant sessions: the pinned ones under their own heading, all of them, in pin order;
 /// then the rest, newest first, at most [`DORMANT_SHOWN_MAX`].
-pub(super) fn dormant(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn dormant(ctx: &Ctx<'_>) -> Html {
     let all = &ctx.model.dormant;
     let (pinned, rest): (Vec<&SessionView>, Vec<&SessionView>) = all
         .iter()
@@ -202,7 +202,7 @@ pub(super) fn dormant(ctx: &Ctx<'_>) -> Markup {
 /// Names the session: the name it was given, to change, or an empty field to give one. Sent
 /// empty, it takes the given name away and the session is named by what it is about again.
 /// Its terminal's title follows at its next prompt.
-fn rename_form(view: &SessionView) -> Markup {
+fn rename_form(view: &SessionView) -> Html {
     let given = view.titles.given.as_ref().map(Redacted::as_str);
     post_form(
         PostRoute::Rename,
@@ -223,7 +223,7 @@ fn rename_form(view: &SessionView) -> Markup {
 /// Nothing when it pinned none. While the newest is unread the section says through when, and
 /// the page script marks them read once the page is looked at: a page rendered in a tab nobody
 /// looks at (the reload after a build) reads nothing.
-fn answers(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
+fn answers(ctx: &Ctx<'_>, view: &SessionView) -> Html {
     let unread_through = view
         .answers
         .first()
@@ -260,7 +260,7 @@ fn answers(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
     }
 }
 
-pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound> {
+pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Html, NotFound> {
     let view = ctx
         .model
         .session(id)
@@ -303,7 +303,7 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Markup, NotFound>
 
 // --- health ---
 
-pub(super) fn health(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn health(ctx: &Ctx<'_>) -> Html {
     let health = &ctx.model.health;
     html! {
         p.muted { "Model built " (clock(ctx.zone, ctx.built)) " (" (ago(ctx.built, ctx.now)) ")." }
@@ -361,7 +361,7 @@ pub(super) fn health(ctx: &Ctx<'_>) -> Markup {
     }
 }
 
-fn source_row(ctx: &Ctx<'_>, name: &str, state: &SourceState, extra: &str) -> Markup {
+fn source_row(ctx: &Ctx<'_>, name: &str, state: &SourceState, extra: &str) -> Html {
     let (word, bad, when, detail) = match state {
         SourceState::Ok { at } => ("ok", false, Some(*at), String::new()),
         SourceState::Failed { at, reason } => ("failed", true, Some(*at), reason.clone()),
@@ -391,7 +391,7 @@ fn source_row(ctx: &Ctx<'_>, name: &str, state: &SourceState, extra: &str) -> Ma
 }
 
 /// The transcripts that could not be followed on the latest poll, with the latest reason.
-fn tail_faults_row(ctx: &Ctx<'_>, faults: &FollowFaults) -> Markup {
+fn tail_faults_row(ctx: &Ctx<'_>, faults: &FollowFaults) -> Html {
     html! {
         tr {
             td { "transcript tails not followed" }
@@ -406,7 +406,7 @@ fn tail_faults_row(ctx: &Ctx<'_>, faults: &FollowFaults) -> Markup {
 
 /// The sessions whose activity could not be told, each listed with its reason on the sessions
 /// page.
-fn unclassified_row(sessions: u32) -> Markup {
+fn unclassified_row(sessions: u32) -> Html {
     html! {
         tr {
             td { "sessions that could not be classified" }
@@ -418,14 +418,14 @@ fn unclassified_row(sessions: u32) -> Markup {
 }
 
 /// An append-only store's two rows: its latest read, and its lines that held nothing usable.
-fn store_rows(ctx: &Ctx<'_>, name: &str, store: &StoreHealth, writer: &str) -> Markup {
+fn store_rows(ctx: &Ctx<'_>, name: &str, store: &StoreHealth, writer: &str) -> Html {
     html! {
         (source_row(ctx, name, &store.state, writer))
         (count_row(&format!("{name}: lines that could not be read"), &store.bad_lines.to_string(), store.bad_lines > 0))
     }
 }
 
-fn count_row(name: &str, value: &str, bad: bool) -> Markup {
+fn count_row(name: &str, value: &str, bad: bool) -> Html {
     html! {
         tr {
             td { (name) }
@@ -436,7 +436,7 @@ fn count_row(name: &str, value: &str, bad: bool) -> Markup {
     }
 }
 
-fn scan_row(progress: &ScanProgress) -> Markup {
+fn scan_row(progress: &ScanProgress) -> Html {
     let (text, bad) = match progress {
         ScanProgress::Complete => ("complete".to_owned(), false),
         ScanProgress::InProgress { scanned, total } => {
@@ -448,7 +448,7 @@ fn scan_row(progress: &ScanProgress) -> Markup {
     }
 }
 
-fn notifications_row(ctx: &Ctx<'_>, state: &Notifications) -> Markup {
+fn notifications_row(ctx: &Ctx<'_>, state: &Notifications) -> Html {
     let (word, bad, when, detail) = match state {
         Notifications::Untried => ("none needed yet", false, None, String::new()),
         Notifications::Sent { at } => ("sent", false, Some(*at), String::new()),

@@ -10,7 +10,7 @@
 //! [`file_link`], from a [`LocalFile`], which for an HTML file writes no `href` at all.
 
 use jiff::tz::TimeZone;
-use maud::{Markup, Render, html};
+use maud::{Html, Output, ToHtml, html};
 
 use crate::gh::{Answer, Checks, Observed, PrLifecycle, Readiness, Reading, ReviewDecision};
 use crate::types::{
@@ -22,9 +22,9 @@ use crate::web::route::{Page, file_href};
 
 use super::Ctx;
 
-impl Render for Redacted<String> {
-    fn render_to(&self, buffer: &mut String) {
-        self.as_str().render_to(buffer);
+impl ToHtml for Redacted<String> {
+    fn append_html_to(&self, output: &mut Output) {
+        output.push(self.as_str());
     }
 }
 
@@ -35,7 +35,7 @@ pub(super) fn redact(text: &str) -> Redacted<String> {
 }
 
 /// A link to a page of this site.
-pub(super) fn local_link(page: &Page, label: &Redacted<String>) -> Markup {
+pub(super) fn local_link(page: &Page, label: &Redacted<String>) -> Html {
     html! { a href=(page.to_string()) { (label) } }
 }
 
@@ -43,7 +43,7 @@ pub(super) fn local_link(page: &Page, label: &Redacted<String>) -> Markup {
 /// opens it in a pop-up, and a modified click or a script-less page opens the file's own page.
 /// HTML is never served, and a page cannot link to a `file://` URL, so it is a button that
 /// looks like a link, whose click asks the desktop to open the file in the browser.
-pub(super) fn file_link(file: &LocalFile, label: &Markup) -> Markup {
+pub(super) fn file_link(file: &LocalFile, label: &Html) -> Html {
     let path = redact(&file.to_string());
     match file.kind() {
         FileKind::Markdown => {
@@ -57,7 +57,7 @@ pub(super) fn file_link(file: &LocalFile, label: &Markup) -> Markup {
 }
 
 /// A link out, opened in a new tab without handing over the opener.
-pub(super) fn external_link(url: &SafeUrl, label: &Markup) -> Markup {
+pub(super) fn external_link(url: &SafeUrl, label: &Html) -> Html {
     html! { a href=(url.as_str()) target="_blank" rel="noopener noreferrer" { (label) } }
 }
 
@@ -178,7 +178,7 @@ pub(super) fn since_of(activity: &Activity, card: Option<&PendingCard>) -> Optio
 }
 
 /// `Blocked · 7 min`: the activity's word, derived from the activity, and how long.
-pub(super) fn badge(activity: &Activity, since: Option<Instant>, now: Instant) -> Markup {
+pub(super) fn badge(activity: &Activity, since: Option<Instant>, now: Instant) -> Html {
     let kind = Kind::of(activity);
     html! {
         span class={ "badge " (kind.class()) } {
@@ -192,7 +192,7 @@ pub(super) fn badge(activity: &Activity, since: Option<Instant>, now: Instant) -
 
 /// What more there is to say about an activity: why it is unknown, what it waits for, how a
 /// dormant background session ended, why a gone one cannot be resumed.
-pub(super) fn activity_detail(activity: &Activity) -> Option<Markup> {
+pub(super) fn activity_detail(activity: &Activity) -> Option<Html> {
     match activity {
         Activity::Blocked { on } => Some(html! { "waiting for " (waiting_for(on)) }),
         Activity::Unknown { reason } => Some(html! { (reason) }),
@@ -217,7 +217,7 @@ pub(super) fn activity_detail(activity: &Activity) -> Option<Markup> {
 }
 
 /// What a blocked session is stopped on, as a noun phrase.
-pub(super) fn waiting_for(on: &WaitingFor) -> Markup {
+pub(super) fn waiting_for(on: &WaitingFor) -> Html {
     match on {
         WaitingFor::PermissionPrompt => html! { "a permission prompt" },
         WaitingFor::InputNeeded => html! { "an answer to a question" },
@@ -230,7 +230,7 @@ pub(super) fn waiting_for(on: &WaitingFor) -> Markup {
 }
 
 /// What started the turn that ended, as it reads after "ended".
-pub(super) fn trigger_phrase(trigger: &TurnTrigger) -> Markup {
+pub(super) fn trigger_phrase(trigger: &TurnTrigger) -> Html {
     match trigger {
         TurnTrigger::Human => html! { "after your prompt" },
         TurnTrigger::TaskNotification => html! { "after a task notification" },
@@ -271,7 +271,7 @@ pub(super) fn first_line(text: &Redacted<String>, max: usize) -> Redacted<String
 /// `body` in a clip when `text` is longer than [`BODY_CHARS_MAX`]: cut short on every card but
 /// the active one, the card last clicked, which shows it whole. The whole body is in the page
 /// either way.
-pub(super) fn collapsible(text: &Redacted<String>, body: Markup) -> Markup {
+pub(super) fn collapsible(text: &Redacted<String>, body: Html) -> Html {
     if text.as_str().chars().count() <= BODY_CHARS_MAX {
         return body;
     }
@@ -280,7 +280,7 @@ pub(super) fn collapsible(text: &Redacted<String>, body: Markup) -> Markup {
 
 /// The questions a turn ended on, each with its header and numbered options. The question and
 /// the option descriptions are markdown.
-pub(super) fn questions(ctx: &Ctx<'_>, asked: &AskUserQuestion) -> Markup {
+pub(super) fn questions(ctx: &Ctx<'_>, asked: &AskUserQuestion) -> Html {
     html! {
         @for question in asked.questions() {
             div.question {
@@ -311,7 +311,7 @@ pub(super) fn questions(ctx: &Ctx<'_>, asked: &AskUserQuestion) -> Markup {
 
 /// The state of a pull request in one word, for its chip: what `gh` last said, or that it has
 /// not said anything usable.
-pub(super) fn pr_badge(reading: &Reading) -> Markup {
+pub(super) fn pr_badge(reading: &Reading) -> Html {
     match reading {
         Reading::Unread => html! { span.badge.pr-unread { "not read" } },
         Reading::Value { observed, .. } => {
@@ -333,7 +333,7 @@ pub(super) fn pr_badge(reading: &Reading) -> Markup {
 /// The checks and the review of a pull request as two glyphs, for its chip; each carries its
 /// words as an accessible name. Nothing for a reading that holds no state, and no review glyph
 /// where the review says nothing worth a mark.
-pub(super) fn pr_glyphs(reading: &Reading) -> Markup {
+pub(super) fn pr_glyphs(reading: &Reading) -> Html {
     let Reading::Value {
         observed: Observed {
             answer: Answer::Found(state),

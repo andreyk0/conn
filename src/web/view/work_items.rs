@@ -7,7 +7,7 @@
 //! Never blank: a list never read says it is being read, a failed read says what failed and
 //! when, and a list with a later failure is shown beside the failure with its age.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use super::card::{post_button, session_name};
@@ -22,7 +22,7 @@ use crate::types::{Instant, SessionId};
 use crate::util::redact::Redacted;
 use crate::web::route::PostRoute;
 
-pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn page(ctx: &Ctx<'_>) -> Html {
     match &ctx.model.work_items {
         WorkItemsView::NoJira => html! {
             p.empty { "No Jira is configured: add a [jira] section with host and prefixes to the config to list your work items here." }
@@ -57,7 +57,7 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
 }
 
 /// How old the list is, and the button that asks for a new one.
-fn header(ctx: &Ctx<'_>, read_at: Option<Instant>) -> Markup {
+fn header(ctx: &Ctx<'_>, read_at: Option<Instant>) -> Html {
     html! {
         div.actions {
             @if let Some(at) = read_at {
@@ -70,7 +70,7 @@ fn header(ctx: &Ctx<'_>, read_at: Option<Instant>) -> Markup {
     }
 }
 
-fn failure_line(ctx: &Ctx<'_>, failure: &WorkItemsFailure) -> Markup {
+fn failure_line(ctx: &Ctx<'_>, failure: &WorkItemsFailure) -> Html {
     html! {
         p.problem {
             @match &failure.fault {
@@ -88,7 +88,7 @@ fn failure_line(ctx: &Ctx<'_>, failure: &WorkItemsFailure) -> Markup {
 
 /// The section's entries, each epic's items under it like files under a directory: `├` before
 /// each but the last, `└` before the last.
-fn table(ctx: &Ctx<'_>, entries: &[Entry]) -> Markup {
+fn table(ctx: &Ctx<'_>, entries: &[Entry]) -> Html {
     html! {
         table.items {
             tr {
@@ -118,7 +118,7 @@ enum Nesting {
     Last,
 }
 
-fn item_row(ctx: &Ctx<'_>, row: &WorkItemRow, nesting: Nesting) -> Markup {
+fn item_row(ctx: &Ctx<'_>, row: &WorkItemRow, nesting: Nesting) -> Html {
     let branch = match nesting {
         Nesting::Top => None,
         Nesting::Child => Some("├ "),
@@ -146,7 +146,7 @@ fn item_row(ctx: &Ctx<'_>, row: &WorkItemRow, nesting: Nesting) -> Markup {
 }
 
 /// The line naming an epic outside the section, over the section's items in it.
-fn epic_head(epic: &EpicRef) -> Markup {
+fn epic_head(epic: &EpicRef) -> Html {
     let text = redact(&epic.key.to_string());
     html! {
         tr.epic.epic-head {
@@ -177,7 +177,7 @@ fn row_class(row: &WorkItemRow, nesting: Nesting) -> Option<String> {
 }
 
 /// An epic's tag and how many of its children are done; nothing for any other item.
-pub(super) fn epic_marks(row: &WorkItemRow) -> Markup {
+pub(super) fn epic_marks(row: &WorkItemRow) -> Html {
     let RowKind::Epic(children) = row.kind else {
         return html! {};
     };
@@ -199,7 +199,7 @@ pub(super) fn epic_marks(row: &WorkItemRow) -> Markup {
 }
 
 /// The open tickets the item waits for, each opening in Jira; nothing when it waits for none.
-pub(super) fn waits_line(row: &WorkItemRow) -> Markup {
+pub(super) fn waits_line(row: &WorkItemRow) -> Html {
     html! {
         @if row.is_waiting() {
             div.waits-on {
@@ -219,7 +219,7 @@ pub(super) fn waits_line(row: &WorkItemRow) -> Markup {
 
 /// The session that owns the item in the coordination ledger. An item no session owns says
 /// so, with the sessions that mention it folded away: the ones that might take it.
-fn owner_cell(ctx: &Ctx<'_>, row: &WorkItemRow) -> Markup {
+fn owner_cell(ctx: &Ctx<'_>, row: &WorkItemRow) -> Html {
     let owner = Subject::parse(&row.key.to_string())
         .ok()
         .and_then(|subject| ctx.model.coordination.ledger.owner(&subject).cloned());
@@ -241,7 +241,7 @@ fn owner_cell(ctx: &Ctx<'_>, row: &WorkItemRow) -> Markup {
 }
 
 /// The key, opening the item in Jira in a new tab; plain text for a key with no page to go to.
-pub(super) fn key(row: &WorkItemRow) -> Markup {
+pub(super) fn key(row: &WorkItemRow) -> Html {
     let text = redact(&row.key.to_string());
     if let Some(url) = &row.url {
         external_link(url, &html! { (text) })
@@ -256,7 +256,7 @@ pub(super) fn teaser_text(teaser: &Teaser) -> Redacted<String> {
 }
 
 /// A session: its page, its activity, and whether it has a card.
-fn session_chip(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
+fn session_chip(ctx: &Ctx<'_>, id: &SessionId) -> Html {
     let Some(view) = ctx.model.session(id) else {
         return html! { span.muted { "session " (id.as_str()) " is not in the current model" } };
     };

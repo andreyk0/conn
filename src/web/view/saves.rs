@@ -1,7 +1,7 @@
 //! The saved sets of open sessions: the panel on the Sessions page that makes and lists them,
 //! and the page of one save, which resumes its sessions one at a time.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use super::NotFound;
@@ -11,7 +11,7 @@ use crate::saves::{Resume, Save, SaveId, SaveKind, SavedSession};
 use crate::web::route::{Page, PostRoute};
 
 /// "Save now", the automatic save, then the kept saves, newest first, each with its delete.
-pub(super) fn panel(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn panel(ctx: &Ctx<'_>) -> Html {
     let saves = &ctx.model.saves;
     html! {
         section.saves {
@@ -45,7 +45,7 @@ pub(super) fn panel(ctx: &Ctx<'_>) -> Markup {
 
 /// A save's name, when it was made, linking to its page, with what made it and how many
 /// sessions it holds.
-fn save_link(ctx: &Ctx<'_>, id: SaveId, save: &Save) -> Markup {
+fn save_link(ctx: &Ctx<'_>, id: SaveId, save: &Save) -> Html {
     html! {
         a href=(Page::Save(id).to_string()) { (clock(ctx.zone, save.at)) }
         " " (kind_tag(save.kind))
@@ -54,11 +54,11 @@ fn save_link(ctx: &Ctx<'_>, id: SaveId, save: &Save) -> Markup {
 }
 
 /// "1 session", "2 sessions".
-fn count_of(count: usize) -> Markup {
+fn count_of(count: usize) -> Html {
     html! { (count) @if count == 1 { " session" } @else { " sessions" } }
 }
 
-fn kind_tag(kind: SaveKind) -> Markup {
+fn kind_tag(kind: SaveKind) -> Html {
     match kind {
         SaveKind::Auto => html! { span.tag.auto-save { "auto" } },
         SaveKind::Manual => html! {},
@@ -67,7 +67,7 @@ fn kind_tag(kind: SaveKind) -> Markup {
 }
 
 /// One save: each session with where it stands now and the command that resumes it.
-pub(super) fn page(ctx: &Ctx<'_>, id: SaveId) -> Result<Markup, NotFound> {
+pub(super) fn page(ctx: &Ctx<'_>, id: SaveId) -> Result<Html, NotFound> {
     let save = ctx.model.saves.get(id).ok_or(NotFound::Save(id))?;
     let back = save
         .sessions
@@ -96,7 +96,7 @@ fn is_running(ctx: &Ctx<'_>, session: &SavedSession) -> bool {
         .any(|view| view.session.id == session.id && view.session.activity.kind().is_live())
 }
 
-fn saved_session(ctx: &Ctx<'_>, session: &SavedSession) -> Markup {
+fn saved_session(ctx: &Ctx<'_>, session: &SavedSession) -> Html {
     let title = redact(session.title.as_deref().unwrap_or("(no title)"));
     let known = ctx.model.session(&session.id).is_some();
     let running = is_running(ctx, session);
@@ -122,7 +122,7 @@ fn saved_session(ctx: &Ctx<'_>, session: &SavedSession) -> Markup {
 /// The saved resume command with its copy button, and what it may get wrong. The command is
 /// conn's own, built from the session's paths and flags, and shown whole as the session page
 /// shows it, so a paste runs exactly what was saved.
-fn resume(resume: &Resume) -> Markup {
+fn resume(resume: &Resume) -> Html {
     match resume {
         Resume::Command { text, warnings } => html! {
             div.cmd {

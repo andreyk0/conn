@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use super::coordination::{
@@ -47,7 +47,7 @@ const LINE_CHARS_MAX: usize = 160;
 /// How far a node's text sits in from its box's edges.
 const TEXT_INSET: u32 = 8;
 
-pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn page(ctx: &Ctx<'_>) -> Html {
     // The live sessions, and the dormant ones the human pinned to come back to.
     let active: Vec<SessionId> = ctx
         .model
@@ -99,7 +99,7 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
     }
 }
 
-fn legend() -> Markup {
+fn legend() -> Html {
     html! {
         div.map-legend {
             span.key { svg viewBox="0 0 30 8" { line.e-owns x1="0" y1="4" x2="30" y2="4" {} } "owns" }
@@ -137,7 +137,7 @@ fn column(len: usize, x: u32, w: u32) -> impl Iterator<Item = Place> {
     })
 }
 
-fn drawing(ctx: &Ctx<'_>, graph: &Deps) -> Markup {
+fn drawing(ctx: &Ctx<'_>, graph: &Deps) -> Html {
     let sessions: HashMap<&SessionId, Place> = graph
         .sessions
         .iter()
@@ -251,7 +251,7 @@ fn is_pinned(view: &SessionView) -> bool {
     matches!(view.pin, Pin::Pinned(_))
 }
 
-fn session_node(ctx: &Ctx<'_>, id: &SessionId, place: Place) -> Markup {
+fn session_node(ctx: &Ctx<'_>, id: &SessionId, place: Place) -> Html {
     let (class, words) = motion_names(motion(ctx, id));
     let pinned = ctx.model.session(id).is_some_and(is_pinned);
     let wait = ctx
@@ -276,7 +276,7 @@ fn session_node(ctx: &Ctx<'_>, id: &SessionId, place: Place) -> Markup {
     }
 }
 
-fn thing_node(ctx: &Ctx<'_>, thing: &Thing, place: Place, orphaned: bool) -> Markup {
+fn thing_node(ctx: &Ctx<'_>, thing: &Thing, place: Place, orphaned: bool) -> Html {
     let (label, sub, class) = match thing {
         Thing::Rollout(name) => {
             let release = ctx.model.coordination.ledger.release(name, ctx.now);
@@ -339,7 +339,7 @@ fn thing_node(ctx: &Ctx<'_>, thing: &Thing, place: Place, orphaned: bool) -> Mar
 
 /// A node's two lines, as HTML inside the drawing so that each is cut where its box ends,
 /// however wide the window draws it; the whole line is its tooltip.
-fn node_text(place: Place, label: &Markup, sub: &Markup) -> Markup {
+fn node_text(place: Place, label: &Html, sub: &Html) -> Html {
     html! {
         foreignObject x=(place.x + TEXT_INSET) y=(place.y + TEXT_INSET / 2) width=(place.w - 2 * TEXT_INSET) height=(NODE_H - TEXT_INSET) {
             div.node-text xmlns="http://www.w3.org/1999/xhtml" {
@@ -373,7 +373,7 @@ fn blocked_by(ctx: &Ctx<'_>, key: &str) -> Vec<String> {
 }
 
 /// A ticket written as text, linked to its node's card.
-fn ticket_link(key: &str) -> Markup {
+fn ticket_link(key: &str) -> Html {
     html! { a href={ "#" (node_id_thing(&Thing::Subject(key.to_owned()))) } { (redact(key)) } }
 }
 
@@ -428,7 +428,7 @@ fn node_id_thing(thing: &Thing) -> String {
     }
 }
 
-fn session_badge(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
+fn session_badge(ctx: &Ctx<'_>, id: &SessionId) -> Html {
     html! {
         @if let Some(view) = ctx.model.session(id) {
             (badge(&view.session.activity, since_of(&view.session.activity, view.pending.as_ref()), ctx.now))
@@ -437,7 +437,7 @@ fn session_badge(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
 }
 
 /// A detail card: shown while the URL's fragment names it.
-fn card(id: &str, title: &Markup, body: &Markup) -> Markup {
+fn card(id: &str, title: &Html, body: &Html) -> Html {
     html! {
         section.detail id=(id) {
             div.detail-head {
@@ -449,7 +449,7 @@ fn card(id: &str, title: &Markup, body: &Markup) -> Markup {
     }
 }
 
-fn session_detail(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
+fn session_detail(ctx: &Ctx<'_>, id: &SessionId) -> Html {
     let view = ctx.model.session(id);
     card(
         &node_id_session(id),
@@ -462,7 +462,7 @@ fn session_detail(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
     )
 }
 
-fn thing_detail(ctx: &Ctx<'_>, thing: &Thing, graph: &Deps) -> Markup {
+fn thing_detail(ctx: &Ctx<'_>, thing: &Thing, graph: &Deps) -> Html {
     let id = node_id_thing(thing);
     match thing {
         Thing::Rollout(name) => card(
@@ -530,7 +530,7 @@ fn thing_detail(ctx: &Ctx<'_>, thing: &Thing, graph: &Deps) -> Markup {
 }
 
 /// The writes of a collision on this thing, when there is one.
-fn collision_writes(ctx: &Ctx<'_>, thing: &Thing) -> Markup {
+fn collision_writes(ctx: &Ctx<'_>, thing: &Thing) -> Html {
     let shared = ctx
         .model
         .coordination

@@ -2,7 +2,7 @@
 //! process runs it in a terminal, a button raises that terminal (resuming it elsewhere would
 //! run it twice); otherwise its resume command is shown, to copy.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::card::post_button;
 use crate::model::SessionView;
@@ -42,7 +42,7 @@ impl<'v> Reach<'v> {
     }
 
     /// The primary button, for a row of actions; nothing when the way is the resume command.
-    pub(super) fn button(&self) -> Markup {
+    pub(super) fn button(&self) -> Html {
         match self {
             Self::Terminal { id, .. } => html! {
                 (post_button(PostRoute::Focus, &[("session", id.as_str())], "Open terminal", "primary"))
@@ -53,7 +53,7 @@ impl<'v> Reach<'v> {
 
     /// What goes below the actions: the hidden box the focus outcome fills in, which keeps the
     /// resume command for a terminal that cannot be raised; or the resume command itself.
-    pub(super) fn below(&self) -> Markup {
+    pub(super) fn below(&self) -> Html {
         match self {
             Self::Terminal { view: None, .. } | Self::Gone => html! {},
             Self::Terminal {
@@ -70,7 +70,7 @@ impl<'v> Reach<'v> {
 }
 
 /// The way to `view`'s session, for a place with no other actions.
-pub(super) fn reach(view: &SessionView) -> Markup {
+pub(super) fn reach(view: &SessionView) -> Html {
     let reach = Reach::of(view);
     html! {
         @if let Reach::Terminal { .. } = reach { div.actions { (reach.button()) } }
@@ -79,7 +79,7 @@ pub(super) fn reach(view: &SessionView) -> Markup {
 }
 
 /// A resume command with its copy button, and the reasons it may fall short.
-fn resume_block(resume: &Result<ResumeCommand, ResumeUnavailable>) -> Markup {
+fn resume_block(resume: &Result<ResumeCommand, ResumeUnavailable>) -> Html {
     match resume {
         Ok(command) => html! {
             div.cmd {

@@ -17,7 +17,7 @@
 //! the turn ended or the question was asked, so a draft written for one is never offered under
 //! the next.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::reach::Reach;
 use crate::model::SessionView;
@@ -79,8 +79,8 @@ pub(super) fn answerable(
     turn_at: Instant,
     answers: Answers,
     delivery: Option<Delivery>,
-    body: Markup,
-) -> Markup {
+    body: Html,
+) -> Html {
     let Some(delivery) = delivery else {
         return body;
     };

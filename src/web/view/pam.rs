@@ -7,7 +7,7 @@
 //! lapsed gcloud sign-in names the command that renews it), and a list with a later failure
 //! is shown beside the failure with its age.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use super::card::post_form;
@@ -21,7 +21,7 @@ use crate::pam::{Group, Observed, Places, Read, Reading, Request, Row, Status};
 use crate::types::{Instant, SafeUrl, secs_since};
 use crate::web::route::PostRoute;
 
-pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn page(ctx: &Ctx<'_>) -> Html {
     let Some(reading) = &ctx.model.pam else {
         return html! {
             p.empty { "PAM is not configured: add a [pam] section with organizations and quota_project to the config to list your entitlements here." }
@@ -92,7 +92,7 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
 }
 
 /// How old the inventory and the grants are, and the button that reads the inventory again.
-fn header(ctx: &Ctx<'_>, reading: &Reading) -> Markup {
+fn header(ctx: &Ctx<'_>, reading: &Reading) -> Html {
     let grants_at = reading
         .grants
         .values()
@@ -113,7 +113,7 @@ fn header(ctx: &Ctx<'_>, reading: &Reading) -> Markup {
     }
 }
 
-fn failure_line(ctx: &Ctx<'_>, what: &str, failure: &Read<PamError>) -> Markup {
+fn failure_line(ctx: &Ctx<'_>, what: &str, failure: &Read<PamError>) -> Html {
     html! {
         p.problem {
             @match &failure.value {
@@ -140,7 +140,7 @@ enum Table {
 }
 
 impl Table {
-    fn heads(self) -> Markup {
+    fn heads(self) -> Html {
         html! {
             tr {
                 th { "Entitlement" } th { "Approval" }
@@ -158,7 +158,7 @@ const GROUPED_COLUMNS: u8 = 5;
 /// One table of `groups`: a header row per parent, naming where it sits and linking its PAM
 /// page, its entitlements under it. The table filters as one: a header row carries its rows'
 /// filter text, so it shows while any of them matches, and the table hides when none does.
-fn grouped(ctx: &Ctx<'_>, groups: &[Group<'_>]) -> Markup {
+fn grouped(ctx: &Ctx<'_>, groups: &[Group<'_>]) -> Html {
     html! {
         table.items.pam data-filter-scope {
             (Table::Grouped.heads())
@@ -176,7 +176,7 @@ fn grouped(ctx: &Ctx<'_>, groups: &[Group<'_>]) -> Markup {
 }
 
 /// Where a parent sits, linked to its PAM page: its path then its id, or its id alone.
-fn place_label(parent: &Parent, place: Option<&str>) -> Markup {
+fn place_label(parent: &Parent, place: Option<&str>) -> Html {
     let id = redact(&parent.to_string());
     let label = html! {
         @match place {
@@ -190,7 +190,7 @@ fn place_label(parent: &Parent, place: Option<&str>) -> Markup {
     }
 }
 
-fn entitlement_row(ctx: &Ctx<'_>, row: &Row<'_>, table: Table, place: Option<&str>) -> Markup {
+fn entitlement_row(ctx: &Ctx<'_>, row: &Row<'_>, table: Table, place: Option<&str>) -> Html {
     let entitlement = row.entitlement;
     let name = entitlement.name.to_string();
     let held = match &row.status {
@@ -247,7 +247,7 @@ fn filter_text(entitlement: &Entitlement, place: Option<&str>) -> String {
     .to_lowercase()
 }
 
-fn approval(approval: &Approval) -> Markup {
+fn approval(approval: &Approval) -> Html {
     match approval {
         Approval::Auto => html! { span.muted { "automatic" } },
         Approval::Manual { approvers } => html! {
@@ -271,7 +271,7 @@ fn short_principal(principal: &str) -> String {
 
 /// A request made from the page, on a row that does not hold a grant yet: being sent, or why
 /// it was not granted.
-fn request_line(ctx: &Ctx<'_>, request: &Request) -> Markup {
+fn request_line(ctx: &Ctx<'_>, request: &Request) -> Html {
     html! {
         @match request {
             Request::Sending { since } => {
@@ -291,7 +291,7 @@ fn status(
     entitlement: &Entitlement,
     status: &Status<'_>,
     grants: Option<&Observed<Vec<Grant>>>,
-) -> Markup {
+) -> Html {
     let failure = grants.and_then(|observed| observed.failure.as_ref());
     html! {
         @match status {
@@ -316,7 +316,7 @@ fn status(
     }
 }
 
-fn live(ctx: &Ctx<'_>, entitlement: &Entitlement, grant: &Grant) -> Markup {
+fn live(ctx: &Ctx<'_>, entitlement: &Entitlement, grant: &Grant) -> Html {
     let ends = grant.ends_at();
     html! {
         strong.pam-state { (grant.state.to_string()) }
@@ -342,7 +342,7 @@ fn live(ctx: &Ctx<'_>, entitlement: &Entitlement, grant: &Grant) -> Markup {
 
 /// The button that copies one Slack message asking for every held grant awaiting approval;
 /// nothing when none is, or none has a link to give.
-fn slack_ask_button(rows: &[Row<'_>], places: &Places) -> Markup {
+fn slack_ask_button(rows: &[Row<'_>], places: &Places) -> Html {
     let asks: Vec<String> = rows
         .iter()
         .filter_map(|row| match &row.status {
@@ -455,7 +455,7 @@ fn span_text(secs: u64) -> String {
 
 /// The length offered, the reason (marked required where PAM requires one) and the button;
 /// greyed out while a request on it is being sent.
-fn request_form(entitlement: &Entitlement, request: Option<&Request>) -> Markup {
+fn request_form(entitlement: &Entitlement, request: Option<&Request>) -> Html {
     let name = entitlement.name.to_string();
     let default = entitlement.default_length();
     let required = matches!(entitlement.justification, Justification::Required);

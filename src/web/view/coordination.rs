@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use super::card::session_name;
@@ -49,7 +49,7 @@ fn presence(ctx: &Ctx<'_>, id: &SessionId) -> Presence {
 
 /// Who owns `subject`, as a muted "owned by <session>"; nothing when no one does. For the pages
 /// that show a ticket or a rollout: the work items, the map's anchors.
-pub(super) fn owned_by(ctx: &Ctx<'_>, subject: &Subject) -> Markup {
+pub(super) fn owned_by(ctx: &Ctx<'_>, subject: &Subject) -> Html {
     html! {
         @if let Some(held) = ctx.model.coordination.ledger.owner(subject) {
             span.owned-by { "owned by " (who(ctx, &held.session)) }
@@ -59,7 +59,7 @@ pub(super) fn owned_by(ctx: &Ctx<'_>, subject: &Subject) -> Markup {
 
 /// The session's own part of the ledger, for its page: its line, then what it declared, newest
 /// first, and the way to the whole picture. Nothing when it declared nothing.
-pub(super) fn session_section(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
+pub(super) fn session_section(ctx: &Ctx<'_>, id: &SessionId) -> Html {
     let ledger = &ctx.model.coordination.ledger;
     let mine: Vec<&Entry> = ledger
         .entries()
@@ -115,7 +115,7 @@ pub(super) fn name(ctx: &Ctx<'_>, id: &SessionId) -> Redacted<String> {
 }
 
 /// A session as a link under its [`name`], marked when it no longer runs.
-pub(super) fn who(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
+pub(super) fn who(ctx: &Ctx<'_>, id: &SessionId) -> Html {
     let presence = presence(ctx, id);
     html! {
         span class={ "who " (presence_class(presence)) } {
@@ -138,7 +138,7 @@ const fn presence_class(presence: Presence) -> &'static str {
 }
 
 /// A subject as written, a ticket linked to Jira where one is configured.
-pub(super) fn subject(ctx: &Ctx<'_>, subject: &Subject) -> Markup {
+pub(super) fn subject(ctx: &Ctx<'_>, subject: &Subject) -> Html {
     let text = redact(&subject.to_string());
     let url = subject
         .ticket()
@@ -156,7 +156,7 @@ pub(super) fn subject(ctx: &Ctx<'_>, subject: &Subject) -> Markup {
     }
 }
 
-fn subjects(ctx: &Ctx<'_>, list: &[&Subject]) -> Markup {
+fn subjects(ctx: &Ctx<'_>, list: &[&Subject]) -> Html {
     html! {
         @for (i, item) in list.iter().enumerate() {
             @if i > 0 { ", " }
@@ -169,7 +169,7 @@ fn when(ctx: &Ctx<'_>, at: crate::types::Instant) -> String {
     local_time(at, ctx.zone)
 }
 
-fn wait_on(on: &WaitOn, ctx: &Ctx<'_>) -> Markup {
+fn wait_on(on: &WaitOn, ctx: &Ctx<'_>) -> Html {
     match on {
         WaitOn::Rollout(name) => html! { code { "rollout:" (name.as_str()) } },
         WaitOn::Subject(waited) => subject(ctx, waited),
@@ -178,7 +178,7 @@ fn wait_on(on: &WaitOn, ctx: &Ctx<'_>) -> Markup {
     }
 }
 
-fn finish_words(ctx: &Ctx<'_>, finish: &Finish) -> Markup {
+fn finish_words(ctx: &Ctx<'_>, finish: &Finish) -> Html {
     html! {
         span class={ "outcome " (outcome_class(finish.outcome)) } { (finish.outcome.words()) }
         " " (when(ctx, finish.at)) " by " (who(ctx, &finish.session))
@@ -195,7 +195,7 @@ const fn outcome_class(outcome: Outcome) -> &'static str {
 }
 
 /// A wait, as a card or a table says it: what it is on, where that stands, and what follows.
-fn wait_words(ctx: &Ctx<'_>, state: WaitState<'_>) -> Markup {
+fn wait_words(ctx: &Ctx<'_>, state: WaitState<'_>) -> Html {
     let wait = state.wait();
     html! {
         @match state {
@@ -244,7 +244,7 @@ const CLASH_WARNS_FOR: jiff::SignedDuration = jiff::SignedDuration::from_hours(2
 
 /// What a card or a session row says about its session in the ledger, and any recent
 /// collision its writes were part of; nothing when there is none of that.
-pub(super) fn session_line(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
+pub(super) fn session_line(ctx: &Ctx<'_>, id: &SessionId) -> Html {
     let ledger = &ctx.model.coordination.ledger;
     let owned = ledger.claims_of(id);
     let wait = ledger.wait_of(id, ctx.now);
@@ -279,7 +279,7 @@ fn clashes_of<'c>(ctx: &'c Ctx<'_>, id: &SessionId) -> Vec<&'c Shared> {
 }
 
 /// `⚠ ABC-1 also written by <other>`, or `⚠ wrote ABC-1 while <owner> owned it`.
-fn clash_words(ctx: &Ctx<'_>, id: &SessionId, shared: &Shared) -> Markup {
+fn clash_words(ctx: &Ctx<'_>, id: &SessionId, shared: &Shared) -> Html {
     let foreign_owner = shared
         .writes
         .iter()
@@ -310,7 +310,7 @@ fn clash_words(ctx: &Ctx<'_>, id: &SessionId, shared: &Shared) -> Markup {
 }
 
 /// Where a write landed: a ticket as [`subject`] draws it, a Slack thread as a link to it.
-pub(super) fn target(ctx: &Ctx<'_>, target: &Target) -> Markup {
+pub(super) fn target(ctx: &Ctx<'_>, target: &Target) -> Html {
     match target {
         Target::Ticket(key) => subject(ctx, &Subject::Ticket(key.clone())),
         Target::Slack { channel, thread } => {
@@ -332,7 +332,7 @@ pub(super) fn target(ctx: &Ctx<'_>, target: &Target) -> Markup {
     }
 }
 
-pub(super) fn writes_table(ctx: &Ctx<'_>, writes: &[SharedWrite]) -> Markup {
+pub(super) fn writes_table(ctx: &Ctx<'_>, writes: &[SharedWrite]) -> Html {
     html! {
         table.writes {
             @for write in writes {
@@ -355,7 +355,7 @@ pub(super) fn writes_table(ctx: &Ctx<'_>, writes: &[SharedWrite]) -> Markup {
 /// Where the work collided over the last week, a line each, for under the map's drawing (which
 /// draws only the last day's): what was written to, by whom, and when last; the writes fold
 /// beneath.
-pub(super) fn collisions(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn collisions(ctx: &Ctx<'_>) -> Html {
     let shared = &ctx.model.coordination.shared;
     html! {
         @if !shared.is_empty() {
@@ -389,7 +389,7 @@ pub(super) fn collisions(ctx: &Ctx<'_>) -> Markup {
 }
 
 /// Whether the ledger could be read: the map's drawing and lists are only as good as it.
-pub(super) fn ledger_health(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn ledger_health(ctx: &Ctx<'_>) -> Html {
     let coordination = &ctx.model.coordination;
     html! {
         @match &coordination.state {
@@ -405,7 +405,7 @@ pub(super) fn ledger_health(ctx: &Ctx<'_>) -> Markup {
 
 /// The ledger in full, for under the map's drawing: every wait, rollout, claim and deferred
 /// close check, then the latest entries.
-pub(super) fn ledger(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn ledger(ctx: &Ctx<'_>) -> Html {
     let ledger = &ctx.model.coordination.ledger;
     let claims = ledger.claims();
     let releases = ledger.releases(ctx.now);
@@ -479,7 +479,7 @@ pub(super) fn ledger(ctx: &Ctx<'_>) -> Markup {
 /// one that claimed most recently first; then, dimmed, the owners that ended, whose claims pass
 /// to the next session to claim them. An owner's wait is only marked here, since "Waiting"
 /// above words it in full.
-fn owned(ctx: &Ctx<'_>, claims: &[(&Subject, &Held)]) -> Markup {
+fn owned(ctx: &Ctx<'_>, claims: &[(&Subject, &Held)]) -> Html {
     let mut by_owner: BTreeMap<&SessionId, Vec<(&Subject, &Held)>> = BTreeMap::new();
     for (owned, held) in claims {
         by_owner
@@ -511,7 +511,7 @@ fn owned(ctx: &Ctx<'_>, claims: &[(&Subject, &Held)]) -> Markup {
     }
 }
 
-fn owner_block(ctx: &Ctx<'_>, session: &SessionId, held: &[(&Subject, &Held)]) -> Markup {
+fn owner_block(ctx: &Ctx<'_>, session: &SessionId, held: &[(&Subject, &Held)]) -> Html {
     let ledger = &ctx.model.coordination.ledger;
     html! {
         div class={ "owner-group " (presence_class(presence(ctx, session))) } {
@@ -547,7 +547,7 @@ pub(super) fn pending_words(waiting: usize) -> String {
 
 /// One deployable's rollouts as a block, for the map's detail card: the release its waiters
 /// are held on, or the run under way; how it last ended; and every session that waits on it.
-pub(super) fn rollout_block(ctx: &Ctx<'_>, name: &Slug) -> Markup {
+pub(super) fn rollout_block(ctx: &Ctx<'_>, name: &Slug) -> Html {
     let ledger = &ctx.model.coordination.ledger;
     let last = ledger.rollout(name).and_then(|r| r.last_finish.as_ref());
     html! {
@@ -564,7 +564,7 @@ pub(super) fn rollout_block(ctx: &Ctx<'_>, name: &Slug) -> Markup {
 
 /// Every deployable's rollouts as one table, a row each, for the ledger's list: most are a
 /// name and how they last ended, which a block per rollout spreads over a screen.
-fn rollouts_table(ctx: &Ctx<'_>, names: &[&Slug]) -> Markup {
+fn rollouts_table(ctx: &Ctx<'_>, names: &[&Slug]) -> Html {
     let ledger = &ctx.model.coordination.ledger;
     html! {
         table.rollouts {
@@ -583,7 +583,7 @@ fn rollouts_table(ctx: &Ctx<'_>, names: &[&Slug]) -> Markup {
 
 /// Where a deployable's release stands now: pending with sessions held on it, or running and
 /// what it ships; nothing when neither.
-fn rollout_now(ctx: &Ctx<'_>, name: &Slug) -> Markup {
+fn rollout_now(ctx: &Ctx<'_>, name: &Slug) -> Html {
     let ledger = &ctx.model.coordination.ledger;
     let release = ledger.release(name, ctx.now);
     html! {
@@ -611,7 +611,7 @@ fn rollout_now(ctx: &Ctx<'_>, name: &Slug) -> Markup {
 }
 
 /// The sessions waiting on a deployable's next finish, each with what it will do then.
-fn rollout_waiting(ctx: &Ctx<'_>, name: &Slug) -> Markup {
+fn rollout_waiting(ctx: &Ctx<'_>, name: &Slug) -> Html {
     let waiting = ctx.model.coordination.ledger.waiting_on(name, ctx.now);
     html! {
         @if !waiting.is_empty() {
@@ -624,7 +624,7 @@ fn rollout_waiting(ctx: &Ctx<'_>, name: &Slug) -> Markup {
     }
 }
 
-fn act_words(ctx: &Ctx<'_>, entry: &Entry) -> Markup {
+fn act_words(ctx: &Ctx<'_>, entry: &Entry) -> Html {
     match &entry.act {
         Act::Claim {
             subject: s,
@@ -673,7 +673,7 @@ fn act_words(ctx: &Ctx<'_>, entry: &Entry) -> Markup {
 
 /// The reminders not yet ended, each with its time, what to check and who set it; the one
 /// list for the map's ledger and a session's page.
-fn reminders_list(ctx: &Ctx<'_>, reminders: &[&Reminder]) -> Markup {
+fn reminders_list(ctx: &Ctx<'_>, reminders: &[&Reminder]) -> Html {
     html! {
         ul.reminders {
             @for reminder in reminders {
@@ -690,7 +690,7 @@ fn reminders_list(ctx: &Ctx<'_>, reminders: &[&Reminder]) -> Markup {
 
 /// "Close check deferred until <when>: <check>" for a ticket whose check is put off; nothing
 /// otherwise. For the pages that show a ticket: the work items, the map's ticket card.
-pub(super) fn deferral(ctx: &Ctx<'_>, ticket: &JiraKey) -> Markup {
+pub(super) fn deferral(ctx: &Ctx<'_>, ticket: &JiraKey) -> Html {
     html! {
         @if let CloseCheck::Deferred(deferral) = ctx.model.coordination.ledger.close_check(ticket, ctx.now) {
             span.deferred title=(redact(deferral.check.as_str())) {

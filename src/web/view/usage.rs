@@ -1,7 +1,7 @@
 //! The plan's rate-limit gauges in the header: one meter per window, with when it resets.
 
 use jiff::tz::TimeZone;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use super::fmt::{ago, redact};
@@ -15,7 +15,7 @@ const RED_FROM: u8 = 90;
 
 /// The gauges, marked stale with the reason when the latest read failed after them; a mark
 /// alone when no read has succeeded and one failed; nothing before the first read lands.
-pub(super) fn gauges(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn gauges(ctx: &Ctx<'_>) -> Html {
     let reading = &ctx.model.usage;
     let failure = match reading.state() {
         SourceState::Failed { reason, .. } => Some(match reading.backed_off_until(ctx.now) {
@@ -49,7 +49,7 @@ pub(super) fn gauges(ctx: &Ctx<'_>) -> Markup {
     }
 }
 
-fn gauge(ctx: &Ctx<'_>, window: &Window) -> Markup {
+fn gauge(ctx: &Ctx<'_>, window: &Window) -> Html {
     let percent = format!("{:.0}", window.used_percent.floor());
     let reset = window
         .resets_at

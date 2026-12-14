@@ -1,7 +1,7 @@
 //! Review requests as inbox cards: each pull request waiting on the user, the message that
 //! asked, and what reading the queue could not see.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use super::card::post_button;
@@ -12,7 +12,7 @@ use crate::types::SafeUrl;
 use crate::web::route::PostRoute;
 
 /// The review part of the inbox: what could not be read, then a card per request.
-pub(super) fn section(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn section(ctx: &Ctx<'_>) -> Html {
     match &ctx.model.reviews {
         ReviewsView::Off | ReviewsView::NeverRead => html! {},
         ReviewsView::Failed { at, reason } => html! {
@@ -41,7 +41,7 @@ pub(super) fn section(ctx: &Ctx<'_>) -> Markup {
 }
 
 /// What the classifier said: a highlighted list of reasons to look, or a quiet line.
-fn verdict(card: &ReviewCard) -> Markup {
+fn verdict(card: &ReviewCard) -> Html {
     match &card.verdict {
         CardVerdict::Pending => html! { p.muted.verdict { "Not classified yet." } },
         CardVerdict::Routine => html! { p.muted.verdict { "Routine: nothing flagged." } },
@@ -74,7 +74,7 @@ fn files_url(pr: &SafeUrl) -> SafeUrl {
     SafeUrl::parse(&format!("{}/files", pr.as_str())).unwrap_or_else(|_| pr.clone())
 }
 
-fn review_card(ctx: &Ctx<'_>, card: &ReviewCard) -> Markup {
+fn review_card(ctx: &Ctx<'_>, card: &ReviewCard) -> Html {
     let pr_text = redact(&card.pr.to_string());
     html! {
         article.card.review {
@@ -117,7 +117,7 @@ fn review_card(ctx: &Ctx<'_>, card: &ReviewCard) -> Markup {
 }
 
 /// The approvals made from review cards, newest first, with how each 👍 went.
-pub(super) fn approvals_page(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn approvals_page(ctx: &Ctx<'_>) -> Html {
     let Some(rows) = &ctx.model.approvals else {
         return html! {
             p.empty { "No [reviews] section is configured, so there are no review cards to approve." }

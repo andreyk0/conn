@@ -39,8 +39,9 @@ it, and write a commit message with the same care (the test does not read it).
   `print_stdout`/`print_stderr` warn and are allowed (with a reason) only in `replay`, `snapshot`
   and the one sign-in line in `web`. Code never `unwrap`s outside tests, never indexes, never
   casts. `just check` must pass before work is handed over.
-- **All HTML is escaped by `maud`.** `maud::PreEscaped` is banned (`clippy.toml`). A URL reaches an
-  `href` only as a `SafeUrl`, whose one constructor accepts `https://` and nothing else.
+- **All HTML is escaped by `maud`.** Its unescaped writers are banned from `src/`
+  (`tests/no_raw_html.rs`). A URL reaches an `href` only as a `SafeUrl`, whose one constructor
+  accepts `https://` and nothing else.
   Assistant text is markdown, drawn by folding `pulldown-cmark` events into `maud` markup
   (`src/web/view/markdown.rs`); raw HTML in it is shown as text, never as HTML.
 - **Third-party text is `Redacted` before a template sees it.** The view helpers take

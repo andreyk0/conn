@@ -7,9 +7,9 @@
 //! asking PAM for a grant). The only file a request can name is a local `.md` file under the
 //! configured roots, read by [`file`].
 //!
-//! All HTML is built by `maud`, which escapes every interpolation. `maud::PreEscaped` is
-//! banned by `clippy.toml`; an external `href` is a [`crate::types::SafeUrl`], a local one a
-//! [`route::Page`]. Third-party text reaches a template only as
+//! All HTML is built by `maud`, which escapes every interpolation. Its unescaped writers are
+//! banned by `tests/no_raw_html.rs`; an external `href` is a [`crate::types::SafeUrl`], a local
+//! one a [`route::Page`]. Third-party text reaches a template only as
 //! [`crate::util::redact::Redacted`].
 //!
 //! Access is loopback only, with two tokens generated at launch, one to read and one to write:
@@ -334,7 +334,7 @@ fn live_ctx<'a>(app: &'a App, model: &'a Model, page: &route::Page) -> Ctx<'a> {
 fn fingerprint(app: &App, model: &Model, page: &route::Page) -> Option<Fingerprint> {
     view::render(&ctx(app, model, Clock::Held), page)
         .ok()
-        .map(|markup| Fingerprint::of(&markup))
+        .map(Fingerprint::of)
 }
 
 /// A tab has `page` open, whether or not anyone is looking at it: what reads only while a page

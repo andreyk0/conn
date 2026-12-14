@@ -4,7 +4,7 @@
 //! session's terminal raised, or as a command that resumes the session or starts a new one with
 //! it. The human pastes and runs it; the server starts nothing.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use super::coordination::{pending_words, subject, who};
@@ -23,7 +23,7 @@ use crate::util::shell::quote;
 /// counted. A ticket worked on for weeks is named in dozens.
 const MENTIONS_SHOWN: usize = 3;
 
-pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
+pub(super) fn page(ctx: &Ctx<'_>) -> Html {
     let (rows, not_yet, reminders) = match &ctx.model.followups {
         FollowUpsView::Off => {
             return html! {
@@ -78,7 +78,7 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Markup {
 }
 
 /// One reminder not yet due: when, how far off, the session that set it, and what to check.
-fn reminder_row(ctx: &Ctx<'_>, reminder: &Reminder) -> Markup {
+fn reminder_row(ctx: &Ctx<'_>, reminder: &Reminder) -> Html {
     html! {
         tr {
             td.when { strong { (moment(ctx.zone, reminder.at, ctx.now)) } }
@@ -91,7 +91,7 @@ fn reminder_row(ctx: &Ctx<'_>, reminder: &Reminder) -> Markup {
 
 /// One item not ready for its check: until when it is put off and how far off that is (blank
 /// when it is not), the item, what holds it, and what to check then.
-fn not_yet_row(ctx: &Ctx<'_>, item: &NotYet) -> Markup {
+fn not_yet_row(ctx: &Ctx<'_>, item: &NotYet) -> Html {
     let deferral = item.hold.deferral();
     html! {
         tr {
@@ -109,7 +109,7 @@ fn not_yet_row(ctx: &Ctx<'_>, item: &NotYet) -> Markup {
 
 /// What holds the item: the rollout or owner, and the session that put it off where one did.
 /// Each session links to its page, running or not.
-fn hold(ctx: &Ctx<'_>, hold: &Hold) -> Markup {
+fn hold(ctx: &Ctx<'_>, hold: &Hold) -> Html {
     let also = |deferred: &Option<Deferral>| {
         html! { @if let Some(deferral) = deferred { br; (put_off(ctx, deferral)) } }
     };
@@ -134,12 +134,12 @@ fn hold(ctx: &Ctx<'_>, hold: &Hold) -> Markup {
 }
 
 /// `deferred by <session>`.
-fn put_off(ctx: &Ctx<'_>, deferral: &Deferral) -> Markup {
+fn put_off(ctx: &Ctx<'_>, deferral: &Deferral) -> Html {
     html! { "deferred by " (who(ctx, &deferral.by)) }
 }
 
 /// The item's key, opening it in Jira when it has a page.
-fn item_link(item: &ClosingItem) -> Markup {
+fn item_link(item: &ClosingItem) -> Html {
     html! {
         @match &item.url {
             Some(url) => (external_link(url, &html! { (redact(&item.key.to_string())) })),
@@ -150,7 +150,7 @@ fn item_link(item: &ClosingItem) -> Markup {
 
 /// Whether the comments a "someone asked" row is read from have been read: until they are,
 /// an empty page says nothing about them.
-fn comments_note(ctx: &Ctx<'_>) -> Markup {
+fn comments_note(ctx: &Ctx<'_>) -> Html {
     let read = match &ctx.model.work_items {
         WorkItemsView::Listed { sections, .. } => sections
             .iter()
@@ -165,7 +165,7 @@ fn comments_note(ctx: &Ctx<'_>) -> Markup {
     }
 }
 
-fn follow_up(ctx: &Ctx<'_>, row: &FollowUp) -> Markup {
+fn follow_up(ctx: &Ctx<'_>, row: &FollowUp) -> Html {
     html! {
         article.row.followup {
             h3 { (what(ctx, &row.due)) }
@@ -175,7 +175,7 @@ fn follow_up(ctx: &Ctx<'_>, row: &FollowUp) -> Markup {
     }
 }
 
-fn what(ctx: &Ctx<'_>, due: &Due) -> Markup {
+fn what(ctx: &Ctx<'_>, due: &Due) -> Html {
     match due {
         Due::Ticket {
             key, url, summary, ..
@@ -200,7 +200,7 @@ fn what(ctx: &Ctx<'_>, due: &Due) -> Markup {
     }
 }
 
-fn why(ctx: &Ctx<'_>, row: &FollowUp) -> Markup {
+fn why(ctx: &Ctx<'_>, row: &FollowUp) -> Html {
     match &row.due {
         Due::Ticket {
             key,
@@ -282,7 +282,7 @@ fn why(ctx: &Ctx<'_>, row: &FollowUp) -> Markup {
 }
 
 /// Who acts, and the one way to hand them the prompt.
-fn act(ctx: &Ctx<'_>, row: &FollowUp) -> Markup {
+fn act(ctx: &Ctx<'_>, row: &FollowUp) -> Html {
     // The prompt is the session's words as much as conn's: a wait's plan is what it wrote.
     let prompt = row
         .prompt()
@@ -333,7 +333,7 @@ const fn presence_words(presence: Presence) -> &'static str {
     }
 }
 
-fn new_session(dir: Option<&std::path::Path>, prompt: &str) -> Markup {
+fn new_session(dir: Option<&std::path::Path>, prompt: &str) -> Html {
     let command = match dir {
         Some(dir) => format!(
             "cd {} && claude {}",
@@ -351,7 +351,7 @@ fn new_session(dir: Option<&std::path::Path>, prompt: &str) -> Markup {
     }
 }
 
-fn command_block(command: &str) -> Markup {
+fn command_block(command: &str) -> Html {
     html! {
         div.cmd {
             pre { (command) }

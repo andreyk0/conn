@@ -3,7 +3,7 @@
 //! [`super::reach`]'s.
 
 use jiff::tz::TimeZone;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::fmt::{
     activity_detail, ago, badge, collapsible, date, external_link, first_line, pr_age, pr_badge,
@@ -119,7 +119,7 @@ pub(super) fn session_about(
     titles: &Titles,
     name: &SessionName,
     id: &SessionId,
-) -> Markup {
+) -> Html {
     let tickets = owned_tickets(ctx, id);
     let ai = titles
         .ai
@@ -221,7 +221,7 @@ impl SessionName {
     }
 
     /// The name whole, then what follows it muted: the session's page heading.
-    pub(super) fn heading(&self) -> Markup {
+    pub(super) fn heading(&self) -> Html {
         html! {
             (self.whole())
             @if let Some(after) = self.muted_after() { " " span.muted { (after) } }
@@ -230,7 +230,7 @@ impl SessionName {
 
     /// The one-line name as a link to the session's page, the whole name its tooltip, then what
     /// follows it muted. The stylesheet cuts the link to the width its place leaves it.
-    pub(super) fn link(&self, id: &SessionId) -> Markup {
+    pub(super) fn link(&self, id: &SessionId) -> Html {
         html! {
             a.name href=(Page::Session(id.clone()).to_string()) title=(self.whole()) { (self.label()) }
             @if let Some(after) = self.muted_after() { " " span.muted.after { (after) } }
@@ -256,7 +256,7 @@ pub(super) fn post_button(
     fields: &[(&str, &str)],
     label: &str,
     class: &str,
-) -> Markup {
+) -> Html {
     post_form(
         route,
         fields,
@@ -266,7 +266,7 @@ pub(super) fn post_button(
 
 /// The form that POSTs `fields` to `route` through the page's script, submitted by `button`,
 /// which may hold the form's own controls before the button.
-pub(super) fn post_form(route: PostRoute, fields: &[(&str, &str)], button: &Markup) -> Markup {
+pub(super) fn post_form(route: PostRoute, fields: &[(&str, &str)], button: &Html) -> Html {
     html! {
         form.act method="post" action=(route.path()) data-kind=(kind_of(route)) {
             @for (name, value) in fields {
@@ -378,7 +378,7 @@ impl<'a> Ownership<'a> {
     }
 
     /// What goes before the link: a mark on what the viewer owns.
-    fn before(self) -> Markup {
+    fn before(self) -> Html {
         html! {
             @match self {
                 Self::Viewer => { span.own-mark title="This session owns it" { "●" } " " }
@@ -388,7 +388,7 @@ impl<'a> Ownership<'a> {
     }
 
     /// What goes after the link: the way to the session that owns it instead.
-    fn after(self, ctx: &Ctx<'_>) -> Markup {
+    fn after(self, ctx: &Ctx<'_>) -> Html {
         html! {
             @match self {
                 Self::Other(owner) => { " " span.owner title="Owned by another session" { "→ " (super::coordination::who(ctx, owner)) } }
@@ -519,7 +519,7 @@ fn host_and_path(url: &SafeUrl) -> (&str, &str) {
 /// review glyphs, its age when the reading is stale or failed, and a button that reads it
 /// again; the words are its `title`. A chip says whose its link is, seen from `viewer`
 /// ([`Ownership`]).
-fn link_chip(ctx: &Ctx<'_>, viewer: &SessionId, view: &LinkView) -> Markup {
+fn link_chip(ctx: &Ctx<'_>, viewer: &SessionId, view: &LinkView) -> Html {
     let kind = ChipKind::of(&view.link);
     let ownership = Ownership::of(ctx, viewer, view);
     let label = html! { (chip_label(ctx.zone, ctx.default_owner, &view.link)) };
@@ -555,7 +555,7 @@ fn link_chip(ctx: &Ctx<'_>, viewer: &SessionId, view: &LinkView) -> Markup {
 /// The chips of a list of links: pull requests, Jira issues, Slack threads, documents, then
 /// the rest; in order of appearance within a kind. `viewer` is the session they were mentioned
 /// in, which the chips measure ownership against.
-pub(super) fn link_chips(ctx: &Ctx<'_>, viewer: &SessionId, links: &[LinkView]) -> Markup {
+pub(super) fn link_chips(ctx: &Ctx<'_>, viewer: &SessionId, links: &[LinkView]) -> Html {
     let mut sorted: Vec<&LinkView> = links.iter().collect();
     sorted.sort_by_key(|view| ChipKind::of(&view.link));
     html! {
@@ -599,17 +599,17 @@ impl<'e> Done<'e> {
 }
 
 /// The card of an inbox entry in the inbox's queue.
-pub(super) fn inbox_card(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
+pub(super) fn inbox_card(ctx: &Ctx<'_>, entry: &CardEntry) -> Html {
     entry_card(ctx, entry, Done::of(Some(entry)))
 }
 
 /// The card of an inbox entry that left the queue, drawn for the page to keep while the human
 /// is on it.
-pub(super) fn kept_card(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
+pub(super) fn kept_card(ctx: &Ctx<'_>, entry: &CardEntry) -> Html {
     entry_card(ctx, entry, Done::LetGo)
 }
 
-fn entry_card(ctx: &Ctx<'_>, entry: &CardEntry, done: Done<'_>) -> Markup {
+fn entry_card(ctx: &Ctx<'_>, entry: &CardEntry, done: Done<'_>) -> Html {
     session_card(
         ctx,
         &entry.session,
@@ -622,7 +622,7 @@ fn entry_card(ctx: &Ctx<'_>, entry: &CardEntry, done: Done<'_>) -> Markup {
 }
 
 /// The card of a live session, with its pending card when it has one.
-pub(super) fn live_card(ctx: &Ctx<'_>, view: &SessionView, fold: Fold) -> Markup {
+pub(super) fn live_card(ctx: &Ctx<'_>, view: &SessionView, fold: Fold) -> Html {
     let id = &view.session.id;
     let entry = ctx.model.card(id);
     session_card(
@@ -638,7 +638,7 @@ pub(super) fn live_card(ctx: &Ctx<'_>, view: &SessionView, fold: Fold) -> Markup
 
 /// How many of the session's pinned answers its page has not shown, linking to them; nothing
 /// when it has shown them all.
-fn answers_chip(view: &SessionView) -> Markup {
+fn answers_chip(view: &SessionView) -> Html {
     let unread = view.unread_answers();
     html! {
         @if unread > 0 {
@@ -662,7 +662,7 @@ fn session_card(
     entry: Option<&CardEntry>,
     fold: Fold,
     done: Done<'_>,
-) -> Markup {
+) -> Html {
     let name = session_name(ctx, titles, id);
     let activity = view.map(|v| &v.session.activity);
     let since = activity.and_then(|a| since_of(a, entry.map(|e| &e.card)));
@@ -754,7 +754,7 @@ fn filter_text(name: &SessionName, view: Option<&SessionView>) -> String {
 /// The button that marks an inbox card done: it leaves the inbox until the session waits anew
 /// (a later turn end or a new wait) or pins another answer. The mark also covers the comments
 /// of the tickets the card shows, and the answers that held the card in the inbox.
-fn done_button(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
+fn done_button(ctx: &Ctx<'_>, entry: &CardEntry) -> Html {
     let marks = entry.done_marks();
     let since = marks.card.map(|at| at.to_string());
     let answers = marks.answers.map(|at| at.to_string());
@@ -772,19 +772,14 @@ fn done_button(ctx: &Ctx<'_>, entry: &CardEntry) -> Markup {
 
 /// The Done of a card the page keeps: it marks nothing on the server, since nothing there holds
 /// the card in the inbox, and the page script stops keeping it.
-fn let_go_button() -> Markup {
+fn let_go_button() -> Html {
     html! {
         button.let-go type="button" title="No longer kept here; it stays on the Sessions page" { "Done" }
     }
 }
 
 /// The pending card's text, and the turn end before it, folded away in a list.
-fn pending_text(
-    ctx: &Ctx<'_>,
-    entry: &CardEntry,
-    delivery: Option<Delivery>,
-    fold: Fold,
-) -> Markup {
+fn pending_text(ctx: &Ctx<'_>, entry: &CardEntry, delivery: Option<Delivery>, fold: Fold) -> Html {
     html! {
         div.body { (card_body(ctx, entry, delivery, fold)) }
         @if let Some(line) = &entry.now_line {
@@ -797,7 +792,7 @@ fn pending_text(
 }
 
 /// How a session's latest turn end began: what a session with no pending card last said.
-fn last_said(view: &SessionView) -> Markup {
+fn last_said(view: &SessionView) -> Html {
     let last = view
         .last_turn_ends
         .first()
@@ -809,7 +804,7 @@ fn last_said(view: &SessionView) -> Markup {
 }
 
 /// Where the session works: the landmark that places a card or a row before its text is read.
-fn cwd_line(view: &SessionView) -> Markup {
+fn cwd_line(view: &SessionView) -> Html {
     html! {
         @if view.session.cwd.is_some() { div.cwd { (cwd_text(&view.session)) } }
     }
@@ -817,7 +812,7 @@ fn cwd_line(view: &SessionView) -> Markup {
 
 /// The latest prompt the human typed to the session that reads as words, and how long ago:
 /// what its latest turn answers, and the quickest reminder of what they were after.
-fn you_asked(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
+fn you_asked(ctx: &Ctx<'_>, id: &SessionId) -> Html {
     let latest = ctx.model.prompts.get(id).and_then(|prompts| {
         prompts
             .iter()
@@ -837,7 +832,7 @@ fn you_asked(ctx: &Ctx<'_>, id: &SessionId) -> Markup {
 
 /// The pin in the corner of a card or a session row, which pins the session or unpins it:
 /// grey while it is not pinned, yellow while it is.
-fn pin_toggle(session: &str, pin: Pin) -> Markup {
+fn pin_toggle(session: &str, pin: Pin) -> Html {
     let (route, label) = match pin {
         Pin::Pinned(_) => (PostRoute::Unpin, "Unpin"),
         Pin::Unpinned => (PostRoute::Pin, "Pin"),
@@ -857,7 +852,7 @@ fn pin_toggle(session: &str, pin: Pin) -> Markup {
 /// What the card waits for. The wait the session declared in the ledger says it when it is
 /// what places the card, since the session said so itself; otherwise the gist's reading of
 /// the card does, with a described wait, which places nothing, as its tooltip.
-fn ask_badge(entry: &CardEntry) -> Option<Markup> {
+fn ask_badge(entry: &CardEntry) -> Option<Html> {
     let described = match entry.standing.waiting() {
         Some(Waiting::Described { on }) => Some(on),
         Some(waiting @ (Waiting::Release { .. } | Waiting::Other { .. })) => {
@@ -876,7 +871,7 @@ fn ask_badge(entry: &CardEntry) -> Option<Markup> {
 }
 
 /// The badge of a wait that places its card.
-fn declared_badge(waiting: &Waiting) -> Markup {
+fn declared_badge(waiting: &Waiting) -> Html {
     match waiting {
         Waiting::Release {
             rollout,
@@ -898,7 +893,7 @@ fn declared_badge(waiting: &Waiting) -> Markup {
 
 /// What the card waits for, and the session's gist: the reminder of what it is about. A gist
 /// written for an earlier card is shown while this card's is written; a failure is said.
-fn gist_line(ask: Option<Markup>, gist: &GistView) -> Markup {
+fn gist_line(ask: Option<Html>, gist: &GistView) -> Html {
     let (text, note) = match gist {
         GistView::Pending => (None, None),
         GistView::Current(gist)
@@ -944,7 +939,7 @@ const fn ask_class(ask: Ask) -> &'static str {
 
 /// What the card says; the text of a finished turn is answerable when `delivery` says how a
 /// reply reaches the session.
-fn card_body(ctx: &Ctx<'_>, entry: &CardEntry, delivery: Option<Delivery>, fold: Fold) -> Markup {
+fn card_body(ctx: &Ctx<'_>, entry: &CardEntry, delivery: Option<Delivery>, fold: Fold) -> Html {
     match &entry.card {
         PendingCard::Asked { asked, since, .. } => answerable(
             &entry.session,
@@ -975,7 +970,7 @@ fn card_body(ctx: &Ctx<'_>, entry: &CardEntry, delivery: Option<Delivery>, fold:
 
 /// One dormant session as a row: title, working directory, age, the last turn end's first
 /// line and its resume command.
-pub(super) fn session_row(ctx: &Ctx<'_>, view: &SessionView) -> Markup {
+pub(super) fn session_row(ctx: &Ctx<'_>, view: &SessionView) -> Html {
     let session = &view.session;
     let name = session_name(ctx, &view.titles, &session.id);
     let since = since_of(&session.activity, view.pending.as_ref());

@@ -14,7 +14,7 @@
 //!   path of a local file the site shows opens that file);
 //! - what the links refused are counted in [`Rendered::withheld`].
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TextMergeStream};
 
 use super::fmt::{external_link, file_link, redact};
@@ -24,7 +24,7 @@ use crate::util::redact::Redacted;
 
 /// Markup, and how many links were left out of it.
 pub(super) struct Rendered {
-    pub markup: Markup,
+    pub markup: Html,
     /// Links the text carried that were refused (not `https://` or local `http://`, or not safe to follow) or
     /// could not be written as a URL; their text is shown without an anchor.
     pub withheld: u32,
@@ -106,14 +106,14 @@ enum Container {
 
 struct Frame {
     container: Container,
-    children: Vec<Markup>,
+    children: Vec<Html>,
 }
 
 struct Fold<'a> {
     extractor: &'a Extractor,
     targets: &'a LinkTargets,
     /// The finished top-level blocks.
-    root: Vec<Markup>,
+    root: Vec<Html>,
     /// The open containers, outermost first.
     stack: Vec<Frame>,
     withheld: u32,
@@ -231,7 +231,7 @@ impl Fold<'_> {
     }
 
     /// A table cell: a header cell inside the head, aligned as its column is.
-    fn cell(&self, inner: &Markup) -> Markup {
+    fn cell(&self, inner: &Html) -> Html {
         let in_head = self
             .stack
             .last()
@@ -260,7 +260,7 @@ impl Fold<'_> {
     /// A text run: redacted again, because decoding entities and escapes can write a
     /// credential the source did not hold, and linked unless it is code, inside an anchor, or
     /// raw HTML.
-    fn text(&mut self, text: &str) -> Markup {
+    fn text(&mut self, text: &str) -> Html {
         let text = redact(text);
         if self.linkable() {
             self.linked(&text)
@@ -271,7 +271,7 @@ impl Fold<'_> {
 
     /// Inline code: as written, unless the whole of it is a local file the site shows, which
     /// is how agents usually write a path.
-    fn code(&self, code: &Redacted<String>) -> Markup {
+    fn code(&self, code: &Redacted<String>) -> Html {
         let code_markup = html! { code { (code) } };
         match self
             .extractor
@@ -292,12 +292,12 @@ impl Fold<'_> {
         })
     }
 
-    fn linked(&mut self, text: &Redacted<String>) -> Markup {
+    fn linked(&mut self, text: &Redacted<String>) -> Html {
         let found = self
             .extractor
             .segments(text.as_str(), &LinkContext::default());
         self.withheld = self.withheld.saturating_add(found.dropped);
-        let pieces: Vec<Markup> = found
+        let pieces: Vec<Html> = found
             .segments
             .iter()
             .map(|segment| self.segment(segment))
@@ -305,7 +305,7 @@ impl Fold<'_> {
         html! { @for piece in &pieces { (piece) } }
     }
 
-    fn segment(&mut self, segment: &Segment<'_>) -> Markup {
+    fn segment(&mut self, segment: &Segment<'_>) -> Html {
         match segment {
             Segment::Text(text) => html! { (text) },
             Segment::Link {
@@ -324,7 +324,7 @@ impl Fold<'_> {
         }
     }
 
-    fn push(&mut self, markup: Markup) {
+    fn push(&mut self, markup: Html) {
         match self.stack.last_mut() {
             Some(frame) => frame.children.push(markup),
             None => self.root.push(markup),

@@ -3,7 +3,7 @@
 //! read. Eight colours and six shapes make 48 marks; two sessions can share one, and their
 //! names still tell them apart.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::types::SessionId;
 
@@ -35,7 +35,7 @@ impl Shape {
     }
 
     /// The shape in a 12 × 12 box.
-    fn draw(self) -> Markup {
+    fn draw(self) -> Html {
         match self {
             Self::Circle => html! { circle cx="6" cy="6" r="5" {} },
             Self::Square => html! { rect x="1.5" y="1.5" width="9" height="9" {} },
@@ -50,7 +50,7 @@ impl Shape {
 }
 
 /// The mark of `id`.
-pub(super) fn mark(id: &SessionId) -> Markup {
+pub(super) fn mark(id: &SessionId) -> Html {
     let hash = fnv1a(id.as_str());
     let hue = hash % HUES;
     let shape = Shape::of(hash / HUES);

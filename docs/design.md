@@ -556,12 +556,12 @@ outside is untrusted in two ways, and each has a witness.
 Assistant text is markdown. The renderer folds a markdown parser's event stream into `maud` markup
 directly: headings (cut off at the fourth level, below the card's own title), paragraphs, emphasis,
 code, lists, task lists, block quotes, tables, rules and breaks. Raw HTML in the text is shown as
-text, an image is its alt text, and no string of HTML is ever written, so `maud::PreEscaped` is
-banned. Text runs are redacted again after the parser decodes entities and escapes, and pass
-through the link extractor, so Jira keys, Slack permalinks and pull-request references in prose
-become anchors. A list continuing a key (`ABC-123, 134 and 345`, `ABC-581/694`) links each bare
-number under the key's prefix, when it has as many digits as the key's own and is not part of a
-date, count or version; a bare `#123` is always a pull request.
+text, an image is its alt text, and no string of HTML is ever written, so `maud`'s unescaped
+writers are banned. Text runs are redacted again after the parser decodes entities and escapes,
+and pass through the link extractor, so Jira keys, Slack permalinks and pull-request references
+in prose become anchors. A list continuing a key (`ABC-123, 134 and 345`, `ABC-581/694`) links
+each bare number under the key's prefix, when it has as many digits as the key's own and is not
+part of a date, count or version; a bare `#123` is always a pull request.
 
 An absolute path to a `.md` file under the configured `[files] roots`, in prose or as a whole code
 span (the way agents write a scratchpad brief), opens the file in a pop-up, with a button to open

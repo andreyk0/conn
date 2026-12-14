@@ -3,7 +3,7 @@
 //!
 //! The search itself is [`crate::model::search`]; this only draws its results.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::Ctx;
 use super::card::{cwd_text, session_name};
@@ -15,7 +15,7 @@ use crate::model::{
 use crate::transcript::HUMAN_PROMPTS_KEPT;
 use crate::web::route::Page;
 
-pub(super) fn page(ctx: &Ctx<'_>, query: Option<&Query>) -> Markup {
+pub(super) fn page(ctx: &Ctx<'_>, query: Option<&Query>) -> Html {
     html! {
         form method="get" action=(Page::Search(None).to_string()) {
             input type="search" name="q" value=(redact(query.map_or("", Query::as_str)))
@@ -33,7 +33,7 @@ pub(super) fn page(ctx: &Ctx<'_>, query: Option<&Query>) -> Markup {
     }
 }
 
-fn results(ctx: &Ctx<'_>, results: &Results) -> Markup {
+fn results(ctx: &Ctx<'_>, results: &Results) -> Html {
     html! {
         p {
             strong { (results.matched()) @if results.matched() == 1 { " session matches" } @else { " sessions match" } }
@@ -45,7 +45,7 @@ fn results(ctx: &Ctx<'_>, results: &Results) -> Markup {
     }
 }
 
-fn result(ctx: &Ctx<'_>, found: &Found) -> Markup {
+fn result(ctx: &Ctx<'_>, found: &Found) -> Html {
     let id = found.session();
     let Some(view) = ctx.model.session(id) else {
         return html! { div.row { "Session " (id.as_str()) " is not in the current model." } };
@@ -68,7 +68,7 @@ fn result(ctx: &Ctx<'_>, found: &Found) -> Markup {
     }
 }
 
-fn hit_line(hit: &Hit) -> Markup {
+fn hit_line(hit: &Hit) -> Html {
     let label = match &hit.field {
         Matched::Title => "title",
         Matched::Cwd => "directory",
@@ -79,7 +79,7 @@ fn hit_line(hit: &Hit) -> Markup {
     html! { span.tag { (label) } " " (snippet(&hit.snippet)) }
 }
 
-fn snippet(snippet: &Snippet) -> Markup {
+fn snippet(snippet: &Snippet) -> Html {
     html! {
         span.snippet {
             @if snippet.cut_before { "…" }
