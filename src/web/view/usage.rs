@@ -86,7 +86,11 @@ enum Reset {
 impl Reset {
     fn of(window: &Window, zone: &TimeZone, at: Instant, now: Instant) -> Self {
         if !window.span.resets_within_the_day() {
-            return Self::On(at.to_zoned(zone.clone()).strftime("%a %H:%M").to_string());
+            return Self::On(
+                at.to_zoned_datetime(zone.clone())
+                    .strftime("%a %H:%M")
+                    .to_string(),
+            );
         }
         let left = at.duration_since(now).as_secs();
         if left <= 0 {

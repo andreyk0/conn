@@ -46,7 +46,7 @@ pub fn run(since: Option<jiff::civil::Date>) -> Result<(), ReplayError> {
 }
 
 fn start_of_day(date: jiff::civil::Date) -> Result<Instant, ReplayError> {
-    date.to_zoned(TimeZone::system())
+    date.to_zoned_datetime(TimeZone::system())
         .map(|zoned| zoned.timestamp())
         .map_err(|_| ReplayError::Since(date))
 }

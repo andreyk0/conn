@@ -81,8 +81,8 @@ pub(super) fn ahead(then: Instant, now: Instant) -> String {
 /// A moment to come or gone, as a person would name it in the viewer's zone: `Fri Nov 27
 /// 05:00`, with the year when it is not the current one.
 pub(super) fn moment(zone: &TimeZone, at: Instant, now: Instant) -> String {
-    let at = at.to_zoned(zone.clone());
-    let format = if at.year() == now.to_zoned(zone.clone()).year() {
+    let at = at.to_zoned_datetime(zone.clone());
+    let format = if at.year() == now.to_zoned_datetime(zone.clone()).year() {
         "%a %b %-d %H:%M"
     } else {
         "%a %b %-d %Y %H:%M"
@@ -92,12 +92,14 @@ pub(super) fn moment(zone: &TimeZone, at: Instant, now: Instant) -> String {
 
 /// The calendar day in the viewer's zone.
 pub(super) fn date(zone: &TimeZone, at: Instant) -> String {
-    at.to_zoned(zone.clone()).strftime("%Y-%m-%d").to_string()
+    at.to_zoned_datetime(zone.clone())
+        .strftime("%Y-%m-%d")
+        .to_string()
 }
 
 /// The wall-clock time in the viewer's zone, to the second.
 pub(super) fn clock(zone: &TimeZone, at: Instant) -> String {
-    at.to_zoned(zone.clone())
+    at.to_zoned_datetime(zone.clone())
         .strftime("%Y-%m-%d %H:%M:%S")
         .to_string()
 }

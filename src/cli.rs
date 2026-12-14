@@ -226,7 +226,7 @@ fn parse_time(text: &str) -> Result<Instant, String> {
         .or_else(|_| {
             text.replace(' ', "T")
                 .parse::<jiff::civil::DateTime>()
-                .and_then(|civil| civil.to_zoned(jiff::tz::TimeZone::system()))
+                .and_then(|civil| civil.to_zoned_datetime(jiff::tz::TimeZone::system()))
                 .map(|zoned| zoned.timestamp())
         })
         .map_err(|_| {

@@ -131,7 +131,7 @@ fn warnings(model: &Model) -> Vec<String> {
 }
 
 fn local(at: Instant, zone: &TimeZone) -> String {
-    at.to_zoned(zone.clone())
+    at.to_zoned_datetime(zone.clone())
         .strftime("%Y-%m-%d %H:%M")
         .to_string()
 }

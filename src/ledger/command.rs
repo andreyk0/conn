@@ -870,7 +870,7 @@ fn when(at: Instant, context: &Context<'_>) -> String {
 
 /// An instant as the person reading it would write it: `Nov 5 15:05`.
 pub fn local_time(at: Instant, zone: &TimeZone) -> String {
-    at.to_zoned(zone.clone())
+    at.to_zoned_datetime(zone.clone())
         .strftime("%b %-d %H:%M")
         .to_string()
 }
