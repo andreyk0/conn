@@ -52,7 +52,7 @@ use crate::reviews::github::CommitSha;
 use crate::reviews::journal::{Entry as JournalEntry, Journal, JournalError};
 use crate::reviews::slack::{self, ChannelId, SlackTs, ThreadCache};
 use crate::reviews::watch::Watch;
-use crate::reviews::{self, ApproveError, ReviewsConfig, classify, read_queue};
+use crate::reviews::{self, ApproveError, Ask, ReviewsConfig, classify, read_queue};
 use crate::saves::system::SystemState;
 use crate::saves::{self, SaveId, SavesError};
 use crate::sessions::launch::LaunchArgs;
@@ -186,18 +186,30 @@ impl ReviewQueue {
     }
 }
 
-/// Why an approval from a card did not happen, or did and was not recorded.
+/// Why an approval, a dismissal or its undoing from a card did not happen, or why an approval
+/// did and was not recorded.
 #[derive(Debug, thiserror::Error)]
 pub enum ReviewActionError {
     #[error("no [reviews] section is configured")]
     NotConfigured,
+    #[error("{0} is not in the review queue; reload the page")]
+    NotInQueue(PullRequestRef),
+    #[error("{0} was asked for again since its card was drawn; reload the page")]
+    AskedAgain(PullRequestRef),
     #[error(transparent)]
     Approve(#[from] ApproveError),
     /// GitHub has the approval; the journal does not.
     #[error("approved on GitHub, but not recorded: {0}")]
-    Unrecorded(#[from] JournalError),
+    Unrecorded(JournalError),
+    /// A dismissal or its undoing: nothing changed, as the journal could not be written.
+    #[error("nothing changed: {0}")]
+    NotRecorded(JournalError),
     #[error("no approval of {pr} at {head} is in the journal")]
     NotApproved { pr: String, head: String },
+    #[error(
+        "no dismissal of {pr} asked at {ts} holds a card back: never dismissed, restored already, asked again since, or no longer waiting"
+    )]
+    NotDismissed { pr: PullRequestRef, ts: SlackTs },
 }
 
 /// Why "Save now" saved nothing.
@@ -225,14 +237,14 @@ impl Shared {
             comments: Mutex::new(jira::comments::Reads::load(&config.paths.state_dir)),
         });
         let reviews = config.reviews.clone().map(|reviews| {
-            let (journal, problem) = Journal::load(&config.paths.state_dir);
-            if let Some(problem) = problem {
-                tracing::warn!(%problem, "the approvals journal starts empty");
+            let loaded = Journal::load(&config.paths.state_dir, Instant::now());
+            if let Some(problem) = loaded.problem {
+                tracing::warn!(%problem, "the review journal starts empty");
             }
             ReviewQueue {
                 config: reviews,
-                watch: Mutex::new(Watch::default()),
-                journal: Mutex::new(journal),
+                watch: Mutex::new(Watch::new(loaded.dismissed)),
+                journal: Mutex::new(loaded.journal),
             }
         });
         let gists = Mutex::new(gist::Store::load(&config.paths.state_dir, Instant::now()));
@@ -421,7 +433,7 @@ impl Handle {
             let watch = reviews.lock();
             let (request, me) = watch
                 .request(pr)
-                .ok_or_else(|| ApproveError::NotInQueue(pr.clone()))?;
+                .ok_or_else(|| ReviewActionError::NotInQueue(pr.clone()))?;
             let verdict = watch.verdict(pr, head).cloned();
             (request, me, verdict)
         };
@@ -452,7 +464,74 @@ impl Handle {
             request.message.channel,
             request.message.ts,
         );
-        Ok(recorded?)
+        recorded.map_err(ReviewActionError::Unrecorded)
+    }
+
+    /// Leaves `ask` out of the inbox: decided elsewhere, by someone else or later. Refused when
+    /// its pull request was asked for again since the card was drawn, as that is a new ask the
+    /// user has not seen. Recorded first, so a restart keeps it out too.
+    ///
+    /// Dismiss and restore each hold the journal, then the watch, from their check to their
+    /// change, so the journal and the watch agree on every ask whatever lands in between.
+    pub fn dismiss_review(&self, ask: &Ask) -> Result<(), ReviewActionError> {
+        let reviews = self
+            .shared
+            .reviews
+            .as_ref()
+            .ok_or(ReviewActionError::NotConfigured)?;
+        let mut journal = reviews.journal();
+        let mut watch = reviews.lock();
+        let (request, _) = watch
+            .request(&ask.pr)
+            .ok_or_else(|| ReviewActionError::NotInQueue(ask.pr.clone()))?;
+        if request.ask() != *ask {
+            return Err(ReviewActionError::AskedAgain(ask.pr.clone()));
+        }
+        journal
+            .append(JournalEntry::Dismissed {
+                at: Instant::now(),
+                pr: ask.pr.to_string(),
+                title: request.facts.title.clone(),
+                author: request.facts.author.clone(),
+                requester: request.message.author.clone(),
+                channel: ask.channel.as_str().to_owned(),
+                ts: ask.ts.as_str().to_owned(),
+            })
+            .map_err(ReviewActionError::NotRecorded)?;
+        watch.dismiss(ask.clone());
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    /// Puts a dismissed `ask` back in the inbox. Refused unless its dismissal holds a card
+    /// back ([`Watch::holds_back`]), as restoring it would otherwise show nothing. The reader
+    /// is woken so the card's verdict, if it has none at its head, follows at once.
+    pub fn restore_review(&self, ask: &Ask) -> Result<(), ReviewActionError> {
+        let reviews = self
+            .shared
+            .reviews
+            .as_ref()
+            .ok_or(ReviewActionError::NotConfigured)?;
+        let mut journal = reviews.journal();
+        let mut watch = reviews.lock();
+        if !watch.holds_back(ask) {
+            return Err(ReviewActionError::NotDismissed {
+                pr: ask.pr.clone(),
+                ts: ask.ts.clone(),
+            });
+        }
+        journal
+            .append(JournalEntry::Restored {
+                at: Instant::now(),
+                pr: ask.pr.to_string(),
+                channel: ask.channel.as_str().to_owned(),
+                ts: ask.ts.as_str().to_owned(),
+            })
+            .map_err(ReviewActionError::NotRecorded)?;
+        watch.restore(ask);
+        self.shared.wake.notify_one();
+        self.shared.reviews_wake.notify_one();
+        Ok(())
     }
 
     /// Tries the 👍 of a recorded approval again.
@@ -482,7 +561,9 @@ impl Handle {
                 } if approved == pr && at == head => Some((channel.clone(), ts.clone())),
                 JournalEntry::Approved { .. }
                 | JournalEntry::Reacted { .. }
-                | JournalEntry::ReactionFailed { .. } => None,
+                | JournalEntry::ReactionFailed { .. }
+                | JournalEntry::Dismissed { .. }
+                | JournalEntry::Restored { .. } => None,
             });
         let not_approved = || ReviewActionError::NotApproved {
             pr: pr.to_owned(),
@@ -952,14 +1033,17 @@ impl Poller {
         let shared = &self.shared;
         let gh = shared.gh.lock().unwrap_or_else(PoisonError::into_inner);
         let work_items = shared.jira.as_ref().map(|jira| jira.lock().reading());
-        let reviews = shared
+        // One snapshot of both, taken in the order dismiss and restore lock them, so the log
+        // and the inbox read the same dismissals.
+        let (review_journal, reviews) = shared
             .reviews
             .as_ref()
-            .map(|reviews| reviews.lock().clone());
-        let approvals = shared
-            .reviews
-            .as_ref()
-            .map(|reviews| reviews.journal().entries().to_vec());
+            .map(|reviews| {
+                let journal = reviews.journal();
+                let watch = reviews.lock();
+                (journal.entries().to_vec(), watch.clone())
+            })
+            .unzip();
         let seen = shared.seen.lock().unwrap_or_else(PoisonError::into_inner);
         let gists = shared.gists();
         let usage = shared.usage();
@@ -987,7 +1071,7 @@ impl Poller {
             gh: &gh,
             work_items: work_items.as_ref(),
             reviews: reviews.as_ref(),
-            approvals: approvals.as_deref(),
+            review_journal: review_journal.as_deref(),
             gists: &gists,
             usage: &usage,
             ledger: &ledger,
@@ -1611,34 +1695,42 @@ async fn read_reviews(shared: Arc<Shared>, runner: Arc<dyn CommandRunner>) {
             () = shared.reviews_wake.notified() => {}
         }
         let now = Instant::now();
-        {
+        let due = {
             let mut watch = reviews.lock();
-            if !watch.is_due(now) {
-                continue;
+            let due = watch.is_due(now);
+            if due {
+                watch.started(now);
             }
-            watch.started(now);
-        }
-        let outcome = read_queue(
-            &*runner,
-            &reviews.config,
-            &shared.extractor,
-            &mut threads,
-            now,
-        )
-        .await;
-        match &outcome {
-            Ok(queue) => {
-                for problem in &queue.problems {
-                    tracing::warn!(%problem, "part of the review queue could not be read");
+            due
+        };
+        if due {
+            let outcome = read_queue(
+                &*runner,
+                &reviews.config,
+                &shared.extractor,
+                &mut threads,
+                now,
+            )
+            .await;
+            match &outcome {
+                Ok(queue) => {
+                    for problem in &queue.problems {
+                        tracing::warn!(%problem, "part of the review queue could not be read");
+                    }
                 }
+                Err(error) => tracing::warn!(%error, "the review queue could not be read"),
             }
-            Err(error) => tracing::warn!(%error, "the review queue could not be read"),
+            reviews.lock().record(outcome, Instant::now());
+            shared.wake.notify_one();
         }
-        reviews.lock().record(outcome, Instant::now());
-        shared.wake.notify_one();
-        // The cards show at once; each verdict joins its card as it lands.
-        let unclassified = reviews.lock().unclassified();
-        for request in unclassified {
+        // On every wake, not only after a read: a restored card may wait at a head nothing
+        // classified while it was dismissed. The cards show at once; each verdict joins its
+        // card as it lands, and the next is asked for only then, so a card dismissed meanwhile
+        // is not run.
+        loop {
+            let Some(request) = reviews.lock().next_unclassified() else {
+                break;
+            };
             let verdict = classify::verdict(&*runner, &request.pr, &request.facts).await;
             reviews.lock().classified(&request, verdict);
             shared.wake.notify_one();
@@ -2894,6 +2986,162 @@ mod tests {
         assert_eq!(authors, [Author::Other, Author::Me]);
         drop(reads);
         assert!(scratch.join(jira::comments::FILE_NAME).exists());
+    }
+
+    /// A handle on `config` with no background task: what a test does is all that happens.
+    fn idle_handle(config: Config) -> Handle {
+        let now = Instant::now();
+        Handle {
+            model: Arc::new(RwLock::new(Model::unread(now))),
+            built: watch::channel(now).1,
+            shared: Arc::new(Shared::new(config).unwrap()),
+            tasks: Vec::new(),
+        }
+    }
+
+    fn review_request(pr: u32, ts: &str) -> reviews::Request {
+        reviews::Request {
+            pr: PullRequestRef::new("example-org", "infra", pr).unwrap(),
+            message: slack::Message {
+                channel: ChannelId::parse("C0123ABCD").unwrap(),
+                ts: SlackTs::parse(ts).unwrap(),
+                author: "Ada".to_owned(),
+                author_id: "U1".to_owned(),
+                text: "please".to_owned(),
+            },
+            facts: reviews::github::PrFacts {
+                life: reviews::github::PrLife::Open,
+                author: "bo".to_owned(),
+                title: "t".to_owned(),
+                head: CommitSha::parse("aaaaaaa").unwrap(),
+                approved: Vec::new(),
+                additions: 1,
+                deletions: 0,
+                files: Vec::new(),
+            },
+        }
+    }
+
+    /// Hands `handle` a read of the queue holding `requests`, made now.
+    fn queue_read(handle: &Handle, requests: Vec<reviews::Request>) {
+        let now = Instant::now();
+        let reviews = handle.shared.reviews.as_ref().unwrap();
+        reviews.lock().record(
+            Ok(reviews::Queue {
+                read_at: now,
+                me: "ada".to_owned(),
+                requests,
+                problems: Vec::new(),
+            }),
+            now,
+        );
+    }
+
+    fn waiting(handle: &Handle) -> Vec<String> {
+        let reviews = handle.shared.reviews.as_ref().unwrap();
+        reviews
+            .lock()
+            .waiting()
+            .map(|request| request.pr.to_string())
+            .collect()
+    }
+
+    /// A config with `[reviews]` listening to one channel, its state in `dir`.
+    fn reviews_config(dir: &Scratch) -> Config {
+        let mut config = dir.config();
+        config.reviews = Some(ReviewsConfig {
+            channels: vec![ChannelId::parse("C0123ABCD").unwrap()],
+        });
+        config
+    }
+
+    /// A message timestamp `secs_ago` seconds before the real clock: a restart reads the
+    /// journal against it, and only asks within the lookback stand.
+    fn ts_ago(secs_ago: i64) -> String {
+        format!("{}.000100", Instant::now().as_second() - secs_ago)
+    }
+
+    /// Dismiss leaves the card out, refuses an ask the card did not show (a newer message asked
+    /// since) without writing anything, and survives a restart through the journal; Restore
+    /// puts it back, and refuses an ask that is not dismissed. Mutation: skip the asked-again
+    /// check (the newer ask is dismissed), drop the journal write (the restart shows it), or
+    /// the restore's check (a second restore is accepted).
+    #[test]
+    fn a_dismissal_holds_across_a_restart_and_restore_undoes_it() {
+        let dir = Scratch::new("dismiss");
+        let shown = review_request(7, &ts_ago(60));
+        let other = review_request(8, &ts_ago(30));
+        let handle = idle_handle(reviews_config(&dir));
+        queue_read(&handle, vec![shown.clone(), other.clone()]);
+
+        let stale = Ask {
+            ts: SlackTs::parse(&ts_ago(120)).unwrap(),
+            ..shown.ask()
+        };
+        assert!(matches!(
+            handle.dismiss_review(&stale),
+            Err(ReviewActionError::AskedAgain(_))
+        ));
+        assert!(
+            !dir.0.join("state").join(reviews::journal::FILE).exists(),
+            "a refused dismissal writes nothing"
+        );
+
+        handle.dismiss_review(&shown.ask()).unwrap();
+        assert_eq!(waiting(&handle), ["example-org/infra#8"]);
+        {
+            let watch = handle.shared.reviews.as_ref().unwrap().lock();
+            let view =
+                crate::model::ReviewsView::of(Some(&watch), &crate::testutil::link_targets());
+            let cards: Vec<String> = view
+                .cards()
+                .iter()
+                .map(|card| card.ask.pr.to_string())
+                .collect();
+            assert_eq!(cards, ["example-org/infra#8"], "the inbox leaves it out");
+            assert!(
+                matches!(view, crate::model::ReviewsView::Listed { dismissed: 1, .. }),
+                "and counts it"
+            );
+        }
+        assert!(matches!(
+            handle.dismiss_review(&shown.ask()),
+            Err(ReviewActionError::NotInQueue(_))
+        ));
+        drop(handle);
+
+        let restarted = idle_handle(reviews_config(&dir));
+        queue_read(&restarted, vec![shown.clone(), other]);
+        assert_eq!(waiting(&restarted), ["example-org/infra#8"]);
+
+        restarted.restore_review(&shown.ask()).unwrap();
+        assert_eq!(
+            waiting(&restarted),
+            ["example-org/infra#7", "example-org/infra#8"]
+        );
+        assert!(matches!(
+            restarted.restore_review(&shown.ask()),
+            Err(ReviewActionError::NotDismissed { .. })
+        ));
+    }
+
+    /// A dismissal the journal cannot record changes nothing: the card stays, and the refusal
+    /// says nothing changed. Mutation: dismiss in the watch before the write (the card is
+    /// gone), or swallow the write's error (the call succeeds).
+    #[test]
+    fn a_dismissal_the_journal_cannot_record_changes_nothing() {
+        let dir = Scratch::new("dismiss-unwritable");
+        let request = review_request(7, &ts_ago(60));
+        let handle = idle_handle(reviews_config(&dir));
+        queue_read(&handle, vec![request.clone()]);
+        // A directory where the journal's file goes: the append cannot open it.
+        std::fs::create_dir(dir.0.join("state").join(reviews::journal::FILE)).unwrap();
+        let outcome = handle.dismiss_review(&request.ask());
+        assert!(
+            matches!(outcome, Err(ReviewActionError::NotRecorded(_))),
+            "{outcome:?}"
+        );
+        assert_eq!(waiting(&handle), ["example-org/infra#7"]);
     }
 
     /// Reads this machine's real sources; run with `CONN_CONFIG=<file> cargo test -- --ignored`.

@@ -5,11 +5,11 @@
 
 use super::SourceState;
 use crate::gh::PullRequestRef;
-use crate::reviews::Request;
 use crate::reviews::classify::{FlaggedBy, Verdict};
 use crate::reviews::github::CommitSha;
 use crate::reviews::journal::Entry as JournalEntry;
 use crate::reviews::watch::{Reading, Watch};
+use crate::reviews::{Ask, Request};
 use crate::types::{Instant, Link, LinkTargets, SafeUrl};
 use crate::util::redact::Redacted;
 
@@ -24,11 +24,13 @@ pub enum ReviewsView {
         at: Instant,
         reason: Redacted<String>,
     },
-    /// The cards, newest request first. `problems` are channels and pull requests that one
-    /// read could not see; `failure` is a later read that did not work at all.
+    /// The cards, newest request first. `dismissed` counts the requests the user left out;
+    /// `problems` are channels and pull requests that one read could not see; `failure` is a
+    /// later read that did not work at all.
     Listed {
         read_at: Instant,
         cards: Vec<ReviewCard>,
+        dismissed: usize,
         problems: Vec<Redacted<String>>,
         failure: Option<(Instant, Redacted<String>)>,
     },
@@ -37,7 +39,8 @@ pub enum ReviewsView {
 /// One pull request waiting on the user, with the message that asked.
 #[derive(Debug, Clone)]
 pub struct ReviewCard {
-    pub pr: PullRequestRef,
+    /// The pull request and the message that asked; what Dismiss posts back.
+    pub ask: Ask,
     /// Absent when the pull request's parts do not form a link.
     pub pr_url: Option<SafeUrl>,
     pub title: Redacted<String>,
@@ -87,14 +90,14 @@ impl ReviewsView {
             },
             Reading::Read { queue, failure } => Self::Listed {
                 read_at: queue.read_at,
-                cards: queue
-                    .requests
-                    .iter()
+                cards: watch
+                    .waiting()
                     .map(|request| {
                         let verdict = watch.verdict(&request.pr, &request.facts.head);
                         card(request, verdict, targets)
                     })
                     .collect(),
+                dismissed: watch.dismissed_count(),
                 problems: queue
                     .problems
                     .iter()
@@ -135,19 +138,10 @@ fn card_verdict(verdict: Option<&Verdict>) -> CardVerdict {
 }
 
 fn card(request: &Request, verdict: Option<&Verdict>, targets: &LinkTargets) -> ReviewCard {
-    let pr_link = Link::PullRequest {
-        owner: request.pr.owner().to_owned(),
-        repo: request.pr.repo().to_owned(),
-        number: request.pr.number().get(),
-    };
-    let message_link = Link::SlackThread {
-        channel: request.message.channel.as_str().to_owned(),
-        ts: request.message.ts.as_str().to_owned(),
-    };
     let facts = &request.facts;
     ReviewCard {
-        pr: request.pr.clone(),
-        pr_url: pr_link.url(targets).ok(),
+        ask: request.ask(),
+        pr_url: pr_link(&request.pr).url(targets).ok(),
         title: Redacted::of(&facts.title),
         author: Redacted::of(&facts.author),
         head: facts.head.clone(),
@@ -157,26 +151,52 @@ fn card(request: &Request, verdict: Option<&Verdict>, targets: &LinkTargets) -> 
         requester: Redacted::of(&request.message.author),
         request: Redacted::of(&request.message.text),
         requested_at: request.message.ts.posted_at(),
-        message_url: message_link.url(targets).ok(),
+        message_url: message_url(
+            request.message.channel.as_str(),
+            request.message.ts.as_str(),
+            targets,
+        ),
         verdict: card_verdict(verdict),
     }
 }
 
-/// One approval made from a review card, as the approvals page shows it.
+/// One thing done from a review card, as the review log shows it.
 #[derive(Debug, Clone)]
-pub struct ApprovalRow {
+pub struct ReviewLogRow {
     pub at: Instant,
     /// `owner/repo#n`, as recorded; also what a retry posts back.
     pub pr: String,
     pub pr_url: Option<SafeUrl>,
-    pub head: String,
     pub title: Redacted<String>,
     pub author: Redacted<String>,
     pub requester: Redacted<String>,
     pub message_url: Option<SafeUrl>,
-    pub verdict: Redacted<String>,
-    pub flags: Vec<Redacted<String>>,
-    pub reaction: Reaction,
+    pub outcome: ReviewOutcome,
+}
+
+/// What was done from the card, and where that stands.
+#[derive(Debug, Clone)]
+pub enum ReviewOutcome {
+    Approved {
+        head: String,
+        verdict: Redacted<String>,
+        flags: Vec<Redacted<String>>,
+        reaction: Reaction,
+    },
+    Dismissed(Dismissal),
+}
+
+/// Where a dismissal stands.
+#[derive(Debug, Clone)]
+pub enum Dismissal {
+    /// The card is out of the inbox; Restore posts this ask.
+    Standing(Ask),
+    Restored(Instant),
+    /// Holds no card back any more: asked again since, past the lookback, or no longer
+    /// waiting.
+    Lapsed,
+    /// The journal's line names no ask, so where it stands cannot be told.
+    Unreadable,
 }
 
 /// Where the 👍 of an approval stands.
@@ -193,9 +213,15 @@ pub enum Reaction {
     },
 }
 
-/// The journal as rows, newest first: each approval with the latest outcome of its 👍.
-pub fn approvals(entries: &[JournalEntry], targets: &LinkTargets) -> Vec<ApprovalRow> {
-    let mut rows: Vec<ApprovalRow> = Vec::new();
+/// The journal as rows, newest first: each approval with the latest outcome of its 👍, each
+/// dismissal with where it stands. `holds_back` says whether a dismissal still holds a card
+/// back; it is the watch's to say, so the log and the inbox never disagree.
+pub fn review_log(
+    entries: &[JournalEntry],
+    holds_back: impl Fn(&Ask) -> bool,
+    targets: &LinkTargets,
+) -> Vec<ReviewLogRow> {
+    let mut rows: Vec<ReviewLogRow> = Vec::new();
     for entry in entries {
         match entry {
             JournalEntry::Approved {
@@ -209,27 +235,24 @@ pub fn approvals(entries: &[JournalEntry], targets: &LinkTargets) -> Vec<Approva
                 ts,
                 verdict,
                 flags,
-            } => rows.push(ApprovalRow {
+            } => rows.push(ReviewLogRow {
                 at: *at,
                 pr_url: pr_url(pr, targets),
                 pr: pr.clone(),
-                head: head.clone(),
                 title: Redacted::of(title),
                 author: Redacted::of(author),
                 requester: Redacted::of(requester),
-                message_url: Link::SlackThread {
-                    channel: channel.clone(),
-                    ts: ts.clone(),
-                }
-                .url(targets)
-                .ok(),
-                verdict: Redacted::of(verdict),
-                flags: flags.iter().map(|flag| Redacted::of(flag)).collect(),
-                reaction: Reaction::Pending,
+                message_url: message_url(channel, ts, targets),
+                outcome: ReviewOutcome::Approved {
+                    head: head.clone(),
+                    verdict: Redacted::of(verdict),
+                    flags: flags.iter().map(|flag| Redacted::of(flag)).collect(),
+                    reaction: Reaction::Pending,
+                },
             }),
             JournalEntry::Reacted { at, pr, head } => {
-                if let Some(row) = latest(&mut rows, pr, head) {
-                    row.reaction = Reaction::Added { at: *at };
+                if let Some(reaction) = latest_reaction(&mut rows, pr, head) {
+                    *reaction = Reaction::Added { at: *at };
                 }
             }
             JournalEntry::ReactionFailed {
@@ -238,33 +261,96 @@ pub fn approvals(entries: &[JournalEntry], targets: &LinkTargets) -> Vec<Approva
                 head,
                 reason,
             } => {
-                if let Some(row) = latest(&mut rows, pr, head) {
-                    row.reaction = Reaction::Failed {
+                if let Some(reaction) = latest_reaction(&mut rows, pr, head) {
+                    *reaction = Reaction::Failed {
                         at: *at,
                         reason: Redacted::of(reason),
                     };
                 }
             }
+            JournalEntry::Dismissed {
+                at,
+                pr,
+                title,
+                author,
+                requester,
+                channel,
+                ts,
+            } => rows.push(ReviewLogRow {
+                at: *at,
+                pr_url: pr_url(pr, targets),
+                pr: pr.clone(),
+                title: Redacted::of(title),
+                author: Redacted::of(author),
+                requester: Redacted::of(requester),
+                message_url: message_url(channel, ts, targets),
+                outcome: ReviewOutcome::Dismissed(
+                    entry
+                        .ask()
+                        .map_or(Dismissal::Unreadable, Dismissal::Standing),
+                ),
+            }),
+            JournalEntry::Restored { at, .. } => {
+                let Some(restored) = entry.ask() else {
+                    continue;
+                };
+                for row in &mut rows {
+                    if let ReviewOutcome::Dismissed(dismissal) = &mut row.outcome
+                        && matches!(dismissal, Dismissal::Standing(ask) if *ask == restored)
+                    {
+                        *dismissal = Dismissal::Restored(*at);
+                    }
+                }
+            }
+        }
+    }
+    for row in &mut rows {
+        if let ReviewOutcome::Dismissed(dismissal) = &mut row.outcome
+            && matches!(dismissal, Dismissal::Standing(ask) if !holds_back(ask))
+        {
+            *dismissal = Dismissal::Lapsed;
         }
     }
     rows.reverse();
     rows
 }
 
-fn latest<'r>(rows: &'r mut [ApprovalRow], pr: &str, head: &str) -> Option<&'r mut ApprovalRow> {
+/// The 👍 of the latest approval of `pr` at `head`.
+fn latest_reaction<'r>(
+    rows: &'r mut [ReviewLogRow],
+    pr: &str,
+    head: &str,
+) -> Option<&'r mut Reaction> {
     rows.iter_mut()
         .rev()
-        .find(|row| row.pr == pr && row.head == head)
+        .find_map(|row| match &mut row.outcome {
+            ReviewOutcome::Approved {
+                head: approved,
+                reaction,
+                ..
+            } if row.pr == pr && approved == head => Some(reaction),
+            ReviewOutcome::Approved { .. } | ReviewOutcome::Dismissed(_) => None,
+        })
 }
 
 /// The link of an `owner/repo#n` the journal recorded.
 fn pr_url(pr: &str, targets: &LinkTargets) -> Option<SafeUrl> {
-    let (repository, number) = pr.split_once('#')?;
-    let (owner, repo) = repository.split_once('/')?;
+    pr_link(&pr.parse().ok()?).url(targets).ok()
+}
+
+fn pr_link(pr: &PullRequestRef) -> Link {
     Link::PullRequest {
-        owner: owner.to_owned(),
-        repo: repo.to_owned(),
-        number: number.parse().ok()?,
+        owner: pr.owner().to_owned(),
+        repo: pr.repo().to_owned(),
+        number: pr.number().get(),
+    }
+}
+
+/// The link of the Slack message at `ts` in `channel`.
+fn message_url(channel: &str, ts: &str, targets: &LinkTargets) -> Option<SafeUrl> {
+    Link::SlackThread {
+        channel: channel.to_owned(),
+        ts: ts.to_owned(),
     }
     .url(targets)
     .ok()
@@ -349,24 +435,94 @@ mod tests {
                 reason: "for another commit".to_owned(),
             },
         ];
-        let rows = approvals(&entries, &link_targets());
-        let shown: Vec<(&str, &str)> = rows
-            .iter()
-            .map(|row| {
-                let reaction = match row.reaction {
-                    Reaction::Pending => "pending",
-                    Reaction::Added { .. } => "added",
-                    Reaction::Failed { .. } => "failed",
-                };
-                (row.pr.as_str(), reaction)
-            })
-            .collect();
-        assert_eq!(shown, [("o/b#2", "pending"), ("o/a#1", "added")]);
+        let rows = review_log(&entries, |_| true, &link_targets());
+        assert_eq!(shown(&rows), [("o/b#2", "pending"), ("o/a#1", "added")]);
         assert_eq!(
             rows.first()
                 .and_then(|row| row.pr_url.as_ref())
                 .map(SafeUrl::as_str),
             Some("https://github.com/o/b/pull/2")
+        );
+    }
+
+    /// Each row's pull request and what became of it, in a word.
+    fn shown(rows: &[ReviewLogRow]) -> Vec<(&str, &str)> {
+        rows.iter()
+            .map(|row| {
+                let outcome = match &row.outcome {
+                    ReviewOutcome::Approved { reaction, .. } => match reaction {
+                        Reaction::Pending => "pending",
+                        Reaction::Added { .. } => "added",
+                        Reaction::Failed { .. } => "failed",
+                    },
+                    ReviewOutcome::Dismissed(Dismissal::Standing(_)) => "dismissed",
+                    ReviewOutcome::Dismissed(Dismissal::Restored(_)) => "restored",
+                    ReviewOutcome::Dismissed(Dismissal::Lapsed) => "lapsed",
+                    ReviewOutcome::Dismissed(Dismissal::Unreadable) => "unreadable",
+                };
+                (row.pr.as_str(), outcome)
+            })
+            .collect()
+    }
+
+    fn dismissed(pr: &str, ts: &str, at_text: &str) -> JournalEntry {
+        JournalEntry::Dismissed {
+            at: at(at_text),
+            pr: pr.to_owned(),
+            title: "t".to_owned(),
+            author: "bo".to_owned(),
+            requester: "Ada".to_owned(),
+            channel: "C0123ABCD".to_owned(),
+            ts: ts.to_owned(),
+        }
+    }
+
+    fn restored(pr: &str, ts: &str, at_text: &str) -> JournalEntry {
+        JournalEntry::Restored {
+            at: at(at_text),
+            pr: pr.to_owned(),
+            channel: "C0123ABCD".to_owned(),
+            ts: ts.to_owned(),
+        }
+    }
+
+    /// A dismissal is its own row, restored only by an undoing of the same ask — every row of
+    /// it, so no Restore is left on a duplicate — while one of another message of the same
+    /// pull request leaves it standing; a dismissal that holds no card back has lapsed, and
+    /// one whose line names no ask is unreadable; a 👍 outcome never lands on a dismissal.
+    /// Mutation: match a restore by pull request alone (`o/a#1` reads restored), restore only
+    /// the latest row (the older `o/c#3` stays dismissed), ignore `holds_back` (`o/d#4` reads
+    /// dismissed), or let a reaction land on any row of the pull request (the approval stays
+    /// pending).
+    #[test]
+    fn a_dismissal_is_a_row_that_stands_until_restored_or_lapsed() {
+        let entries = vec![
+            approved("o/a#1", "aaaaaaa", "2026-10-29T10:00:00Z"),
+            dismissed("o/a#1", "1700000000.000200", "2026-10-29T10:01:00Z"),
+            dismissed("o/c#3", "1700000000.000300", "2026-10-29T10:02:00Z"),
+            dismissed("o/c#3", "1700000000.000300", "2026-10-29T10:02:01Z"),
+            dismissed("o/d#4", "1690000000.000400", "2026-10-29T10:02:02Z"),
+            dismissed("nope", "1700000000.000500", "2026-10-29T10:02:03Z"),
+            restored("o/a#1", "1700000000.000999", "2026-10-29T10:03:00Z"),
+            restored("o/c#3", "1700000000.000300", "2026-10-29T10:04:00Z"),
+            JournalEntry::Reacted {
+                at: at("2026-10-29T10:05:00Z"),
+                pr: "o/a#1".to_owned(),
+                head: "aaaaaaa".to_owned(),
+            },
+        ];
+        let holds_back = |ask: &Ask| ask.pr.to_string() != "o/d#4";
+        let rows = review_log(&entries, holds_back, &link_targets());
+        assert_eq!(
+            shown(&rows),
+            [
+                ("nope", "unreadable"),
+                ("o/d#4", "lapsed"),
+                ("o/c#3", "restored"),
+                ("o/c#3", "restored"),
+                ("o/a#1", "dismissed"),
+                ("o/a#1", "added")
+            ]
         );
     }
 }

@@ -1,17 +1,22 @@
 //! Review requests as inbox cards: each pull request waiting on the user, the message that
-//! asked, and what reading the queue could not see.
+//! asked, and what reading the queue could not see; and the review log, of what was done from
+//! the cards.
 
 use maud::{Html, html};
 
 use super::Ctx;
 use super::card::post_button;
 use super::fmt::{ago, clock, external_link, redact};
-use crate::model::{CardVerdict, Reaction, ReviewCard, ReviewsView};
+use crate::model::{
+    CardVerdict, Dismissal, Reaction, ReviewCard, ReviewLogRow, ReviewOutcome, ReviewsView,
+};
+use crate::reviews::Ask;
 use crate::reviews::classify::FlaggedBy;
 use crate::types::SafeUrl;
-use crate::web::route::PostRoute;
+use crate::web::route::{Page, PostRoute};
 
-/// The review part of the inbox: what could not be read, then a card per request.
+/// The review part of the inbox: what could not be read, then a card per request, then how
+/// many requests are dismissed, linking the log that can restore them.
 pub(super) fn section(ctx: &Ctx<'_>) -> Html {
     match &ctx.model.reviews {
         ReviewsView::Off | ReviewsView::NeverRead => html! {},
@@ -22,6 +27,7 @@ pub(super) fn section(ctx: &Ctx<'_>) -> Html {
         },
         ReviewsView::Listed {
             cards,
+            dismissed,
             problems,
             failure,
             read_at,
@@ -36,6 +42,12 @@ pub(super) fn section(ctx: &Ctx<'_>) -> Html {
                 p.problem { "Review requests: " (problem) }
             }
             @for card in cards { (review_card(ctx, card)) }
+            @if *dismissed > 0 {
+                p.muted {
+                    (dismissed) @if *dismissed == 1 { " review request is" } @else { " review requests are" }
+                    " dismissed; the " a href=(Page::ReviewLog.to_string()) { "Review log" } " can restore them."
+                }
+            }
         },
     }
 }
@@ -74,8 +86,20 @@ fn files_url(pr: &SafeUrl) -> SafeUrl {
     SafeUrl::parse(&format!("{}/files", pr.as_str())).unwrap_or_else(|_| pr.clone())
 }
 
+/// A button posting `ask` to `route`, as Dismiss and Restore do.
+fn ask_button(route: PostRoute, ask: &Ask, label: &str) -> Html {
+    let pr = ask.pr.to_string();
+    let fields = [
+        ("pr", pr.as_str()),
+        ("channel", ask.channel.as_str()),
+        ("ts", ask.ts.as_str()),
+    ];
+    post_button(route, &fields, label, "")
+}
+
 fn review_card(ctx: &Ctx<'_>, card: &ReviewCard) -> Html {
-    let pr_text = redact(&card.pr.to_string());
+    let pr = card.ask.pr.to_string();
+    let pr_text = redact(&pr);
     html! {
         article.card.review {
             div.card-head {
@@ -107,28 +131,30 @@ fn review_card(ctx: &Ctx<'_>, card: &ReviewCard) -> Html {
             div.actions {
                 (post_button(
                     PostRoute::ApproveReview,
-                    &[("pr", &card.pr.to_string()), ("head", card.head.as_str())],
+                    &[("pr", &pr), ("head", card.head.as_str())],
                     "Approve",
                     "primary",
                 ))
+                (ask_button(PostRoute::DismissReview, &card.ask, "Dismiss"))
             }
         }
     }
 }
 
-/// The approvals made from review cards, newest first, with how each 👍 went.
-pub(super) fn approvals_page(ctx: &Ctx<'_>) -> Html {
-    let Some(rows) = &ctx.model.approvals else {
+/// What was done from review cards, newest first: each approval with how its 👍 went, each
+/// dismissal with a Restore while it stands.
+pub(super) fn log_page(ctx: &Ctx<'_>) -> Html {
+    let Some(rows) = &ctx.model.review_log else {
         return html! {
-            p.empty { "No [reviews] section is configured, so there are no review cards to approve." }
+            p.empty { "No [reviews] section is configured, so there are no review cards to approve or dismiss." }
         };
     };
     html! {
         @if rows.is_empty() {
-            p.empty { "Nothing approved from a review card yet." }
+            p.empty { "Nothing approved or dismissed from a review card yet." }
         } @else {
             table.items {
-                tr { th { "When" } th { "Pull request" } th { "Asked by" } th { "Verdict" } th { "👍" } }
+                tr { th { "When" } th { "Pull request" } th { "Asked by" } th { "Done" } th { "Outcome" } }
                 @for row in rows {
                     tr {
                         td.when { (clock(ctx.zone, row.at)) }
@@ -147,29 +173,55 @@ pub(super) fn approvals_page(ctx: &Ctx<'_>) -> Html {
                                 (row.requester)
                             }
                         }
-                        td.verdict {
-                            (row.verdict)
-                            @if !row.flags.is_empty() {
-                                details.flags {
-                                    summary.muted { (row.flags.len()) @if row.flags.len() == 1 { " point" } @else { " points" } }
-                                    ul { @for flag in &row.flags { li { (flag) } } }
-                                }
-                            }
-                        }
-                        td.reaction {
-                            @match &row.reaction {
-                                Reaction::Pending => span.muted { "adding…" },
-                                Reaction::Added { at } => span { "added " (ago(*at, ctx.now)) },
-                                Reaction::Failed { reason, .. } => {
-                                    span.problem { "failed: " (reason) }
-                                    " "
-                                    (post_button(PostRoute::RetryReaction, &[("pr", &row.pr), ("head", &row.head)], "Retry", ""))
-                                }
-                            }
-                        }
+                        (done_cells(ctx, row))
                     }
                 }
             }
         }
+    }
+}
+
+/// What a log row did, and how that went: an approval's verdict and its 👍, or a dismissal and
+/// where it stands.
+fn done_cells(ctx: &Ctx<'_>, row: &ReviewLogRow) -> Html {
+    match &row.outcome {
+        ReviewOutcome::Approved {
+            head,
+            verdict,
+            flags,
+            reaction,
+        } => html! {
+            td.verdict {
+                "approved · " (verdict)
+                @if !flags.is_empty() {
+                    details.flags {
+                        summary.muted { (flags.len()) @if flags.len() == 1 { " point" } @else { " points" } }
+                        ul { @for flag in flags { li { (flag) } } }
+                    }
+                }
+            }
+            td.reaction {
+                @match reaction {
+                    Reaction::Pending => span.muted { "👍 adding…" },
+                    Reaction::Added { at } => span { "👍 added " (ago(*at, ctx.now)) },
+                    Reaction::Failed { reason, .. } => {
+                        span.problem { "👍 failed: " (reason) }
+                        " "
+                        (post_button(PostRoute::RetryReaction, &[("pr", &row.pr), ("head", head)], "Retry", ""))
+                    }
+                }
+            }
+        },
+        ReviewOutcome::Dismissed(dismissal) => html! {
+            td { "dismissed" }
+            td {
+                @match dismissal {
+                    Dismissal::Standing(ask) => (ask_button(PostRoute::RestoreReview, ask, "Restore")),
+                    Dismissal::Restored(at) => span.muted { "restored " (ago(*at, ctx.now)) },
+                    Dismissal::Lapsed => span.muted { "lapsed: holds no card back" },
+                    Dismissal::Unreadable => span.problem { "the journal's line names no ask" },
+                }
+            }
+        },
     }
 }

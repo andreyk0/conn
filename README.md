@@ -157,8 +157,10 @@ was viewed in the last hour. Each card is classified once per commit: fixed rule
 control, secrets, migrations, removed infrastructure, size) that a model cannot overrule, then a
 tool-less model that may add flags; a card that needs a look says why in a highlighted box.
 **Approve** approves the commit the card showed (a newer push is refused), then puts 👍 on the
-message that asked. Every approval and its 👍 is in `reviews-journal.jsonl` in the state directory
-and on the Approvals page, with Retry for a 👍 that failed.
+message that asked. **Dismiss** takes a card out of the inbox, say when someone else will look,
+until a newer message asks again; it stays out across restarts, and the Review log can restore it.
+Every approval, its 👍 and every dismissal is in `reviews-journal.jsonl` in the state directory
+and on the Review log page, with Retry for a 👍 that failed.
 
 The card you clicked last (to open its terminal, say) is outlined in orange, so coming back to the
 page finds it again; each browser tab remembers its own. The card of the session whose terminal

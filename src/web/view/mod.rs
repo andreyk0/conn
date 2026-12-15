@@ -178,7 +178,7 @@ pub(super) fn render(ctx: &Ctx<'_>, page: &Page) -> Result<Html, NotFound> {
         Page::Dormant => (Nav::Dormant, "Dormant", pages::dormant(ctx)),
         Page::Map => (Nav::Map, "Map", map::page(ctx)),
         Page::WorkItems => (Nav::WorkItems, "Work items", work_items::page(ctx)),
-        Page::Approvals => (Nav::Approvals, "Approvals", reviews::approvals_page(ctx)),
+        Page::ReviewLog => (Nav::ReviewLog, "Review log", reviews::log_page(ctx)),
         Page::Pam => (Nav::Pam, "PAM", pam::page(ctx)),
         Page::Search(query) => (Nav::Search, "Search", search::page(ctx, query.as_ref())),
         Page::Health => (Nav::Health, "Health", pages::health(ctx)),
@@ -197,7 +197,7 @@ enum Nav {
     Map,
     Dormant,
     WorkItems,
-    Approvals,
+    ReviewLog,
     Pam,
     Search,
     Health,
@@ -213,7 +213,7 @@ impl Nav {
         Self::Map,
         Self::Dormant,
         Self::WorkItems,
-        Self::Approvals,
+        Self::ReviewLog,
         Self::Pam,
         Self::Search,
         Self::Health,
@@ -229,7 +229,7 @@ impl Nav {
             | Self::Dormant
             | Self::Map
             | Self::WorkItems
-            | Self::Approvals
+            | Self::ReviewLog
             | Self::Search
             | Self::Health => true,
         }
@@ -243,7 +243,7 @@ impl Nav {
             Self::Dormant => "Dormant",
             Self::Map => "Map",
             Self::WorkItems => "Work items",
-            Self::Approvals => "Approvals",
+            Self::ReviewLog => "Review log",
             Self::Pam => "PAM",
             Self::Search => "Search",
             Self::Health => "Health",
@@ -258,7 +258,7 @@ impl Nav {
             Self::Dormant => Page::Dormant,
             Self::Map => Page::Map,
             Self::WorkItems => Page::WorkItems,
-            Self::Approvals => Page::Approvals,
+            Self::ReviewLog => Page::ReviewLog,
             Self::Pam => Page::Pam,
             Self::Search => Page::Search(None),
             Self::Health => Page::Health,

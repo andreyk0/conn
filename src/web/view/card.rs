@@ -289,6 +289,8 @@ const fn kind_of(route: PostRoute) -> &'static str {
         | PostRoute::RefreshWorkItems
         | PostRoute::ApproveReview
         | PostRoute::RetryReaction
+        | PostRoute::DismissReview
+        | PostRoute::RestoreReview
         | PostRoute::SaveSessions
         | PostRoute::DeleteSave
         | PostRoute::RequestGrant

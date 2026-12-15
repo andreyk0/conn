@@ -24,7 +24,7 @@ use crate::types::{Instant, Link};
 use crate::util::runner::CommandRunner;
 use github::{CommitSha, PrFacts};
 use headless::HeadlessError;
-use slack::{ChannelId, Message, ThreadCache, ThreadParent};
+use slack::{ChannelId, Message, SlackTs, ThreadCache, ThreadParent};
 
 /// How far back a message still asks. Review requests are immediate: one older than this has
 /// been answered, given to someone else, or asked again, and the new ask is a new message.
@@ -47,6 +47,27 @@ pub struct Request {
     pub pr: PullRequestRef,
     pub message: Message,
     pub facts: PrFacts,
+}
+
+impl Request {
+    /// The ask this request stands for: its pull request and the message that asked.
+    pub fn ask(&self) -> Ask {
+        Ask {
+            pr: self.pr.clone(),
+            channel: self.message.channel.clone(),
+            ts: self.message.ts.clone(),
+        }
+    }
+}
+
+/// One ask for a review: a pull request and the message that asked for it. A dismissal is of
+/// an ask, so a newer message asking for the same pull request is a new ask, and its card is
+/// back; new commits are not.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Ask {
+    pub pr: PullRequestRef,
+    pub channel: ChannelId,
+    pub ts: SlackTs,
 }
 
 /// Something one read could not see.
@@ -156,8 +177,6 @@ pub async fn read_queue(
 /// Why a click on Approve did not approve.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApproveError {
-    #[error("{0} is not in the review queue; reload the page")]
-    NotInQueue(PullRequestRef),
     #[error("{pr} has new commits since its card was drawn (now at {}); reload the page", now.short())]
     Moved { pr: PullRequestRef, now: CommitSha },
     #[error("{0} no longer waits on you: merged, closed or already approved")]
@@ -199,10 +218,9 @@ pub fn newest_per_pull_request(
     extractor: &Extractor,
     now: Instant,
 ) -> Vec<(PullRequestRef, Message)> {
-    let since = lookback_start(now).as_second();
     let mut newest: HashMap<PullRequestRef, Message> = HashMap::new();
     for message in messages {
-        if message.ts.seconds() < since {
+        if !within_lookback(&message.ts, now) {
             continue;
         }
         let prs: Vec<PullRequestRef> = extractor
@@ -210,7 +228,13 @@ pub fn newest_per_pull_request(
             .found
             .iter()
             .filter(|found| matches!(found.link, Link::PullRequest { .. }))
-            .filter_map(|found| PullRequestRef::try_from(&found.link).ok())
+            .filter_map(|found| {
+                PullRequestRef::try_from(&found.link)
+                    .inspect_err(|error| {
+                        tracing::warn!(link = %found.link, %error, ts = %message.ts, "a pull request a review message links cannot be asked about; skipped");
+                    })
+                    .ok()
+            })
             .collect();
         for pr in prs {
             let newer = newest.get(&pr).is_none_or(|held| held.ts < message.ts);
@@ -226,6 +250,11 @@ pub fn newest_per_pull_request(
     });
     ordered.truncate(REQUESTS_MAX);
     ordered
+}
+
+/// Whether a message posted at `ts` still asks at `now`: it is no older than [`LOOKBACK_DAYS`].
+pub fn within_lookback(ts: &SlackTs, now: Instant) -> bool {
+    ts.seconds() >= lookback_start(now).as_second()
 }
 
 /// The oldest instant a message may be from and still ask: [`LOOKBACK_DAYS`] before `now`.

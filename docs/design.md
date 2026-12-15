@@ -22,7 +22,7 @@ these subcommands.
   a map of the active sessions as a dependency graph of what they own, run, wait on and collided
   over; the user's open Jira work items with the session that owns each;
   who owns what across the sessions; pull requests someone asked the user in Slack to approve (as inbox cards, approvable in
-  one click) and the approvals made that way; a search over the prompts the sessions hold; and,
+  one click, or dismissed until asked again) and the approvals and dismissals made that way; a search over the prompts the sessions hold; and,
   where configured, the follow-ups: what is due, who should act on it and the prompt to hand
   them; and, where configured, the GCP PAM entitlements the user may request, each with the
   grant held and its time left, requested in one click for a length PAM accepts (break-glass
@@ -494,8 +494,16 @@ model that could not answer leaves the request unclassified, never routine.
 a new commit, or a pull request that no longer waits, refuses the click. The approval is
 `gh pr review --approve` as the user, recorded in the append-only `reviews-journal.jsonl` before
 the outcome is shown; then a 👍 is added to the Slack message that asked, in the background, and
-that outcome is journalled too. The approvals page lists the journal, with Retry for a 👍 that
-failed.
+that outcome is journalled too.
+
+**Dismiss** leaves a request waiting but takes its card out of the inbox. What is dismissed is the
+ask, the pull request and the message that asked: a newer message asking for the same pull request
+is a new ask and brings the card back, a new commit does not. The dismissal is journalled before
+the card goes, so a refused write changes nothing, and the journal is read back at start-up; a
+dismissal is forgotten once its message is past the two-day lookback of the queue last read, since
+that message no longer asks. The inbox says how many cards are dismissed. The review log, at
+`/approvals`, lists the journal: each approval with Retry for a 👍 that failed, each dismissal with
+Restore while it stands.
 
 ## Sources and precedence
 
@@ -623,7 +631,7 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
   error on the page); `answers.jsonl`, append-only, by the sessions' `conn answer`; `names.jsonl`,
   append-only, the names the human gives sessions (Rename on a session's page, and a `/rename` the
   hook records), where the latest line per session decides and a `null` name takes it away;
-  `reviews-journal.jsonl`, the approvals, append-only;
+  `reviews-journal.jsonl`, the approvals and dismissals, append-only;
   `jira-work-items.json`, `jira-comments.json` and `gists.json`, derived caches replaced when they cannot
   be read; `ledger.jsonl`, append-only, by the sessions' own ledger commands; `serve.lock`, which
   holds the serving process's id; `serve.sock`, the control socket, while it serves; `saves/`, the saved sets of sessions (the automatic one
@@ -692,7 +700,7 @@ human's click, of the commit the card showed.
   only thing the tool does to anything outside this machine, and nothing but the human's click
   starts it.
 - **Everything on disk is derived or append-only.** The seen and pinned marks are the human's;
-  the event log, the approvals journal and the ledger are append-only; the work items and the
+  the event log, the review journal and the ledger are append-only; the work items and the
   gists are caches rebuilt by reading Jira and running the model again.
 - **One server per state directory.** `conn serve` takes an exclusive `flock` on `serve.lock`
   before it reads or writes anything, and a second one is refused, naming the first one's process

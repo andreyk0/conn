@@ -2,12 +2,12 @@
 //!
 //! **Nothing here writes to a session or resumes one; what reaches out as the user (approving
 //! a review, asking PAM for a grant) is a click on its own button, never a side effect.** The
-//! changes
-//! are exactly: the seen and pinned marks (`seen.json`), a request to read a pull request's
-//! state or the Jira work items again, raising a terminal window the compositor already
-//! shows, approving a review request, making or deleting a saved set of sessions, asking PAM
-//! for a grant, asking for the PAM inventory to be read again, and asking the desktop to open a
-//! local HTML file in the browser. Every other module of the site only reads the model.
+//! changes are exactly: the seen and pinned marks (`seen.json`), a request to read a pull
+//! request's state or the Jira work items again, raising a terminal window the compositor
+//! already shows, approving a review request, dismissing one or undoing that (the review
+//! journal), making or deleting a saved set of sessions, asking PAM for a grant, asking for the
+//! PAM inventory to be read again, and asking the desktop to open a local HTML file in the
+//! browser. Every other module of the site only reads the model.
 //!
 //! A request body is parsed once, at the boundary, into an [`Action`]; [`perform`] is the one
 //! function that acts on one, through [`crate::state::Handle`].
@@ -18,14 +18,16 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::route::PostRoute;
-use crate::gh::PullRequestRef;
+use crate::gh::{PullRequestRef, PullRequestRefError};
 use crate::links::Extractor;
 use crate::model::{DoneMarks, Model};
 use crate::names::{GivenName, NamesError};
 use crate::pam::RequestError;
 use crate::pam::gcloud::Justified;
 use crate::pam::ids::EntitlementName;
+use crate::reviews::Ask;
 use crate::reviews::github::CommitSha;
+use crate::reviews::slack::{ChannelId, SlackTs};
 use crate::saves::{SaveId, SavesError};
 use crate::sessions::windows::{
     TitleMatch, WindowMatch, find_window, focus_window, last_focused_terminal, pinned_suffix,
@@ -133,6 +135,14 @@ pub enum Action {
         pr: PullRequestRef,
         head: CommitSha,
     },
+    /// Leave a review request's card out of the inbox: it is decided elsewhere.
+    DismissReview {
+        ask: Ask,
+    },
+    /// Put a dismissed review request's card back.
+    RestoreReview {
+        ask: Ask,
+    },
     /// Keep the open sessions as a manual save.
     SaveSessions,
     /// Delete a kept save.
@@ -191,6 +201,12 @@ impl Action {
             PostRoute::RetryReaction => Self::RetryReaction {
                 pr: pr_field(fields)?,
                 head: head_field(fields)?,
+            },
+            PostRoute::DismissReview => Self::DismissReview {
+                ask: ask_fields(fields)?,
+            },
+            PostRoute::RestoreReview => Self::RestoreReview {
+                ask: ask_fields(fields)?,
             },
             PostRoute::RefreshLink => {
                 let link = link()?;
@@ -268,21 +284,39 @@ fn save_field(fields: &Fields) -> Result<SaveId, FieldError> {
 
 /// `owner/repo#n`, as a review card writes it.
 fn pr_field(fields: &Fields) -> Result<PullRequestRef, FieldError> {
-    let invalid = |problem: String| FieldError {
-        field: "pr",
-        problem: Problem::Invalid(problem),
-    };
-    let text = fields.required("pr")?.trim();
-    let (repository, number) = text
-        .split_once('#')
-        .ok_or_else(|| invalid("not owner/repo#number".to_owned()))?;
-    let (owner, repo) = repository
-        .split_once('/')
-        .ok_or_else(|| invalid("not owner/repo#number".to_owned()))?;
-    let number = number
+    fields
+        .required("pr")?
+        .trim()
         .parse()
-        .map_err(|_| invalid("not owner/repo#number".to_owned()))?;
-    PullRequestRef::new(owner, repo, number).map_err(|e| invalid(e.to_string()))
+        .map_err(|e: PullRequestRefError| FieldError {
+            field: "pr",
+            problem: Problem::Invalid(e.to_string()),
+        })
+}
+
+/// The Slack conversation of the message a review card's ask came from.
+fn channel_field(fields: &Fields) -> Result<ChannelId, FieldError> {
+    ChannelId::parse(fields.required("channel")?.trim()).map_err(|e| FieldError {
+        field: "channel",
+        problem: Problem::Invalid(e.to_string()),
+    })
+}
+
+/// The timestamp of the message a review card's ask came from.
+fn ts_field(fields: &Fields) -> Result<SlackTs, FieldError> {
+    SlackTs::parse(fields.required("ts")?.trim()).map_err(|e| FieldError {
+        field: "ts",
+        problem: Problem::Invalid(e.to_string()),
+    })
+}
+
+/// The ask a review card stands for: `pr`, `channel` and `ts`.
+fn ask_fields(fields: &Fields) -> Result<Ask, FieldError> {
+    Ok(Ask {
+        pr: pr_field(fields)?,
+        channel: channel_field(fields)?,
+        ts: ts_field(fields)?,
+    })
 }
 
 fn head_field(fields: &Fields) -> Result<CommitSha, FieldError> {
@@ -551,6 +585,8 @@ pub async fn perform(effects: &Effects<'_>, action: Action) -> Result<Done, Acti
         Action::RetryReaction { pr, head } => {
             handle.retry_reaction(Arc::clone(effects.runner), &pr.to_string(), head.as_str())?;
         }
+        Action::DismissReview { ask } => handle.dismiss_review(&ask)?,
+        Action::RestoreReview { ask } => handle.restore_review(&ask)?,
         Action::SaveSessions => {
             let model = effects.model.read().await;
             handle.save_sessions(&model)?;

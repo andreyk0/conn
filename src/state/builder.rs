@@ -24,7 +24,7 @@ use crate::model::{
     AnswerRead, CardEntry, FollowFault, FollowFaults, GhHealth, Health, HeldPrompt, LAST_TURN_ENDS,
     LinkView, Model, NOW_LINE_CHARS, NewAnswers, Notifications, Pin, PinnedAnswer, ReleaseRun,
     ReviewsView, ScanProgress, Scanned, Seen, SessionView, SourceState, Standing, Titles,
-    WaitStanding, Waiting, WorkItemsView, approvals, reviews_state, work_items_state,
+    WaitStanding, Waiting, WorkItemsView, review_log, reviews_state, work_items_state,
 };
 use crate::pending::{
     Alive, Classified, Evidence, Listed, Listing, ListingOpinion, ProcessFacts, RegistryOpinion,
@@ -64,8 +64,8 @@ pub struct Inputs<'a> {
     pub work_items: Option<&'a crate::jira::Reading>,
     /// What the review reads and the classifier gave; `None` where no channel is configured.
     pub reviews: Option<&'a crate::reviews::watch::Watch>,
-    /// The approvals journal, oldest first; `None` where no channel is configured.
-    pub approvals: Option<&'a [crate::reviews::journal::Entry]>,
+    /// The review journal, oldest first; `None` where no channel is configured.
+    pub review_journal: Option<&'a [crate::reviews::journal::Entry]>,
     /// The gists written so far.
     pub gists: &'a gist::Store,
     /// The plan's rate-limit windows as last read.
@@ -159,9 +159,12 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
         unknown_sessions,
         prompts,
         reviews: ReviewsView::of(inputs.reviews, inputs.links.targets),
-        approvals: inputs
-            .approvals
-            .map(|entries| approvals(entries, inputs.links.targets)),
+        review_log: inputs.review_journal.map(|entries| {
+            let holds_back = |ask: &crate::reviews::Ask| {
+                inputs.reviews.is_some_and(|watch| watch.holds_back(ask))
+            };
+            review_log(entries, holds_back, inputs.links.targets)
+        }),
         map,
         usage: inputs.usage.clone(),
         followups: followups_of(inputs, &work_items, &coordination, &sessions, &dormant),
@@ -1468,7 +1471,7 @@ mod tests {
                 gh: &self.gh,
                 work_items: Some(&self.work_items),
                 reviews: None,
-                approvals: None,
+                review_journal: None,
                 gists: &self.gists,
                 usage: &self.usage,
                 ledger: &self.ledger,
@@ -2487,7 +2490,7 @@ mod tests {
                 gh: &world.gh,
                 work_items: Some(&world.work_items),
                 reviews: None,
-                approvals: None,
+                review_journal: None,
                 gists: &world.gists,
                 usage: &world.usage,
                 ledger: &world.ledger,

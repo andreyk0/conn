@@ -496,14 +496,14 @@ fn action_status(error: &ActionError) -> StatusCode {
         ActionError::NoJira(_)
         | ActionError::Review(
             ReviewActionError::NotConfigured
-            | ReviewActionError::Approve(
-                ApproveError::NotInQueue(_)
-                | ApproveError::Moved { .. }
-                | ApproveError::NoLongerWaits(_),
-            ),
+            | ReviewActionError::NotInQueue(_)
+            | ReviewActionError::AskedAgain(_)
+            | ReviewActionError::Approve(ApproveError::Moved { .. } | ApproveError::NoLongerWaits(_)),
         ) => StatusCode::CONFLICT,
         ActionError::UnknownSession(_)
-        | ActionError::Review(ReviewActionError::NotApproved { .. }) => StatusCode::NOT_FOUND,
+        | ActionError::Review(
+            ReviewActionError::NotApproved { .. } | ReviewActionError::NotDismissed { .. },
+        ) => StatusCode::NOT_FOUND,
         ActionError::Review(ReviewActionError::Approve(ApproveError::GitHub { .. })) => {
             StatusCode::BAD_GATEWAY
         }
@@ -516,7 +516,9 @@ fn action_status(error: &ActionError) -> StatusCode {
             | SeenError::Unwritable { .. }
             | SeenError::Malformed { .. },
         )
-        | ActionError::Review(ReviewActionError::Unrecorded(_))
+        | ActionError::Review(
+            ReviewActionError::Unrecorded(_) | ReviewActionError::NotRecorded(_),
+        )
         | ActionError::Names(_)
         | ActionError::FileCheckStopped => StatusCode::INTERNAL_SERVER_ERROR,
         ActionError::SaveNow(SaveNowError::Saves(error)) | ActionError::Saves(error) => {

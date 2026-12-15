@@ -28,9 +28,10 @@ use crate::gist::{Ask, Gist, GistError, GistView};
 use crate::jira::WorkItemKey;
 use crate::links::Extractor;
 use crate::model::{
-    ApprovalRow, CardEntry, CardFlag, CardVerdict, FollowFault, FollowFaults, HeldPrompt, LinkView,
-    Model, Pin, Reaction, ReviewCard, ReviewsView, ScanProgress, Seen, SessionView, SourceState,
-    StatusSection, Teaser, Titles, WorkItemRow, WorkItemsFailure, WorkItemsFault, WorkItemsView,
+    CardEntry, CardFlag, CardVerdict, Dismissal, FollowFault, FollowFaults, HeldPrompt, LinkView,
+    Model, Pin, Reaction, ReviewCard, ReviewLogRow, ReviewOutcome, ReviewsView, ScanProgress, Seen,
+    SessionView, SourceState, StatusSection, Teaser, Titles, WorkItemRow, WorkItemsFailure,
+    WorkItemsFault, WorkItemsView,
 };
 use crate::state::{self, Handle};
 use crate::testutil::{Scratch, ago as at, session_id as sid};
@@ -3679,7 +3680,7 @@ async fn the_nav_lists_every_page_in_order() {
             r#"<a href="/">Inbox (3)</a><a href="/sessions">Sessions</a>"#,
             r#"<a href="/followups">Follow-ups</a><a href="/map">Map</a>"#,
             r#"<a href="/dormant">Dormant</a>"#,
-            r#"<a href="/work-items">Work items</a><a href="/approvals">Approvals</a>"#,
+            r#"<a href="/work-items">Work items</a><a href="/approvals">Review log</a>"#,
             r#"<a href="/search">Search</a><a href="/health" class="active">Health</a>"#,
         ),
     );
@@ -4734,13 +4735,17 @@ fn review_card(pr: &str, title: &str) -> ReviewCard {
     let (repo, number) = pr.split_once('#').unwrap();
     let pr = crate::gh::PullRequestRef::new("example-org", repo, number.parse().unwrap()).unwrap();
     ReviewCard {
+        ask: crate::reviews::Ask {
+            pr,
+            channel: crate::reviews::slack::ChannelId::parse("C0123ABCD").unwrap(),
+            ts: crate::reviews::slack::SlackTs::parse("1700000000.000100").unwrap(),
+        },
         pr_url: Some(
             SafeUrl::parse(&format!(
                 "https://github.com/example-org/{repo}/pull/{number}"
             ))
             .unwrap(),
         ),
-        pr,
         title: Redacted::of(title),
         author: Redacted::of("bo"),
         head: crate::reviews::github::CommitSha::parse("0123456789aaaaaaaa").unwrap(),
@@ -4780,6 +4785,7 @@ async fn review_requests_are_inbox_cards_after_the_session_cards() {
     model.reviews = ReviewsView::Listed {
         read_at: at(60),
         cards: vec![review_card("infra#4242", "Grant read on the logs bucket")],
+        dismissed: 1,
         problems: vec![Redacted::of("Slack channel D0X: the run did not call it")],
         failure: None,
     };
@@ -4811,6 +4817,14 @@ async fn review_requests_are_inbox_cards_after_the_session_cards() {
         &reply,
         r#"<form class="act" method="post" action="/reviews/approve" data-kind="change"><input type="hidden" name="pr" value="example-org/infra#4242"><input type="hidden" name="head" value="0123456789aaaaaaaa"><button type="submit" class="primary">Approve</button></form>"#,
     );
+    assert_has(
+        &reply,
+        r#"<form class="act" method="post" action="/reviews/dismiss" data-kind="change"><input type="hidden" name="pr" value="example-org/infra#4242"><input type="hidden" name="channel" value="C0123ABCD"><input type="hidden" name="ts" value="1700000000.000100"><button type="submit" class="">Dismiss</button></form>"#,
+    );
+    assert_has(
+        &reply,
+        r#"<p class="muted">1 review request is dismissed; the <a href="/approvals">Review log</a> can restore them.</p>"#,
+    );
     let position = |needle: &str| reply.body.find(needle).unwrap();
     let blocked = position(r#"id="00000000-0000-4000-8000-000000000001""#);
     let turn = position(r#"id="00000000-0000-4000-8000-000000000002""#);
@@ -4831,50 +4845,146 @@ async fn review_requests_are_inbox_cards_after_the_session_cards() {
     assert_lacks(&reply, "card review");
 }
 
-/// The approvals page: newest first, the pull request and the message linked, the verdict and
-/// its flags folded under their count, and a Retry for a 👍 that failed; without a `[reviews]`
-/// section it says so, and approving refuses as a conflict. A field that is not a pull request
-/// or a commit is a 400.
-/// Mutation: drop the Retry button, or answer an approval without reviews with 200; list the
-/// flags unfolded; say "1 points".
+/// The review log: newest first, the pull request and the message linked, an approval's
+/// verdict and its flags folded under their count, a Retry for a 👍 that failed, a Restore for
+/// a dismissal that stands, and none for one undone or lapsed.
+/// Mutation: drop the Retry or the Restore button, or show Restore on an undone or lapsed
+/// dismissal; list the flags unfolded; say "1 points".
 #[tokio::test]
-async fn the_approvals_page_shows_each_approval_and_its_reaction() {
-    let mut model = fixture();
-    model.approvals = Some(vec![ApprovalRow {
-        at: at(120),
-        pr: "example-org/infra#4242".to_owned(),
+async fn the_review_log_shows_approvals_and_dismissals() {
+    let row = |at_secs, pr: &str, outcome| ReviewLogRow {
+        at: at(at_secs),
+        pr: pr.to_owned(),
         pr_url: Some(SafeUrl::parse("https://github.com/example-org/infra/pull/4242").unwrap()),
-        head: "0123456789".to_owned(),
         title: Redacted::of("Grant <b>x</b>"),
         author: Redacted::of("bo"),
         requester: Redacted::of("Ada Example"),
         message_url: None,
-        verdict: Redacted::of("look"),
-        flags: vec![Redacted::of("infra/iam.tf: touches access control")],
-        reaction: Reaction::Failed {
-            at: at(100),
-            reason: Redacted::of("the run did not call slack_add_reaction"),
-        },
-    }]);
+        outcome,
+    };
+    let standing = crate::reviews::Ask {
+        pr: crate::gh::PullRequestRef::new("example-org", "infra", 7).unwrap(),
+        channel: crate::reviews::slack::ChannelId::parse("C0123ABCD").unwrap(),
+        ts: crate::reviews::slack::SlackTs::parse("1700000000.000100").unwrap(),
+    };
+    let mut model = fixture();
+    model.review_log = Some(vec![
+        row(
+            120,
+            "example-org/infra#4242",
+            ReviewOutcome::Approved {
+                head: "0123456789".to_owned(),
+                verdict: Redacted::of("look"),
+                flags: vec![Redacted::of("infra/iam.tf: touches access control")],
+                reaction: Reaction::Failed {
+                    at: at(100),
+                    reason: Redacted::of("the run did not call slack_add_reaction"),
+                },
+            },
+        ),
+        row(
+            110,
+            "example-org/infra#7",
+            ReviewOutcome::Dismissed(Dismissal::Standing(standing)),
+        ),
+        row(
+            100,
+            "example-org/infra#8",
+            ReviewOutcome::Dismissed(Dismissal::Restored(at(90))),
+        ),
+        row(
+            80,
+            "example-org/infra#9",
+            ReviewOutcome::Dismissed(Dismissal::Lapsed),
+        ),
+    ]);
     let site = site("approvals", model, Vec::new()).await;
     let reply = page(&site, "/approvals").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_has(
         &reply,
-        r#"<a href="/approvals" class="active">Approvals</a>"#,
+        r#"<a href="/approvals" class="active">Review log</a>"#,
     );
     assert_has(&reply, "Grant &lt;b&gt;x&lt;/b&gt; · by bo");
     assert_has(
         &reply,
-        r#"<td class="verdict">look<details class="flags"><summary class="muted">1 point</summary><ul><li>infra/iam.tf: touches access control</li></ul></details></td>"#,
+        r#"<td class="verdict">approved · look<details class="flags"><summary class="muted">1 point</summary><ul><li>infra/iam.tf: touches access control</li></ul></details></td>"#,
     );
-    assert_has(&reply, "failed: the run did not call slack_add_reaction");
+    assert_has(&reply, "👍 failed: the run did not call slack_add_reaction");
+    assert_has(
+        &reply,
+        r#"<td>dismissed</td><td><form class="act" method="post" action="/reviews/restore" data-kind="change"><input type="hidden" name="pr" value="example-org/infra#7"><input type="hidden" name="channel" value="C0123ABCD"><input type="hidden" name="ts" value="1700000000.000100"><button type="submit" class="">Restore</button></form></td>"#,
+    );
+    assert_has(
+        &reply,
+        r#"<td>dismissed</td><td><span class="muted">restored "#,
+    );
+    assert_has(
+        &reply,
+        r#"<td>dismissed</td><td><span class="muted">lapsed: holds no card back</span></td>"#,
+    );
+    assert_eq!(
+        reply.body.matches(r#"action="/reviews/restore""#).count(),
+        1,
+        "only the standing dismissal can be restored"
+    );
     assert_has(
         &reply,
         r#"<form class="act" method="post" action="/reviews/react" data-kind="change"><input type="hidden" name="pr" value="example-org/infra#4242"><input type="hidden" name="head" value="0123456789"><button type="submit" class="">Retry</button></form>"#,
     );
+}
 
-    let off = page(&fixture_site("approvals-off").await, "/approvals").await;
+/// Each way a review action is refused answers its own status: the page is stale (409), the
+/// thing asked for is not there (404), GitHub failed (502), or the journal could not be
+/// written (500). Mutation: answer `AskedAgain` or `NotInQueue` as anything but 409, or
+/// `NotDismissed` as anything but 404.
+#[test]
+fn review_refusals_answer_their_status() {
+    use crate::state::ReviewActionError;
+    let pr = || crate::gh::PullRequestRef::new("example-org", "infra", 7).unwrap();
+    let journal = || crate::reviews::journal::JournalError {
+        path: "/home/dev/journal".into(),
+        source: std::io::Error::other("read-only file system"),
+    };
+    let cases = [
+        (ReviewActionError::NotConfigured, StatusCode::CONFLICT),
+        (ReviewActionError::NotInQueue(pr()), StatusCode::CONFLICT),
+        (ReviewActionError::AskedAgain(pr()), StatusCode::CONFLICT),
+        (
+            ReviewActionError::NotDismissed {
+                pr: pr(),
+                ts: crate::reviews::slack::SlackTs::parse("1700000000.000100").unwrap(),
+            },
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            ReviewActionError::NotRecorded(journal()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (
+            ReviewActionError::Unrecorded(journal()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ];
+    for (error, status) in cases {
+        let text = error.to_string();
+        assert_eq!(
+            super::action_status(&crate::web::ActionError::Review(error)),
+            status,
+            "{text}"
+        );
+    }
+}
+
+/// Without a `[reviews]` section the review log says so, and approving, dismissing and
+/// restoring refuse as a conflict. A field that is not a pull request, a commit, a channel or
+/// a timestamp is a 400.
+/// Mutation: answer an approval or a dismissal without reviews with 200; parse a missing `ts`
+/// as anything but a refusal.
+#[tokio::test]
+async fn review_actions_without_reviews_refuse() {
+    let site = fixture_site("approvals-off").await;
+    let off = page(&site, "/approvals").await;
     assert_has(&off, "No [reviews] section is configured");
     let refused = post(
         &site,
@@ -4884,12 +4994,30 @@ async fn the_approvals_page_shows_each_approval_and_its_reaction() {
     .await;
     assert_eq!(refused.status, StatusCode::CONFLICT);
     assert_has(&refused, "no [reviews] section is configured");
+    let ask = "pr=example-org%2Finfra%234242&channel=C0123ABCD&ts=1700000000.000100";
+    for path in ["/reviews/dismiss", "/reviews/restore"] {
+        let refused = post(&site, path, ask).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{path}");
+        assert_has(&refused, "no [reviews] section is configured");
+    }
     for bad in [
         "pr=nope&head=0123456789",
         "pr=example-org%2Finfra%234242&head=xyz",
     ] {
         assert_eq!(
             post(&site, "/reviews/approve", bad).await.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    for bad in [
+        "pr=nope&channel=C0123ABCD&ts=1700000000.000100",
+        "pr=example-org%2Finfra%234242&channel=nope&ts=1700000000.000100",
+        "pr=example-org%2Finfra%234242&channel=C0123ABCD&ts=17",
+        "pr=example-org%2Finfra%234242&channel=C0123ABCD",
+    ] {
+        assert_eq!(
+            post(&site, "/reviews/dismiss", bad).await.status,
             StatusCode::BAD_REQUEST,
             "{bad}"
         );

@@ -29,8 +29,9 @@ pub enum Page {
     /// One saved set of sessions, with what resumes each.
     Save(SaveId),
     WorkItems,
-    /// The journal of approvals made from review cards.
-    Approvals,
+    /// What was done from review cards: approvals and dismissals. Served at `/approvals`, so
+    /// links and bookmarks made to that path keep working.
+    ReviewLog,
     /// The search page; without a query it only says what is searched.
     Search(Option<Query>),
     /// The PAM entitlements the user may request, and their grants.
@@ -68,6 +69,8 @@ pub enum PostRoute {
     RefreshWorkItems,
     ApproveReview,
     RetryReaction,
+    DismissReview,
+    RestoreReview,
     SaveSessions,
     DeleteSave,
     RequestGrant,
@@ -77,7 +80,7 @@ pub enum PostRoute {
 }
 
 impl PostRoute {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Seen,
         Self::Pin,
         Self::Unpin,
@@ -87,6 +90,8 @@ impl PostRoute {
         Self::RefreshWorkItems,
         Self::ApproveReview,
         Self::RetryReaction,
+        Self::DismissReview,
+        Self::RestoreReview,
         Self::SaveSessions,
         Self::DeleteSave,
         Self::RequestGrant,
@@ -105,6 +110,8 @@ impl PostRoute {
             Self::RefreshWorkItems => "/work-items/refresh",
             Self::ApproveReview => "/reviews/approve",
             Self::RetryReaction => "/reviews/react",
+            Self::DismissReview => "/reviews/dismiss",
+            Self::RestoreReview => "/reviews/restore",
             Self::SaveSessions => "/save-sessions",
             Self::DeleteSave => "/delete-save",
             Self::RequestGrant => "/pam/request",
@@ -200,7 +207,7 @@ impl Route {
             "/map" => page(Page::Map),
             "/health" => page(Page::Health),
             "/work-items" => page(Page::WorkItems),
-            "/approvals" => page(Page::Approvals),
+            "/approvals" => page(Page::ReviewLog),
             "/pam" => page(Page::Pam),
             "/search" => page(Page::Search(search_query(query)?)),
             STYLE_PATH => Ok(Self::Asset(Asset::Style)),
@@ -308,7 +315,7 @@ impl fmt::Display for Page {
             Self::Map => f.write_str("/map"),
             Self::Health => f.write_str("/health"),
             Self::WorkItems => f.write_str("/work-items"),
-            Self::Approvals => f.write_str("/approvals"),
+            Self::ReviewLog => f.write_str("/approvals"),
             Self::Pam => f.write_str("/pam"),
             Self::Search(None) => f.write_str("/search"),
             Self::Search(Some(query)) => write!(

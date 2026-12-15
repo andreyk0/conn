@@ -28,8 +28,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use reviews::{
-    ApprovalRow, CardFlag, CardVerdict, Reaction, ReviewCard, ReviewsView, approvals,
-    source_state as reviews_state,
+    CardFlag, CardVerdict, Dismissal, Reaction, ReviewCard, ReviewLogRow, ReviewOutcome,
+    ReviewsView, review_log, source_state as reviews_state,
 };
 pub use search::{
     CONTEXT_CHARS, Found, Hit, Matched, QUERY_CHARS_MAX, Query, QueryError, RESULTS_MAX, Results,
@@ -75,9 +75,8 @@ pub struct Model {
     pub work_items: WorkItemsView,
     /// Pull requests someone asked the user to approve; they are cards in the inbox.
     pub reviews: ReviewsView,
-    /// The approvals made from review cards, newest first; `None` where no channel is
-    /// configured.
-    pub approvals: Option<Vec<ApprovalRow>>,
+    /// What was done from review cards, newest first; `None` where no channel is configured.
+    pub review_log: Option<Vec<ReviewLogRow>>,
     /// The sessions of the last week with what each is doing, and where the tickets and pull
     /// requests they link stand.
     pub map: WorkMap,
@@ -727,7 +726,7 @@ impl Model {
             prompts: HashMap::new(),
             work_items: WorkItemsView::NeverRead,
             reviews: ReviewsView::Off,
-            approvals: None,
+            review_log: None,
             map: WorkMap::default(),
             usage: crate::usage::Reading::default(),
             coordination: Coordination::unread(),

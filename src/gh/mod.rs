@@ -48,14 +48,18 @@ pub enum PullRequestRefError {
     Zero,
     #[error("not a pull request link")]
     NotAPullRequest,
+    #[error("not owner/repo#number: {0:?}")]
+    NotWritten(String),
 }
 
 impl PullRequestRef {
     pub fn new(owner: &str, repo: &str, number: u32) -> Result<Self, PullRequestRefError> {
         let name_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
         let owner_ok = !owner.is_empty() && !owner.starts_with('-') && owner.chars().all(name_char);
+        // A leading `-` would read as a flag of `gh`; a leading `.` is GitHub's own `.github`.
         let repo_ok = !repo.is_empty()
-            && !repo.starts_with(['-', '.'])
+            && !repo.starts_with('-')
+            && !matches!(repo, "." | "..")
             && repo.chars().all(|c| name_char(c) || c == '.' || c == '_');
         if !owner_ok {
             return Err(PullRequestRefError::Owner(owner.to_owned()));
@@ -114,6 +118,19 @@ impl TryFrom<&Link> for PullRequestRef {
             | Link::Doc { .. }
             | Link::Other { .. } => Err(PullRequestRefError::NotAPullRequest),
         }
+    }
+}
+
+/// `owner/repo#n`, as [`fmt::Display`] writes it.
+impl std::str::FromStr for PullRequestRef {
+    type Err = PullRequestRefError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let not_written = || PullRequestRefError::NotWritten(text.to_owned());
+        let (repository, number) = text.split_once('#').ok_or_else(not_written)?;
+        let (owner, repo) = repository.split_once('/').ok_or_else(not_written)?;
+        let number = number.parse().map_err(|_| not_written())?;
+        Self::new(owner, repo, number)
     }
 }
 
@@ -193,6 +210,36 @@ mod tests {
 
     fn pr() -> PullRequestRef {
         PullRequestRef::new("example-org", "example-repo", 42).unwrap()
+    }
+
+    /// `owner/repo#n` reads back what it writes, and anything else is refused with what was
+    /// wrong. Mutation: split on the last `/` instead of the first (`a/b/c#1` parses), or skip
+    /// `new` (an owner starting with `-` or the number 0 parses).
+    #[test]
+    fn written_pull_requests_parse_back() {
+        assert_eq!("example-org/example-repo#42".parse(), Ok(pr()));
+        for text in [
+            "example-org/example-repo",
+            "example-repo#42",
+            "a/b#x",
+            "a/b/c#1",
+        ] {
+            assert!(
+                matches!(
+                    text.parse::<PullRequestRef>(),
+                    Err(PullRequestRefError::NotWritten(_) | PullRequestRefError::Repo(_))
+                ),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            "-a/b#1".parse::<PullRequestRef>(),
+            Err(PullRequestRefError::Owner("-a".to_owned()))
+        );
+        assert_eq!(
+            "a/b#0".parse::<PullRequestRef>(),
+            Err(PullRequestRefError::Zero)
+        );
     }
 
     fn finished(exit: Exit, stdout: &[u8], stderr: &str) -> Output {
@@ -327,15 +374,20 @@ mod tests {
         }
     }
 
+    /// A repository may start with `.`, as an organisation's `.github` does, but not with `-`
+    /// (a flag to `gh`), and `.` and `..` are no names. Mutation: refuse a leading `.` again
+    /// (`.github` is refused), or let `.` through.
     #[test]
     fn a_pull_request_ref_is_built_only_from_well_formed_names() {
         assert!(PullRequestRef::new("example-org", "example-repo.rs_2", 1).is_ok());
+        assert!(PullRequestRef::new("example-org", ".github", 1).is_ok());
         for (owner, repo, number) in [
             ("", "r", 1),
             ("a b", "r", 1),
             ("-x", "r", 1),
             ("o/x", "r", 1),
             ("o", "", 1),
+            ("o", ".", 1),
             ("o", "..", 1),
             ("o", "-r", 1),
             ("o", "r/x", 1),
