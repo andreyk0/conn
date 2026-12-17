@@ -1,0 +1,41 @@
+[
+  {
+    "approvalWorkflow": {
+      "manualApprovals": {
+        "requireApproverJustification": true,
+        "steps": [
+          {
+            "approvalsNeeded": 1,
+            "approvers": [
+              {
+                "principals": [
+                  "group:team-a@example.com"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "createTime": "2024-01-01T00:00:00.300000003Z",
+    "etag": "\"MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwAAAAAAAAAAM=\"",
+    "maxRequestDuration": "28800s",
+    "name": "organizations/999/locations/global/entitlements/viewer",
+    "privilegedAccess": {
+      "gcpIamAccess": {
+        "resource": "//cloudresourcemanager.googleapis.com/organizations/999",
+        "resourceType": "cloudresourcemanager.googleapis.com/Organization",
+        "roleBindings": [
+          {
+            "role": "roles/viewer"
+          }
+        ]
+      }
+    },
+    "requesterJustificationConfig": {
+      "unstructured": {}
+    },
+    "state": "AVAILABLE",
+    "updateTime": "2026-11-01T06:00:00.500000005Z"
+  }
+]

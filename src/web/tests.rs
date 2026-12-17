@@ -3395,17 +3395,42 @@ async fn pam_page_with(
     manual: &str,
     requests: &[(&str, crate::pam::Request)],
 ) -> Reply {
-    let mut reading = crate::pam::Reading::of_answers(
-        pam_config(&[PAM_MANUAL]),
+    pam_page_over(
+        label,
         include_str!("../../tests/fixtures/pam/entitlements.json"),
-        at(600),
         &[(PAM_AUTO, auto), (PAM_MANUAL, manual)],
         failure,
+        requests,
+    )
+    .await
+}
+
+/// The PAM page over `entitlements` (as `entitlements search` prints them), each of `grants`
+/// that entitlement's grants, with `folders/111` and `organizations/999` given paths.
+async fn pam_page_over(
+    label: &str,
+    entitlements: &str,
+    grants: &[(&str, &str)],
+    failure: Option<crate::pam::gcloud::PamError>,
+    requests: &[(&str, crate::pam::Request)],
+) -> Reply {
+    let place = |parent: &str, path: &str| {
+        (
+            crate::pam::ids::Parent::parse(parent).unwrap(),
+            path.to_owned(),
+        )
+    };
+    let mut reading = crate::pam::Reading::of_answers(
+        pam_config(&[PAM_MANUAL]),
+        entitlements,
+        at(600),
+        grants,
+        failure,
         crate::pam::Places::Read(
-            [(
-                crate::pam::ids::Parent::parse("folders/111").unwrap(),
-                "platform / orchard".to_owned(),
-            )]
+            [
+                place("folders/111", "platform / orchard"),
+                place("organizations/999", "example-org"),
+            ]
             .into(),
         ),
     );
@@ -3563,11 +3588,43 @@ async fn grants_awaiting_approval_are_asked_for_in_one_message() {
             "data-copy=\"🔐 PAM approvals, please 🙏\n",
             "• *become-network-admin* on `example-project` for 6 h 👉 ",
             "[approve here](https://console.cloud.google.com/iam-admin/pam/grants/approvals?project=example-project&amp;supportedpurview=project)\n",
-            "• *admin* on `platform / orchard` for 1 h 👉 [approve here](https://console.cloud.google.com/iam-admin/pam?folder=111)\"",
+            "• *admin* on `platform / orchard` for 1 h 👉 [approve here](https://console.cloud.google.com/iam-admin/pam/grants/approvals?folder=111)\"",
         ),
     );
     let quiet = pam_page_with("pam-no-ask", None, PAM_ACTIVE, PAM_DENIED, &[]).await;
     assert_lacks(&quiet, r#"class="copy-text""#);
+}
+
+/// An organization's grant awaiting approval links its approvals page, in the Slack ask and
+/// on its row, named by the organization's path rather than its number.
+/// Mutation: give organizations no approvals link (red: the Slack line falls back to the
+/// PAM page), or link the row to the PAM page alone (red).
+#[tokio::test]
+async fn an_organizations_grant_awaiting_approval_links_its_approvals_page() {
+    let pending = r#"[{"state": "APPROVAL_AWAITED", "createTime": "2027-01-15T07:30:00Z",
+        "requestedDuration": "21600s"}]"#;
+    let reply = pam_page_over(
+        "pam-org-ask",
+        include_str!("../../tests/fixtures/pam/organization.json"),
+        &[(
+            "organizations/999/locations/global/entitlements/viewer",
+            pending,
+        )],
+        None,
+        &[],
+    )
+    .await;
+    assert_has(
+        &reply,
+        concat!(
+            r#"data-copy="🔐 PAM approval, please: *viewer* on `example-org` for 6 h 👉 "#,
+            r#"[approve here](https://console.cloud.google.com/iam-admin/pam/grants/approvals?organizationId=999) 🙏""#,
+        ),
+    );
+    assert_has(
+        &reply,
+        r#"<a href="https://console.cloud.google.com/iam-admin/pam/grants/approvals?organizationId=999" target="_blank" rel="noopener noreferrer">approvals page</a>"#,
+    );
 }
 
 /// A request being sent greys its form out and says so, across reloads; one that failed says

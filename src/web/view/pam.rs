@@ -385,13 +385,12 @@ fn slack_ask(asks: &[String]) -> Option<String> {
     }
 }
 
-/// What one grant awaiting approval asks for, linking the page an approver acts on (the
-/// scope's PAM page where that is not known): what, where and for how long. Where is the
-/// project's id, or a folder's or an organization's path, since their numbers mean nothing to
-/// a reader. `None` when there is no link to give.
+/// What one grant awaiting approval asks for, linking the page an approver acts on: what,
+/// where and for how long. Where is the project's id, or a folder's or an organization's
+/// path, since their numbers mean nothing to a reader. `None` when there is no link to give.
 fn slack_line(entitlement: &Entitlement, place: Option<&str>, grant: &Grant) -> Option<String> {
     let parent = &entitlement.name.parent;
-    let url = approvals_url(parent).or_else(|| console_url(parent))?;
+    let url = approvals_url(parent)?;
     let target = match (parent, place) {
         (Parent::Project(project), _) => project.as_str().to_owned(),
         (Parent::Folder(_) | Parent::Organization(_), Some(place)) => place.to_owned(),
@@ -405,31 +404,32 @@ fn slack_line(entitlement: &Entitlement, place: Option<&str>, grant: &Grant) -> 
     ))
 }
 
-/// The console's PAM page scoped to `parent`, through the console's resource parameter for
-/// its kind (`project`, `folder`, `organizationId`).
-fn console_url(parent: &Parent) -> Option<SafeUrl> {
-    let scope = match parent {
+const PAM_CONSOLE: &str = "https://console.cloud.google.com/iam-admin/pam";
+
+/// The console's resource parameter for `parent`'s kind: `project`, `folder` or
+/// `organizationId`.
+fn scope_query(parent: &Parent) -> String {
+    match parent {
         Parent::Project(project) => format!("project={}", project.as_str()),
         Parent::Folder(folder) => format!("folder={}", folder.as_str()),
         Parent::Organization(org) => format!("organizationId={}", org.as_str()),
-    };
-    SafeUrl::parse(&format!(
-        "https://console.cloud.google.com/iam-admin/pam?{scope}"
-    ))
-    .ok()
+    }
 }
 
-/// The console page an approver acts on. Only the project form is known to work; a folder or
-/// an organization gets none rather than a guessed link.
+/// The console's PAM page scoped to `parent`.
+fn console_url(parent: &Parent) -> Option<SafeUrl> {
+    SafeUrl::parse(&format!("{PAM_CONSOLE}?{}", scope_query(parent))).ok()
+}
+
+/// The console page an approver acts on: a project's carries `supportedpurview=project`, a
+/// folder's or an organization's only its scope (the console also accepts theirs with
+/// `supportedpurview`, and does not need it).
 fn approvals_url(parent: &Parent) -> Option<SafeUrl> {
-    match parent {
-        Parent::Project(project) => SafeUrl::parse(&format!(
-            "https://console.cloud.google.com/iam-admin/pam/grants/approvals?project={}&supportedpurview=project",
-            project.as_str()
-        ))
-        .ok(),
-        Parent::Folder(_) | Parent::Organization(_) => None,
-    }
+    let query = match parent {
+        Parent::Project(_) => format!("{}&supportedpurview=project", scope_query(parent)),
+        Parent::Folder(_) | Parent::Organization(_) => scope_query(parent),
+    };
+    SafeUrl::parse(&format!("{PAM_CONSOLE}/grants/approvals?{query}")).ok()
 }
 
 /// Time left as hours and minutes, rounded down: `3 h 12 min`, `45 min`, `<1 min`.
@@ -499,6 +499,32 @@ mod tests {
         assert_eq!(left(now, at("2026-11-19T10:45:30Z")), "45 min");
         assert_eq!(left(now, at("2026-11-19T10:00:30Z")), "<1 min");
         assert_eq!(left(now, at("2026-11-19T09:00:00Z")), "<1 min");
+    }
+
+    /// Each parent kind's approvals link, written out as the console serves it.
+    /// Mutation: give the organization the project's `supportedpurview` (red), drop it from
+    /// the project (red), or give a folder none (red).
+    #[test]
+    fn approvals_links_follow_each_parent_kinds_console_form() {
+        let url = |parent: &str| {
+            approvals_url(&Parent::parse(parent).unwrap()).map(|url| url.as_str().to_owned())
+        };
+        assert_eq!(
+            url("projects/example-project").as_deref(),
+            Some(
+                "https://console.cloud.google.com/iam-admin/pam/grants/approvals?project=example-project&supportedpurview=project"
+            )
+        );
+        assert_eq!(
+            url("organizations/999").as_deref(),
+            Some(
+                "https://console.cloud.google.com/iam-admin/pam/grants/approvals?organizationId=999"
+            )
+        );
+        assert_eq!(
+            url("folders/111").as_deref(),
+            Some("https://console.cloud.google.com/iam-admin/pam/grants/approvals?folder=111")
+        );
     }
 
     #[test]
