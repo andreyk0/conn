@@ -540,7 +540,7 @@ fn the_repository_holds_nothing_personal_company_specific_or_local() {
         report.is_empty(),
         "\nThese would publish something personal, company-specific or machine-local:\n\n{}\n\n\
          Replace each with an invented example (example.com, ABC-123, /home/dev; see \"What \
-         never gets committed\" in CLAUDE.md). A staged copy counts too, so stage the fix. A name \
+         never gets committed\" in AGENTS.md). A staged copy counts too, so stage the fix. A name \
          from your leak-denylist that is fine here is removed from {}.\n",
         report.join("\n"),
         path.display()
