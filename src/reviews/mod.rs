@@ -1,13 +1,14 @@
 //! Review requests: pull requests linked in the Slack channels the config names, that still
 //! wait on the signed-in GitHub user.
 //!
-//! A request is a pull request some message in the last [`LOOKBACK_DAYS`] links, open, written
-//! by someone else, and not yet approved by the user at its current commit. Its message is
-//! the newest one linking it, at the top of a channel or among the first replies of a thread
-//! there. One read of the queue is a run per channel through the Slack connector (see
-//! [`headless`]), a run per thread that is new or has new replies since the last read, and a
-//! `gh pr view` per pull request; a channel, a thread or a pull request that cannot be read is
-//! a [`Problem`] beside what could, never a silent gap.
+//! A request is a pull request some message in the last [`LOOKBACK_DAYS`] links by its URL (a
+//! `repo#12` or `owner/repo#12` is a mention, not an ask), open, written by someone else, and
+//! not yet approved by the user at its current commit. Its message is the newest one linking
+//! it, at the top of a channel or among the first replies of a thread there. One read of the
+//! queue is a run per channel through the Slack connector (see [`headless`]), a run per thread
+//! that is new or has new replies since the last read, and a `gh pr view` per pull request; a
+//! channel, a thread or a pull request that cannot be read is a [`Problem`] beside what could,
+//! never a silent gap.
 
 pub mod classify;
 pub mod github;
@@ -19,7 +20,7 @@ pub mod watch;
 use std::collections::{HashMap, HashSet};
 
 use crate::gh::{GhError, PullRequestRef};
-use crate::links::{Extractor, LinkContext};
+use crate::links::Extractor;
 use crate::types::{Instant, Link};
 use crate::util::runner::CommandRunner;
 use github::{CommitSha, PrFacts};
@@ -211,8 +212,8 @@ pub async fn approve(
     github::approve(runner, pr).await.map_err(gh)
 }
 
-/// Each pull request linked in a message of the last [`LOOKBACK_DAYS`], with the newest such
-/// message, newest first, at most [`REQUESTS_MAX`].
+/// Each pull request linked by its URL in a message of the last [`LOOKBACK_DAYS`], with the
+/// newest such message, newest first, at most [`REQUESTS_MAX`].
 pub fn newest_per_pull_request(
     messages: Vec<Message>,
     extractor: &Extractor,
@@ -224,14 +225,13 @@ pub fn newest_per_pull_request(
             continue;
         }
         let prs: Vec<PullRequestRef> = extractor
-            .extract(&message.text, &LinkContext::default())
-            .found
+            .url_links(&message.text)
             .iter()
-            .filter(|found| matches!(found.link, Link::PullRequest { .. }))
-            .filter_map(|found| {
-                PullRequestRef::try_from(&found.link)
+            .filter(|link| matches!(link, Link::PullRequest { .. }))
+            .filter_map(|link| {
+                PullRequestRef::try_from(link)
                     .inspect_err(|error| {
-                        tracing::warn!(link = %found.link, %error, ts = %message.ts, "a pull request a review message links cannot be asked about; skipped");
+                        tracing::warn!(%link, %error, ts = %message.ts, "a pull request a review message links cannot be asked about; skipped");
                     })
                     .ok()
             })
@@ -272,7 +272,7 @@ mod tests {
 
     fn extractor() -> Extractor {
         let config = Config::parse(
-            "[slack]\nhost = \"example.slack.com\"\n",
+            "[slack]\nhost = \"example.slack.com\"\n[github]\ndefault_owner = \"example-org\"\n",
             std::path::Path::new("/cfg.toml"),
             std::path::Path::new("/home/dev"),
         )
@@ -334,6 +334,20 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A message that names a pull request without its URL asks nothing, though a default
+    /// owner is configured. Mutation: read the message with `Extractor::extract`.
+    #[test]
+    fn a_pull_request_named_without_its_url_is_not_asked_for() {
+        let text = format!("before infra#8 or other-org/infra#9 merges, see {PR_A}");
+        let messages = vec![message(&format!("{NOW}.000001"), &text)];
+        let got: Vec<String> =
+            newest_per_pull_request(messages, &extractor(), Instant::from_second(NOW).unwrap())
+                .into_iter()
+                .map(|(pr, _)| pr.to_string())
+                .collect();
+        assert_eq!(got, ["example-org/a#1"]);
     }
 
     /// Reads the real queue from the configured channels: Slack through the connector, then

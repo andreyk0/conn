@@ -471,18 +471,20 @@ let it leave at once; it is not read.
 
 ## Review requests
 
-With a `[reviews]` section naming Slack channels, pull requests linked in those channels' top-level
-messages of the last two days that still wait on the user (open, written by someone else, not yet
-approved by the user at their current commit) are inbox cards, after the sessions' cards. Review
-requests are immediate: an older one has been answered, given to someone else or asked again, and
-the new ask is a new message. A channel is read through the claude.ai Slack connector in a
-headless `claude -p` run that may call only the read tool, with the sending tools denied; what the
-tool returned is read from the run's event stream, never from the model's reply, and a run that
-did not call the tool is a failure, never an empty channel. A channel is read 25 messages a page,
-at most four pages, because Claude Code replaces a tool result over its size cap with a note
-about it; an answer that is not a message list, that note included, is a problem the page names,
-never an empty channel. Each pull request is then read with `gh`. The queue is read every five minutes while a
-page was viewed in the last hour; at most forty pull requests per read.
+With a `[reviews]` section naming Slack channels, pull requests linked by URL in those channels'
+messages of the last two days, thread replies among them, that still wait on the user (open, written
+by someone else, not yet approved by the user at their current commit) are inbox cards, after the
+sessions' cards. A `repo#12` or `owner/repo#12` is not a request: people write it to mention, and
+the owner of the first is a guess. Review requests are immediate: an older one has been answered,
+given to someone else or asked again, and the new ask is a new message. A channel is read through
+the claude.ai Slack connector in a headless `claude -p` run that may call only the read tool, with
+the sending tools denied; what the tool returned is read from the run's event stream, never from the
+model's reply, and a run that did not call the tool is a failure, never an empty channel. A channel
+is read 25 messages a page, at most four pages, because Claude Code replaces a tool result over its
+size cap with a note about it; an answer that is not a message list, that note included, is a
+problem the page names, never an empty channel. Each pull request is then read with `gh`. The queue
+is read every five minutes while a page was viewed in the last hour; at most forty pull requests per
+read.
 
 Each request is classified once per commit. Rules over its files and diff flag what always
 deserves a look (CI workflows, CODEOWNERS, access control, secrets, migrations, removed

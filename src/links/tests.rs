@@ -489,6 +489,24 @@ fn repo_hash_number_resolves_against_the_default_owner_only() {
     assert_eq!(no_owner.found, vec![]);
 }
 
+/// Mutation: build `url_links` from `scan`, which adds the references (red: `example-repo#12`,
+/// `other-org/tool#5` and the key); filter `extract`'s deduplicated links by how each was
+/// first written (red: pull request 7 is lost to its earlier reference).
+#[test]
+fn url_links_are_the_links_written_as_urls() {
+    let input = "example-repo#12, other-org/tool#5, EX-3 and example-repo#7: \
+        https://github.com/example-org/example-repo/pull/7 \
+        [tool#8](https://github.com/other-org/tool/pull/8) \
+        https://github.com/example-org/example-repo/pull/7";
+    assert_eq!(
+        extractor().url_links(input),
+        vec![
+            pull("example-org", "example-repo", 7),
+            pull("other-org", "tool", 8),
+        ]
+    );
+}
+
 #[test]
 fn a_default_owner_that_is_not_an_owner_name_is_refused() {
     let targets = LinkTargets {

@@ -22,8 +22,8 @@ default_owner = "example-org"
 roots = ["/home/you", "/run/user/1000/claude-1000"]
 
 # Optional: Slack conversations where people ask you to approve pull requests. Each open pull
-# request linked there in the last 14 days, written by someone else and not yet approved by you
-# at its current commit, is an inbox card. Read through Claude's Slack connector with a headless
+# request linked there by URL in the last 2 days, written by someone else and not yet approved by
+# you at its current commit, is an inbox card. Read through Claude's Slack connector with a headless
 # run, only while a conn page was viewed in the last hour. Ids are the last part of a Slack URL:
 # C… channels, G… private channels, D… direct messages.
 [reviews]

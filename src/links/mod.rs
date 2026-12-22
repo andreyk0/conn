@@ -104,6 +104,14 @@ struct Occurrence {
     shown: Range<usize>,
 }
 
+/// What the URLs of a text came to.
+struct UrlScan {
+    /// Every candidate, markdown links before the URLs inside them: see [`disjoint`].
+    occurrences: Vec<Occurrence>,
+    /// Where a URL is that is not safe to link.
+    refused: Vec<Range<usize>>,
+}
+
 struct Scan {
     occurrences: Vec<Occurrence>,
     dropped: u32,
@@ -139,16 +147,20 @@ impl Extractor {
             occurrences,
             dropped,
         } = self.scan(text, ctx);
-        let mut seen = HashSet::new();
-        let found = occurrences
+        Extraction {
+            found: distinct_links(occurrences),
+            dropped,
+        }
+    }
+
+    /// The distinct links a text writes out as URLs, in order of first appearance. References
+    /// are left out: `repo#12`, whose owner is a guess, and `owner/repo#12` and issue keys,
+    /// which people write to mention a thing rather than to point at it.
+    pub fn url_links(&self, text: &str) -> Vec<Link> {
+        distinct_links(disjoint(self.scan_urls(text).occurrences))
             .into_iter()
-            .filter_map(|o| match o.target {
-                Target::Link(link) => Some(Found { link, span: o.span }),
-                Target::File(_) => None,
-            })
-            .filter(|found| seen.insert(found.link.clone()))
-            .collect();
-        Extraction { found, dropped }
+            .map(|found| found.link)
+            .collect()
     }
 
     /// The directories local files are found under; a reader shows files from these alone.
@@ -198,15 +210,16 @@ impl Extractor {
         Segmented { segments, dropped }
     }
 
-    fn scan(&self, text: &str, ctx: &LinkContext) -> Scan {
-        let mut candidates = Vec::new();
+    /// The URLs of a text, in a markdown link or on their own, overlaps included.
+    fn scan_urls(&self, text: &str) -> UrlScan {
+        let mut occurrences = Vec::new();
         for caps in self.patterns.markdown_links(text) {
             let (Some(whole), Some(label), Some(url)) = (caps.get(0), caps.get(1), caps.get(2))
             else {
                 continue;
             };
             if let Ok(link) = self.patterns.classify(url.as_str()) {
-                candidates.push(Occurrence {
+                occurrences.push(Occurrence {
                     target: Target::Link(link),
                     span: whole.range(),
                     shown: label.range(),
@@ -218,7 +231,7 @@ impl Extractor {
             let url = trim_url(token.as_str());
             let span = token.start()..token.start() + url.len();
             match self.patterns.classify(url) {
-                Ok(link) => candidates.push(Occurrence {
+                Ok(link) => occurrences.push(Occurrence {
                     target: Target::Link(link),
                     shown: span.clone(),
                     span,
@@ -226,6 +239,17 @@ impl Extractor {
                 Err(SafeUrlError { .. }) => refused.push(span),
             }
         }
+        UrlScan {
+            occurrences,
+            refused,
+        }
+    }
+
+    fn scan(&self, text: &str, ctx: &LinkContext) -> Scan {
+        let UrlScan {
+            occurrences: mut candidates,
+            refused,
+        } = self.scan_urls(text);
         for (span, reference) in self.patterns.text_refs(text) {
             if let Some(link) = self.text_link(reference, ctx) {
                 candidates.push(Occurrence {
@@ -286,8 +310,21 @@ impl Extractor {
     }
 }
 
+/// The first occurrence of each link, in order; local files are not links and are left out.
+fn distinct_links(occurrences: Vec<Occurrence>) -> Vec<Found> {
+    let mut seen = HashSet::new();
+    occurrences
+        .into_iter()
+        .filter_map(|o| match o.target {
+            Target::Link(link) => Some(Found { link, span: o.span }),
+            Target::File(_) => None,
+        })
+        .filter(|found| seen.insert(found.link.clone()))
+        .collect()
+}
+
 /// The candidates that do not overlap, earliest first. Of two that start together the one
-/// found first wins, and `scan` finds markdown, then URLs, then keys, then references, then
+/// found first wins, and a scan finds markdown, then URLs, then keys, then references, then
 /// local files: the more specific reading of the same text comes first.
 fn disjoint(mut candidates: Vec<Occurrence>) -> Vec<Occurrence> {
     // A stable sort, which is what makes the order of discovery the tie-break.

@@ -150,7 +150,8 @@ mark the card done or pin the session. A path to a local `.md` file under the co
 local `.html` file there opens it in your default browser, through `xdg-open`.
 
 With a `[reviews]` section, pull requests someone asked you to approve in the listed Slack
-conversations are inbox cards too, marked apart from sessions and placed after them.
+conversations, by URL (`repo#12` is not enough), are inbox cards too, marked apart from sessions
+and placed after them.
 The channels are read through Claude's Slack connector in a shut-in headless run (no shell or
 file tools, no hooks, no transcript), about $0.003 a channel, every five minutes while a conn page
 was viewed in the last hour. Each card is classified once per commit: fixed rules (CI, access
