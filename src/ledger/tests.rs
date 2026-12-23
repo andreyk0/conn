@@ -652,12 +652,8 @@ fn the_hook_tells_a_session_what_it_owns_and_when_its_wait_is_over() {
     );
     assert!(start.ends_with("This session owns: ABC-1."), "{start}");
     assert!(
-        start.contains("`conn answer --question"),
-        "every session learns to pin answers: {start}"
-    );
-    assert!(
-        start.contains("end your turn with the answer itself"),
-        "and to end on the answer, which the card shows: {start}"
+        !start.contains("conn answer"),
+        "conn finds the answers itself: {start}"
     );
     assert_eq!(say(&world, Moment::Prompt, 1), None);
 

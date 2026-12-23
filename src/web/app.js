@@ -421,40 +421,31 @@
     }, 1500);
   });
 
-  // A session's page reads its new pinned answers once it is looked at, never when it is only
-  // rendered: a tab nobody looks at reloads on every change and must not read anything. Looked
-  // at is the tab shown in the window that has the focus; a window shown behind the terminal
-  // still counts as visible, so visible alone is not enough. The form holds the mark Done sends
-  // for answers alone; it only ever moves forward, so sending it twice is harmless and a
-  // failure is tried again the next time the page is looked at.
-  const readForm = document.querySelector('form.read-answers');
-  if (readForm) {
-    let read = false;
-    const readAnswers = async () => {
-      if (read || document.visibilityState !== 'visible' || !document.hasFocus()) return;
-      read = true;
-      try {
-        const response = await fetch(readForm.action, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'X-Conn-Token': writeToken,
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: new URLSearchParams(new FormData(readForm)),
-        });
-        if (!response.ok) {
-          read = false;
-          flash(await response.text(), true);
-        }
-      } catch (error) {
-        read = false;
-      }
-    };
-    readAnswers();
-    document.addEventListener('visibilitychange', readAnswers);
-    window.addEventListener('focus', readAnswers);
+  // Which questions on a session's page the person opened or closed, kept per tab: the page
+  // reloads on every change it shows, and draws them all closed.
+  const TOGGLED_KEY = 'conn.answers.toggled';
+  const toggled = () => {
+    try {
+      return JSON.parse(sessionStorage.getItem(TOGGLED_KEY) ?? '{}');
+    } catch (error) {
+      return {};
+    }
+  };
+  for (const [id, open] of Object.entries(toggled())) {
+    const answer = document.getElementById(id);
+    if (answer instanceof HTMLDetailsElement) answer.open = open;
   }
+  document.addEventListener('click', (event) => {
+    const summary = event.target instanceof Element ? event.target.closest('.answer > summary') : null;
+    if (!summary) return;
+    const answer = summary.parentElement;
+    try {
+      // The click has not changed it yet.
+      sessionStorage.setItem(TOGGLED_KEY, JSON.stringify({ ...toggled(), [answer.id]: !answer.open }));
+    } catch (error) {
+      // No storage: it holds until the next reload.
+    }
+  });
 
   // A local HTML file: a page cannot link to file://, so its path is a button that asks the
   // server to have the desktop open it in the browser.

@@ -13,6 +13,8 @@ use super::sources::{
     EventLogState, RegisteredEntry, RegistrySnapshot, Source, TailFault, Tracked, TranscriptState,
     Transcripts,
 };
+use crate::answers::AnswerSource;
+use crate::answers::capture::{self, Exchange};
 use crate::events::{SessionEvents, StopEvent};
 use crate::gh::{Answer, Cache, PullRequestRef, Reading};
 use crate::gist::{self, GistView};
@@ -21,10 +23,10 @@ use crate::links::{Extracted, extract};
 use crate::map;
 use crate::model::followups::{self, FollowUpsView};
 use crate::model::{
-    AnswerRead, CardEntry, FollowFault, FollowFaults, GhHealth, Health, HeldPrompt, LAST_TURN_ENDS,
-    LinkView, Model, NOW_LINE_CHARS, NewAnswers, Notifications, Pin, PinnedAnswer, ReleaseRun,
-    ReviewsView, ScanProgress, Scanned, Seen, SessionView, SourceState, Standing, Titles,
-    WaitStanding, Waiting, WorkItemsView, review_log, reviews_state, work_items_state,
+    AnsweredQuestion, CardEntry, FollowFault, FollowFaults, GhHealth, Health, HeldPrompt,
+    LAST_TURN_ENDS, LinkView, Model, NOW_LINE_CHARS, Notifications, Pin, ReleaseRun, ReviewsView,
+    ScanProgress, Scanned, Seen, SessionView, SourceState, Standing, Titles, WaitStanding, Waiting,
+    WorkItemsView, review_log, reviews_state, work_items_state,
 };
 use crate::pending::{
     Alive, Classified, Evidence, Listed, Listing, ListingOpinion, ProcessFacts, RegistryOpinion,
@@ -86,8 +88,10 @@ pub struct Inputs<'a> {
     /// The PAM entitlements and grants as last read; `None` where no `[pam]` is configured.
     pub pam: Option<&'a crate::pam::Reading>,
     pub seen: &'a Source<SeenStore>,
-    /// The answers the sessions pinned, as last read.
+    /// The human's questions and their answers, as last read.
     pub answers: &'a Source<crate::answers::Loaded>,
+    /// The latest run that looked for a question.
+    pub answer_capture: &'a SourceState,
     /// The names the human gave sessions, as last read.
     pub names: &'a Source<crate::names::Loaded>,
     pub links: LinkEnv<'a>,
@@ -97,6 +101,7 @@ pub struct Inputs<'a> {
 struct Built {
     view: SessionView,
     prompts: Arc<[HeldPrompt]>,
+    unjudged: Vec<Exchange>,
     entry: Option<CardEntry>,
 }
 
@@ -113,6 +118,10 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
         .memo
         .retain(&built.iter().map(|b| &b.view.session.id).collect());
 
+    let unjudged = built
+        .iter_mut()
+        .flat_map(|b| std::mem::take(&mut b.unjudged))
+        .collect();
     let mut cards: Vec<CardEntry> = built.iter_mut().filter_map(|b| b.entry.take()).collect();
     // A queue: the card waiting longest first, so a new card joins at the end and nothing
     // already shown moves. A stable sort: cards that tie keep the order of their session ids.
@@ -158,6 +167,7 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
         cards,
         unknown_sessions,
         prompts,
+        unjudged,
         reviews: ReviewsView::of(inputs.reviews, inputs.links.targets),
         review_log: inputs.review_journal.map(|entries| {
             let holds_back = |ask: &crate::reviews::Ask| {
@@ -340,6 +350,7 @@ fn health(inputs: &Inputs<'_>, gh: GhHealth, links_unrenderable: u32) -> Health 
         reviews: reviews_state(inputs.reviews.map(Watch::reading)),
         gists: inputs.gists.health().clone(),
         answers: inputs.answers.store_health(),
+        answer_capture: inputs.answer_capture.clone(),
         names: inputs.names.store_health(),
     }
 }
@@ -776,7 +787,6 @@ fn build_session(
         given: given.map(Redacted::of),
         ai: session.ai_title.as_deref().map(Redacted::of),
     };
-    let answers = pinned_answers(inputs, id, &derived.prompts);
     let entry = classified.card.as_ref().map(|card| {
         let gist = GistView::of(inputs.gists.get(id), card.since());
         CardEntry {
@@ -789,10 +799,18 @@ fn build_session(
             ask: gist::ask(card, &gist),
             gist,
             card: card.clone(),
-            answers: NewAnswers::of(&answers),
         }
     });
     Some(Built {
+        unjudged: inputs.answers.value().map_or_else(Vec::new, |held| {
+            capture::unjudged(
+                id,
+                &derived.prompts,
+                &facts.summary.turn_ends,
+                held,
+                inputs.now,
+            )
+        }),
         prompts: Arc::clone(&derived.prompts),
         entry,
         view: SessionView {
@@ -809,44 +827,40 @@ fn build_session(
                 .map(|written| written.gist.text.clone()),
             resume: facts.resume,
             last_turn_ends: facts.ends,
-            answers,
+            answers: answered_questions(inputs, id, &derived.prompts),
             session,
         },
     })
 }
 
-/// The answers `id` pinned, newest first, each beside the human's latest prompt before it,
-/// read when the session's page showed it or a later one.
-fn pinned_answers(
+/// The questions the human asked `id`, with their answers, newest first. The prompt of an
+/// answer the session pinned is the latest one before it, if the transcript still has it.
+fn answered_questions(
     inputs: &Inputs<'_>,
     id: &SessionId,
     prompts: &[HeldPrompt],
-) -> Vec<PinnedAnswer> {
+) -> Vec<AnsweredQuestion> {
     let Some(loaded) = inputs.answers.value() else {
         return Vec::new();
     };
-    let read_through = inputs
-        .seen
-        .value()
-        .and_then(|seen| seen.answers_read_through(id));
-    let mut answers: Vec<PinnedAnswer> = loaded
+    let mut answers: Vec<AnsweredQuestion> = loaded
         .of(id)
-        .map(|answer| PinnedAnswer {
+        .map(|answer| AnsweredQuestion {
             at: answer.at,
             question: Redacted::of(answer.question.as_str()),
-            answer: Redacted::of(answer.answer.as_str()),
-            asked: prompts
-                .iter()
-                .rev()
-                .find(|prompt| prompt.at <= answer.at)
-                .cloned(),
-            read: match read_through {
-                Some(through) if answer.at <= through => AnswerRead::Read,
-                Some(_) | None => AnswerRead::Unread,
+            prompt: match &answer.source {
+                AnswerSource::Captured { prompt, .. } => Some(Redacted::of(prompt)),
+                AnswerSource::Pinned => prompts
+                    .iter()
+                    .rev()
+                    .find(|prompt| prompt.at <= answer.at)
+                    .map(|prompt| prompt.text.clone()),
             },
+            answer: Redacted::of(answer.answer.as_str()),
         })
         .collect();
-    answers.reverse();
+    // The file is in the order the exchanges were judged, which a backlog runs newest first.
+    answers.sort_by_key(|answer| std::cmp::Reverse(answer.at));
     answers
 }
 
@@ -1476,6 +1490,7 @@ mod tests {
                 usage: &self.usage,
                 ledger: &self.ledger,
                 answers: &self.answers,
+                answer_capture: &SourceState::NeverRead,
                 names: &self.names,
                 jira_relations: None,
                 jira_comments: None,
@@ -2495,6 +2510,7 @@ mod tests {
                 usage: &world.usage,
                 ledger: &world.ledger,
                 answers: &world.answers,
+                answer_capture: &SourceState::NeverRead,
                 names: &world.names,
                 jira_relations: None,
                 jira_comments: None,
@@ -2515,86 +2531,103 @@ mod tests {
         assert_eq!(count, 1);
     }
 
-    /// A session's pinned answers come newest first, each beside the human's latest prompt
-    /// before it, read up to the page's mark; another session's are not its; its card knows it
-    /// has answers to read; the file's state and bad lines reach health.
-    /// Mutation, each ran red: pair an answer with the first prompt instead of the latest
-    /// before it; keep the file's order; mark every answer read; drop the session filter;
-    /// build every card with `NewAnswers::AllRead`.
+    /// A session's questions come newest first whatever the file's order: a captured one with
+    /// the words kept beside it, a pinned one with the human's latest prompt before it;
+    /// another session's are not its. The turns the file does not cover are left to judge, and
+    /// the file's state and bad lines reach health.
+    /// Mutation, each ran red: keep the file's order; pair a pin with the first prompt; drop
+    /// the session filter; judge against an empty file instead of the one read.
     #[test]
-    fn pinned_answers_are_newest_first_beside_the_prompt_they_answer() {
-        use crate::answers::{Answer, AnswerText, Loaded};
+    fn a_sessions_questions_are_listed_and_the_other_turns_left_to_judge() {
+        use crate::answers::{Answer, AnswerText, Entry, Loaded};
         use crate::ledger::Note;
-        let mut world = World::new()
-            .with(
-                1,
-                &[
-                    prompt("2026-10-28T10:00:00Z", "human", "why two locks?"),
-                    prompt("2026-10-28T11:00:00Z", "human", "and the order?"),
-                    ended("2026-10-28T11:10:00Z"),
-                ],
-            )
-            .live(1, Some(ProcessStatus::Idle));
-        let pinned = |n: u8, time: &str, question: &str| Answer {
-            session: sid(n),
-            at: at(time),
-            question: Note::parse(question).unwrap(),
-            answer: AnswerText::parse("because").unwrap(),
+        let world = |answers| {
+            let mut world = World::new()
+                .with(
+                    1,
+                    &[
+                        prompt("2026-10-28T09:00:00Z", "human", "why two locks?"),
+                        reply("2026-10-28T09:10:00Z", "Two writers race."),
+                        ended("2026-10-28T09:10:00Z"),
+                        prompt("2026-10-28T10:00:00Z", "human", "and the order?"),
+                        reply("2026-10-28T10:10:00Z", "Oldest first."),
+                        ended("2026-10-28T10:10:00Z"),
+                        prompt("2026-10-28T11:00:00Z", "human", "why oldest?"),
+                        reply("2026-10-28T11:10:00Z", "It waited longest."),
+                        ended("2026-10-28T11:10:00Z"),
+                    ],
+                )
+                .live(1, Some(ProcessStatus::Idle));
+            world.answers = answers;
+            world
         };
-        world.answers = Source::Read {
+        let entry = |n: u8, time: &str, question: &str, source: AnswerSource| {
+            Entry::Answer(Answer {
+                session: sid(n),
+                at: at(time),
+                question: Note::parse(question).unwrap(),
+                answer: AnswerText::parse("because").unwrap(),
+                source,
+            })
+        };
+        let read = world(Source::Read {
             at: at(NOW),
             value: Loaded {
-                answers: vec![
-                    pinned(1, "2026-10-28T10:05:00Z", "two locks"),
-                    pinned(2, "2026-10-28T10:06:00Z", "elsewhere"),
-                    pinned(1, "2026-10-28T11:05:00Z", "order"),
+                entries: vec![
+                    entry(1, "2026-10-28T10:05:00Z", "the order", AnswerSource::Pinned),
+                    entry(2, "2026-10-28T09:06:00Z", "elsewhere", AnswerSource::Pinned),
+                    entry(
+                        1,
+                        "2026-10-28T11:10:00Z",
+                        "oldest",
+                        AnswerSource::Captured {
+                            asked: at("2026-10-28T11:00:00Z"),
+                            prompt: "the words kept".to_owned(),
+                        },
+                    ),
                 ],
                 bad_lines: vec![crate::util::jsonl::BadLine {
                     line: 4,
                     reason: "torn".to_owned(),
                 }],
             },
-        };
-        let mut seen = SeenStore::default();
-        seen.mark_answers_read(sid(1), at("2026-10-28T10:05:00Z"));
-        world.seen = Source::Read {
-            at: at(NOW),
-            value: seen,
-        };
-        let model = world.model();
-        let view = model.session(&sid(1)).unwrap();
-        let shown: Vec<(&str, Option<&str>, AnswerRead)> = view
+        });
+        let model = read.model();
+        let shown: Vec<(&str, Option<&str>)> = model
+            .session(&sid(1))
+            .unwrap()
             .answers
             .iter()
             .map(|answer| {
                 (
                     answer.question.as_str(),
-                    answer.asked.as_ref().map(|prompt| prompt.text.as_str()),
-                    answer.read,
+                    answer.prompt.as_ref().map(Redacted::as_str),
                 )
             })
             .collect();
         assert_eq!(
             shown,
             [
-                ("order", Some("and the order?"), AnswerRead::Unread),
-                ("two locks", Some("why two locks?"), AnswerRead::Read),
+                ("oldest", Some("the words kept")),
+                ("the order", Some("and the order?")),
             ]
         );
-        assert_eq!(view.unread_answers(), 1);
-        assert_eq!(
-            model.card(&sid(1)).map(|entry| entry.answers),
-            Some(NewAnswers::Unread {
-                newest: at("2026-10-28T11:05:00Z")
-            }),
-            "the card knows its session has answers to read"
-        );
+        assert_eq!(model.unjudged.len(), 1, "{:?}", model.unjudged);
         assert_eq!(
             model.health.answers,
             StoreHealth {
                 state: SourceState::Ok { at: at(NOW) },
                 bad_lines: 1
             }
+        );
+        let unread = world(Source::Failed {
+            at: at(NOW),
+            reason: "gone".to_owned(),
+        });
+        assert_eq!(
+            unread.model().unjudged,
+            [],
+            "nothing is judged while what is held is unknown"
         );
     }
 

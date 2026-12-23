@@ -13,6 +13,13 @@ use super::runner::{CommandRunner, ToolError, run_tool};
 
 const CLAUDE: &str = "claude";
 
+/// The deadline of a run over a few kilobytes, which answers in a few seconds.
+pub const TIMEOUT_SMALL: Duration = Duration::from_secs(60);
+
+/// The most text a caller puts in a prompt, its own instructions aside: the prompt is one
+/// argument, which Linux caps at 128 KiB.
+pub const TEXT_BYTES_MAX: usize = 100 * 1024;
+
 /// Why a run gave no answer. `Tool` and `Unparseable` mean nothing is known; `RunFailed` is
 /// the run saying it failed; `Malformed` is a reply that is not the asked JSON.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

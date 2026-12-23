@@ -638,19 +638,6 @@ pub(super) fn live_card(ctx: &Ctx<'_>, view: &SessionView, fold: Fold) -> Html {
     )
 }
 
-/// How many of the session's pinned answers its page has not shown, linking to them; nothing
-/// when it has shown them all.
-fn answers_chip(view: &SessionView) -> Html {
-    let unread = view.unread_answers();
-    html! {
-        @if unread > 0 {
-            a.tag.answers href={ (Page::Session(view.session.id.clone())) "#answers" } {
-                (unread) @if unread == 1 { " new answer" } @else { " new answers" }
-            }
-        }
-    }
-}
-
 /// A session as a card, drawn the same wherever it is so it is recognised the same: its mark
 /// and name, what it is doing, where it works, the human's latest prompt to it, then its
 /// pending card's text or, with none, the start of its latest turn end. `view` is the session,
@@ -710,7 +697,6 @@ fn session_card(
                     (None, Some(at)) => span.muted { "last activity " (ago(at, ctx.now)) },
                     (None, None) => {},
                 }
-                @if let Some(view) = view { (answers_chip(view)) }
             }
             @if let Some(view) = view { (cwd_line(view)) }
             @match entry {
@@ -754,21 +740,16 @@ fn filter_text(name: &SessionName, view: Option<&SessionView>) -> String {
 }
 
 /// The button that marks an inbox card done: it leaves the inbox until the session waits anew
-/// (a later turn end or a new wait) or pins another answer. The mark also covers the comments
-/// of the tickets the card shows, and the answers that held the card in the inbox.
+/// (a later turn end or a new wait). The mark also covers the comments of the tickets the card
+/// shows.
 fn done_button(ctx: &Ctx<'_>, entry: &CardEntry) -> Html {
-    let marks = entry.done_marks();
-    let since = marks.card.map(|at| at.to_string());
-    let answers = marks.answers.map(|at| at.to_string());
+    let since = entry.card.since().to_string();
     let tickets = super::comments::seen_marks(ctx, &entry.session);
-    let mut fields = vec![("session", entry.session.as_str())];
-    if let Some(since) = &since {
-        fields.push(("since", since));
-    }
-    if let Some(answers) = &answers {
-        fields.push(("answers", answers));
-    }
-    fields.push(("tickets", &tickets));
+    let fields = [
+        ("session", entry.session.as_str()),
+        ("since", &since),
+        ("tickets", &tickets),
+    ];
     post_button(PostRoute::Seen, &fields, "Done", "")
 }
 

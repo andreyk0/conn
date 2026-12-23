@@ -12,7 +12,7 @@
 //! - [`usage`]: how much of the plan's rate-limit windows is used.
 //! - [`ledger`]: who owns which ticket, rollout or topic, what idle sessions wait for, and
 //!   which rollouts run, as the sessions declare it.
-//! - [`answers`]: the answers sessions pinned for the human to find again.
+//! - [`answers`]: the human's questions to their sessions with the answers, found by a model.
 //! - [`pending`], [`model`], [`state`]: the pending rule, the read model the pages render, and
 //!   the builder and poller that keep it current.
 //! - [`web`], [`replay`], [`snapshot`]: the three ways results leave the process.

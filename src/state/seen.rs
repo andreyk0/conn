@@ -57,9 +57,6 @@ pub struct SeenStore {
     /// For each ticket, the `created` of the latest comment marked seen: that comment and every
     /// earlier one are seen.
     tickets: HashMap<JiraKey, Instant>,
-    /// For each session, the time of the latest pinned answer its page showed: that answer and
-    /// every earlier one are read.
-    answers: HashMap<SessionId, Instant>,
 }
 
 /// The file as written: ordered, so a rewrite of unchanged state is the same bytes. `pinned`
@@ -75,8 +72,14 @@ struct Wire {
     pinned: Vec<SessionId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tickets: BTreeMap<String, Instant>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    answers: BTreeMap<SessionId, Instant>,
+    /// Files hold it from when the sessions' pinned answers were marked read here. Accepted so
+    /// that such a file is still read, and left out when it is saved.
+    #[serde(default, skip_serializing)]
+    #[expect(
+        dead_code,
+        reason = "named only so that a file holding it is not refused"
+    )]
+    answers: serde::de::IgnoredAny,
 }
 
 impl SeenStore {
@@ -129,7 +132,6 @@ impl SeenStore {
                 .filter(|id| listed.insert(id.clone()))
                 .collect(),
             tickets,
-            answers: wire.answers.into_iter().collect(),
         })
     }
 
@@ -142,11 +144,7 @@ impl SeenStore {
                 .iter()
                 .map(|(key, at)| (key.to_string(), *at))
                 .collect(),
-            answers: self
-                .answers
-                .iter()
-                .map(|(id, at)| (id.clone(), *at))
-                .collect(),
+            answers: serde::de::IgnoredAny,
         };
         let unwritable = |source| SeenError::Unwritable {
             path: path.to_path_buf(),
@@ -189,18 +187,6 @@ impl SeenStore {
     /// one back.
     pub fn mark_ticket_seen(&mut self, ticket: JiraKey, through: Instant) {
         let latest = self.tickets.entry(ticket).or_insert(through);
-        *latest = (*latest).max(through);
-    }
-
-    /// The time of the latest of the session's pinned answers its page showed.
-    pub fn answers_read_through(&self, session: &SessionId) -> Option<Instant> {
-        self.answers.get(session).copied()
-    }
-
-    /// Marks the session's answers up to `through` read; an earlier mark never moves a later
-    /// one back.
-    pub fn mark_answers_read(&mut self, session: SessionId, through: Instant) {
-        let latest = self.answers.entry(session).or_insert(through);
         *latest = (*latest).max(through);
     }
 
@@ -292,28 +278,26 @@ mod tests {
         assert_eq!(store.seen_through(&id(ID_B)), None);
     }
 
-    /// Answer marks keep the latest, and survive a save under their own key.
-    /// Mutation: replace `max` with the new value, or leave `answers` out of `Wire` (red).
+    /// A file whose `answers` marks an earlier conn wrote is read, and saved without them.
+    /// Mutation: drop `answers` from `Wire` (the file is refused as malformed), or write it
+    /// back (red).
     #[test]
-    fn answers_read_keep_the_latest_and_are_saved() {
+    fn marks_of_answers_read_are_accepted_and_dropped() {
         let dir = Scratch::new("answers-read");
         let path = dir.join(SEEN_FILE);
-        let mut store = SeenStore::default();
-        store.mark_answers_read(id(ID_A), at("2026-10-28T10:00:00Z"));
-        store.mark_answers_read(id(ID_A), at("2026-10-28T09:00:00Z"));
-        assert_eq!(
-            store.answers_read_through(&id(ID_A)),
-            Some(at("2026-10-28T10:00:00Z"))
-        );
-        assert_eq!(store.answers_read_through(&id(ID_B)), None);
+        std::fs::write(
+            &path,
+            format!(r#"{{"pinned": ["{ID_A}"], "answers": {{"{ID_A}": "2026-10-28T10:00:00Z"}}}}"#),
+        )
+        .unwrap();
+        let store = SeenStore::load(&path).unwrap();
+        assert!(store.pin_rank(&id(ID_A)).is_some());
         store.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
         assert!(
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .contains(&format!("\"answers\": {{\n    \"{ID_A}\"")),
+            saved.contains(ID_A) && !saved.contains("answers"),
+            "{saved}"
         );
-        assert_eq!(SeenStore::load(&path).unwrap(), store);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Pins rank in the order they were made; pinning again keeps a pin's place, and unpinning

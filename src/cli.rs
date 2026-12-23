@@ -13,7 +13,6 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
-use crate::answers::{self, Answer, AnswerText};
 use crate::config::Config;
 use crate::events::settings::SettingsPatch;
 use crate::ledger::command::{Context as LedgerContext, IfOwned, Request, Sessions};
@@ -159,14 +158,12 @@ pub enum Command {
     /// Raise the terminal of the newest inbox card. Skips cards with no terminal. Asks the
     /// running `conn serve`; bind it to a key in the compositor.
     Last,
-    /// Pin your answer to something the user asked you to explain or clarify, read from stdin:
-    /// the session's page lists it, so it can be found after the terminal scrolls past it.
+    /// Does nothing: conn finds the answers to the user's questions itself. Kept for sessions
+    /// that were told to run it.
+    #[command(hide = true)]
     Answer {
-        /// What was asked, in a few words.
-        #[arg(long, value_parser = Note::parse)]
-        question: Note,
-        #[command(flatten)]
-        actor: Actor,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        ignored: Vec<String>,
     },
     /// Claude Code `PreToolUse` hook: refuse a Jira write to a ticket another running session
     /// owns.
@@ -354,7 +351,7 @@ pub async fn dispatch(command: Command) -> anyhow::Result<()> {
         | Command::Rollout { .. }
         | Command::Defer { .. }
         | Command::Remind { .. } => run_ledger(command)?,
-        Command::Answer { question, actor } => pin_answer(question, actor)?,
+        Command::Answer { .. } => writeln!(std::io::stdout(), "{ANSWERS_ARE_CAPTURED}")?,
         Command::Next => walk(control::Request::Next).await?,
         Command::Prev => walk(control::Request::Previous).await?,
         Command::First => walk(control::Request::First).await?,
@@ -382,44 +379,10 @@ async fn walk(request: control::Request) -> anyhow::Result<()> {
     }
 }
 
-/// What `conn answer` tells the session once the answer is pinned.
-const PINNED: &str = "Pinned on this session's page in conn. End your turn with the answer \
-    itself, not a note that you pinned it: the user replies from a card that shows only your \
-    last message.";
-
-/// `conn answer`: the answer on stdin, pinned for the session running the command.
-fn pin_answer(question: Note, actor: Actor) -> anyhow::Result<()> {
-    use std::io::Read as _;
-    let session = actor.session().context(
-        "no session to pin the answer for: run it from a Claude Code session, or pass --session",
-    )?;
-    // Four bytes a character at most, and one more to tell a text over the bound.
-    let bytes_max = u64::try_from(AnswerText::CHARS_MAX)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(4)
-        .saturating_add(1);
-    let mut text = String::new();
-    std::io::stdin()
-        .take(bytes_max)
-        .read_to_string(&mut text)
-        .context("cannot read the answer from stdin")?;
-    let answer = AnswerText::parse(&text)?;
-    let config = Config::load()?;
-    let path = config.paths.state_dir.join(answers::FILE_NAME);
-    answers::append(
-        &path,
-        &Answer {
-            session,
-            at: Instant::now(),
-            question,
-            answer,
-        },
-    )?;
-    // Read by the session that pinned it, at the moment it decides what to say last: the inbox
-    // card the user replies from shows only a turn's last message.
-    writeln!(std::io::stdout(), "{PINNED}")?;
-    Ok(())
-}
+/// What `conn answer` tells a session. Sessions started by an earlier conn were told to run it
+/// for each answer and go on doing so until they end; refused, they would try to repair it.
+const ANSWERS_ARE_CAPTURED: &str = "Nothing to do: conn keeps your answers itself. End your \
+    turn with the answer.";
 
 /// A ledger command, from the parsed flags to the printed answer.
 fn run_ledger(command: Command) -> anyhow::Result<()> {
@@ -696,25 +659,20 @@ mod tests {
         assert_eq!(sign_in_of(&["serve", "--open"]), Some(SignIn::PrintAndOpen));
     }
 
-    /// Mutation: make `--question` positional (red).
+    /// A session that still pins its answers, with any flags it was told of, is not refused.
+    /// Mutation: drop the command, or its `allow_hyphen_values` (red).
     #[test]
-    fn an_answer_names_its_question() {
-        let command = parse(&["answer", "--question", "why two locks"])
-            .unwrap()
-            .command;
-        assert!(
-            matches!(&command, Command::Answer { question, .. } if question.as_str() == "why two locks"),
-            "{command:?}"
-        );
-        assert!(parse(&["answer"]).is_err(), "a question is required");
-        assert!(parse(&["answer", "--question", "  "]).is_err());
-    }
-
-    /// What the session reads right after pinning tells it to end on the answer: the card
-    /// shows only its last message. Mutation: go back to only confirming the pin (red).
-    #[test]
-    fn pinning_tells_the_session_to_end_on_the_answer() {
-        assert!(PINNED.contains("End your turn with the answer"), "{PINNED}");
+    fn pinning_an_answer_is_still_accepted() {
+        for args in [
+            &["answer", "--question", "why two locks"][..],
+            &["answer", "--question", "q", "--session", "s"],
+            &["answer"],
+        ] {
+            assert!(
+                matches!(parse(args).unwrap().command, Command::Answer { .. }),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]

@@ -12,7 +12,8 @@
 //! answer. The other asks `acli` for the user's open work items when the cache says they are
 //! due: the cache's age, or the human's request. A third reads the plan's rate-limit windows
 //! once a minute while a page was viewed in the last hour, more slowly while the endpoint
-//! refuses reads as too frequent.
+//! refuses reads as too frequent. A fourth judges which finished exchanges hold a question of
+//! the human's ([`crate::answers::capture`]).
 //!
 //! A source that fails is recorded with its time in the model's [`Health`](crate::model::Health)
 //! and logged once at `warn`; nothing is only logged.
@@ -35,6 +36,7 @@ use super::sources::{
     EventLogState, GoodListing, ListingForModel, RegisteredEntry, RegistrySnapshot, Source,
     TailFault, Tracked, TranscriptState, Transcripts,
 };
+use crate::answers::capture;
 use crate::config::Config;
 use crate::events::parse::parse;
 use crate::events::{EventLog, HookEvent, LOG_FILE, LogLineError, ReadBatch, fold_into};
@@ -43,7 +45,7 @@ use crate::gist::{self, Input as GistInput};
 use crate::jira::resolution::ClosedTickets;
 use crate::jira::{self, Jql};
 use crate::links::{Extractor, LinksError};
-use crate::model::{DoneMarks, Model, ScanProgress, SourceState};
+use crate::model::{Model, ScanProgress, SourceState};
 use crate::pam::gcloud::Justified;
 use crate::pam::ids::EntitlementName;
 use crate::pam::{Pam, RequestError};
@@ -63,6 +65,7 @@ use crate::sessions::transcripts::{SkipReason, TranscriptScan, transcripts};
 use crate::transcript::{Summary, Tailer, TranscriptError, fold_event, scan};
 use crate::types::{Instant, JiraKey, JiraPrefix, LinkTargets, SessionId};
 use crate::usage;
+use crate::util::oneshot::OneshotError;
 use crate::util::runner::{CommandRunner, TokioRunner};
 
 /// How often the event log and the followed transcripts are read and the model rebuilt.
@@ -114,8 +117,10 @@ struct Shared {
     usage: Mutex<usage::Reading>,
     /// The coordination ledger, read with the seen store.
     ledger: Mutex<Source<crate::ledger::store::Loaded>>,
-    /// The answers the sessions pinned, read with the ledger.
+    /// The human's questions and their answers, read with the ledger and after each new one.
     answers: Mutex<Source<crate::answers::Loaded>>,
+    /// How the runs that find those questions went.
+    captures: Mutex<capture::Runs>,
     /// The names the human gave sessions, read with the ledger and after each rename.
     names: Mutex<Source<crate::names::Loaded>>,
     /// The Jira links of the map's tickets and the blocked work items, and the children of the
@@ -274,6 +279,7 @@ impl Shared {
             usage: Mutex::new(usage::Reading::default()),
             ledger: Mutex::new(Source::NeverRead),
             answers: Mutex::new(Source::NeverRead),
+            captures: Mutex::new(capture::Runs::default()),
             names: Mutex::new(Source::NeverRead),
             jira_relations: Mutex::new(jira::Relations::default()),
             saves,
@@ -290,6 +296,10 @@ impl Shared {
         self.gists.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn captures(&self) -> std::sync::MutexGuard<'_, capture::Runs> {
+        self.captures.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn usage(&self) -> std::sync::MutexGuard<'_, usage::Reading> {
         self.usage.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -300,6 +310,16 @@ impl Shared {
 
     fn seen_path(&self) -> PathBuf {
         self.config.paths.state_dir.join(SEEN_FILE)
+    }
+
+    fn reload_answers(&self, now: Instant) {
+        reload_store(
+            &self.answers,
+            &self.config.paths.state_dir,
+            crate::answers::FILE_NAME,
+            crate::answers::read,
+            now,
+        );
     }
 
     fn reload_names(&self, now: Instant) {
@@ -673,22 +693,16 @@ impl Handle {
         Ok(())
     }
 
-    /// Marks what one "Done" on the session's card marks (the card, its answers or both) and
-    /// the ticket comments it showed, and saves. A session's page in view sends the answers
-    /// alone, which is how they are read there.
+    /// Marks the card of the session whose `since` is `card_since` seen, with the ticket
+    /// comments it showed, and saves.
     pub fn mark_seen(
         &self,
         session: SessionId,
-        marks: DoneMarks,
+        card_since: Instant,
         tickets: Vec<TicketMark>,
     ) -> Result<(), SeenError> {
         self.edit_seen(|seen| {
-            if let Some(through) = marks.answers {
-                seen.mark_answers_read(session.clone(), through);
-            }
-            if let Some(card_since) = marks.card {
-                seen.mark_seen(session, card_since);
-            }
+            seen.mark_seen(session, card_since);
             for mark in tickets {
                 seen.mark_ticket_seen(mark.ticket, mark.through);
             }
@@ -785,6 +799,11 @@ pub fn start_with(config: Config, runner: Arc<dyn CommandRunner>) -> Result<Hand
         )),
         tokio::spawn(refresh_work_items(Arc::clone(&shared), Arc::clone(&runner))),
         tokio::spawn(write_gists(
+            Arc::clone(&shared),
+            Arc::clone(&model),
+            Arc::clone(&runner),
+        )),
+        tokio::spawn(capture_answers(
             Arc::clone(&shared),
             Arc::clone(&model),
             Arc::clone(&runner),
@@ -1018,7 +1037,7 @@ impl Poller {
             self.read_registry(now).await;
             self.reload_seen(now);
             self.reload_ledger(now);
-            self.reload_answers(now);
+            self.shared.reload_answers(now);
             self.reload_names(now);
         }
         if due.discovery == Refresh::Now {
@@ -1052,6 +1071,7 @@ impl Poller {
             .answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let captures = shared.captures();
         let names = shared.names.lock().unwrap_or_else(PoisonError::into_inner);
         let jira_relations = shared
             .jira_relations
@@ -1076,6 +1096,7 @@ impl Poller {
             usage: &usage,
             ledger: &ledger,
             answers: &answers,
+            answer_capture: captures.health(),
             names: &names,
             jira_relations: shared.jira.as_ref().map(|_| &*jira_relations),
             jira_comments: jira_comments.as_deref(),
@@ -1263,17 +1284,6 @@ impl Poller {
             },
         };
         note_transition("ledger.jsonl", &before, &ledger.state());
-    }
-
-    /// Reads the pinned answers again; the sessions append to them with `conn answer`.
-    fn reload_answers(&self, now: Instant) {
-        reload_store(
-            &self.shared.answers,
-            &self.shared.config.paths.state_dir,
-            crate::answers::FILE_NAME,
-            crate::answers::read,
-            now,
-        );
     }
 
     /// Reads the session names again; the hooks append a `/rename` they find.
@@ -1879,6 +1889,78 @@ async fn write_gists(
             }
         }
     }
+}
+
+/// How often the finished exchanges are looked at for ones not judged yet.
+const CAPTURE_EVERY: Duration = Duration::from_secs(5);
+
+/// Judges the finished exchanges nobody judged yet while someone looks, and wakes the poller
+/// as each is written down.
+async fn capture_answers(
+    shared: Arc<Shared>,
+    model: Arc<RwLock<Model>>,
+    runner: Arc<dyn CommandRunner>,
+) {
+    let mut ticker = tokio::time::interval(CAPTURE_EVERY);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // A supervisor loop: it ends when the Handle drops and aborts it.
+    loop {
+        ticker.tick().await;
+        let unjudged = model.read().await.unjudged.clone();
+        capture_pass(&shared, &*runner, &unjudged, Instant::now()).await;
+    }
+}
+
+/// One pass over `unjudged`: the due ones are judged together, and each verdict is written to
+/// the answers file and read back before the pass ends, so the next does not run it again.
+/// Nothing is judged while nobody looks, nor while the file cannot be read, since what it
+/// already holds is then unknown.
+async fn capture_pass(
+    shared: &Shared,
+    runner: &dyn CommandRunner,
+    unjudged: &[capture::Exchange],
+    now: Instant,
+) {
+    if !shared.gists().is_watched(now) {
+        return;
+    }
+    let due = {
+        let answers = shared
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(held) = answers.value() else {
+            return;
+        };
+        shared.captures().due(unjudged, held, now)
+    };
+    let judged = due.iter().map(|exchange| async move {
+        let verdict = capture::judge(runner, exchange).await;
+        keep_verdict(shared, exchange, verdict, Instant::now());
+    });
+    futures_util::future::join_all(judged).await;
+}
+
+fn keep_verdict(
+    shared: &Shared,
+    exchange: &capture::Exchange,
+    verdict: Result<crate::answers::Entry, OneshotError>,
+    now: Instant,
+) {
+    let path = shared
+        .config
+        .paths
+        .state_dir
+        .join(crate::answers::FILE_NAME);
+    match verdict.map(|entry| crate::answers::append(&path, &entry)) {
+        Err(error) => shared.captures().run_failed(exchange, &error, now),
+        Ok(Err(error)) => shared.captures().not_kept(exchange, error.to_string(), now),
+        Ok(Ok(())) => {
+            shared.reload_answers(now);
+            shared.captures().succeeded(now);
+        }
+    }
+    shared.wake.notify_one();
 }
 
 /// How often the usage reader checks whether a read is due; [`usage::READ_EVERY`] sets the
@@ -2785,6 +2867,73 @@ mod tests {
         );
     }
 
+    /// A finished turn is judged once: the verdict is in the file and in the slot when the pass
+    /// ends, so the same model's next pass runs nothing. With the file unreadable, or no page
+    /// viewed, nothing is run, and a verdict that cannot be written pauses the runs instead of being bought again.
+    /// Mutation, each ran red: do not read the file back after an append; judge while the file
+    /// is unread; drop the watched gate; count a failed append as a success.
+    #[tokio::test]
+    async fn a_finished_turn_is_judged_once_and_never_blind() {
+        use crate::testutil::{secs, session_id};
+        let scratch = Scratch::new("capture");
+        let shared = Shared::new(scratch.config()).unwrap();
+        let now = secs(100);
+        let turn = |n: u8| {
+            capture::unjudged(
+                &session_id(n),
+                &[crate::model::HeldPrompt {
+                    at: secs(10),
+                    text: crate::util::redact::Redacted::of("why two locks?"),
+                }],
+                &[crate::types::TurnEnd {
+                    at: secs(20),
+                    trigger: crate::types::TurnTrigger::Human,
+                    text: crate::types::AssistantText::of("Two writers race."),
+                    background_tasks: crate::types::BackgroundTasks::Unknown,
+                    asked: None,
+                }],
+                &crate::answers::Loaded::default(),
+                now,
+            )
+        };
+        let reply = || {
+            FakeRunner::printing(
+                r#"{"is_error": false, "result": "{\"question\": \"Why two locks\"}"}"#,
+            )
+        };
+
+        let unasked = reply();
+        shared.gists().viewed(now);
+        capture_pass(&shared, &unasked, &turn(1), now).await;
+        assert_eq!(unasked.calls().len(), 0, "the file was never read");
+        shared.reload_answers(now);
+        capture_pass(&shared, &unasked, &turn(1), secs(100 + 3_601)).await;
+        assert_eq!(unasked.calls().len(), 0, "nobody looks");
+
+        let once = reply();
+        capture_pass(&shared, &once, &turn(1), now).await;
+        capture_pass(&shared, &once, &turn(1), now).await;
+        assert_eq!(once.calls().len(), 1);
+        let path = scratch.0.join("state").join(crate::answers::FILE_NAME);
+        let held = crate::answers::read(&path).unwrap();
+        assert_eq!(held.of(&session_id(1)).count(), 1);
+        assert!(matches!(shared.captures().health(), SourceState::Ok { .. }));
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let unkept = reply();
+        capture_pass(&shared, &unkept, &turn(2), now).await;
+        assert_eq!(unkept.calls().len(), 1);
+        assert!(matches!(
+            shared.captures().health(),
+            SourceState::Failed { .. }
+        ));
+        // The pause runs from when the append failed, by the real clock.
+        shared.gists().viewed(Instant::now());
+        capture_pass(&shared, &unkept, &turn(2), Instant::now()).await;
+        assert_eq!(unkept.calls().len(), 1, "paused");
+    }
+
     /// Marks are saved on top of what was read, and refused while the file is unread or corrupt.
     /// Mutation: start from `SeenStore::default()` when the slot is not `Read`.
     #[tokio::test]
@@ -2802,26 +2951,12 @@ mod tests {
         let session = SessionId::parse(ID).unwrap();
         let path = scratch.0.join("state/seen.json");
         std::fs::write(&path, format!("{{\"pinned\": [\"{ID}\"]}}")).unwrap();
-        let answered = at("2026-10-28T11:00:00Z");
-        let marks = DoneMarks {
-            card: Some(now),
-            answers: Some(answered),
-        };
         assert!(matches!(
-            handle.mark_seen(session.clone(), marks, Vec::new()),
+            handle.mark_seen(session.clone(), now, Vec::new()),
             Err(SeenError::NotRead(_))
         ));
         poller.reload_seen(now);
-        handle
-            .mark_seen(session.clone(), marks, Vec::new())
-            .unwrap();
-        assert_eq!(
-            SeenStore::load(&path)
-                .unwrap()
-                .answers_read_through(&session),
-            Some(answered),
-            "Done reads the answers it was sent"
-        );
+        handle.mark_seen(session.clone(), now, Vec::new()).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(
             written.contains("\"pinned\": [\n    \"0a1b2c3d"),

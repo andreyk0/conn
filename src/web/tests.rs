@@ -170,7 +170,6 @@ fn entry(view: &SessionView, seen: Seen, now_line: Option<&str>) -> CardEntry {
         gist: GistView::Pending,
         ask: None,
         card,
-        answers: crate::model::NewAnswers::of(&view.answers),
     }
 }
 
@@ -1738,26 +1737,24 @@ async fn a_session_page_draws_its_card_unfolded() {
     assert!(card_of(&sessions.body, 2).contains(r#"<div class="clip">"#));
 }
 
-/// A session's pinned answers are listed under its card on its page, newest first, the new
-/// ones marked, each beside the prompt it answered; its card elsewhere counts the new ones and
-/// links to them. Rendering the page reads nothing (a tab nobody looks at re-renders it on
-/// every change); the page says through when its answers are new, and the script's Done for
-/// the answers alone, sent once the page is in view, reads them.
-/// Mutation, each ran red: drop the section; count read answers in the chip; mark the answers
-/// read on render again; say the oldest answer's time instead of the newest.
+/// A session's page lists the human's questions under its card, each closed, with
+/// what they typed as they typed it and the answer as markdown. They are nowhere else: the
+/// session's card neither counts them nor is placed by them.
+/// Mutation, each ran red: drop the section; draw the prompt as markdown;
+/// leave the prompt out.
 #[tokio::test]
-async fn a_session_page_lists_its_pinned_answers_and_reads_them() {
-    use crate::model::{AnswerRead, HeldPrompt, PinnedAnswer};
-    let mut model = fixture();
-    let pinned = |secs: i64, question: &str, read: AnswerRead| PinnedAnswer {
+async fn a_session_page_lists_the_questions_it_answered() {
+    use crate::model::AnsweredQuestion;
+    let answered = |secs: i64, question: &str, prompt: Option<&str>| AnsweredQuestion {
         at: at(secs),
         question: Redacted::of(question),
+        prompt: prompt.map(Redacted::of),
         answer: Redacted::of("Because **two** writers race."),
-        asked: Some(HeldPrompt {
-            at: at(secs + 60),
-            text: Redacted::of("why are there two locks?"),
-        }),
-        read,
+    };
+    let mut model = fixture();
+    let inbox_before = {
+        let site = site("answers-none", fixture(), Vec::new()).await;
+        page(&site, "/").await.body.matches("article").count()
     };
     let view = model
         .sessions
@@ -1765,57 +1762,33 @@ async fn a_session_page_lists_its_pinned_answers_and_reads_them() {
         .find(|view| view.session.id == sid(2))
         .unwrap();
     view.answers = vec![
-        pinned(120, "why two locks", AnswerRead::Unread),
-        pinned(600, "what ships first", AnswerRead::Read),
+        answered(120, "Why two locks", Some("why **two**\nlocks <b>?")),
+        answered(600, "What ships first", None),
     ];
     let site = site("answers", model, Vec::new()).await;
-    let sessions = page(&site, "/sessions").await;
-    assert!(
-        card_of(&sessions.body, 2).contains(&format!(
-            r#"<a class="tag answers" href="/sessions/{}#answers">1 new answer</a>"#,
-            sid(2)
-        )),
-        "{}",
-        card_of(&sessions.body, 2)
-    );
     let own = page(&site, &format!("/sessions/{}", sid(2))).await;
     assert_has(
         &own,
         &format!(
-            r#"<section class="answers" id="answers"><h2>Questions &amp; answers (2)</h2><form class="read-answers" hidden method="post" action="/seen"><input type="hidden" name="session" value="{}"><input type="hidden" name="answers" value="{}"></form><article class="answer unread"><div class="answer-head"><span class="tag new">new</span><strong>why two locks</strong>"#,
-            sid(2),
+            r#"<section class="answers"><h2>Questions &amp; answers (2)</h2><details class="answer" id="answer-{}"><summary><span class="question-title">Why two locks</span>"#,
             at(120)
         ),
     );
-    assert_has(&own, "You, 3 min ago: why are there two locks?");
+    assert_has(
+        &own,
+        "<blockquote class=\"you-asked\">why **two**\nlocks &lt;b&gt;?</blockquote>",
+    );
     assert_has(&own, "Because <strong>two</strong> writers race.");
     assert_has(
         &own,
-        r#"<article class="answer"><div class="answer-head"><strong>what ships first</strong>"#,
+        &format!(
+            r#"<details class="answer" id="answer-{}"><summary><span class="question-title">What ships first</span>"#,
+            at(600)
+        ),
     );
-    let seen_file = site
-        .scratch
-        .join("state")
-        .join(crate::state::seen::SEEN_FILE);
-    let unread = std::fs::read_to_string(&seen_file).unwrap_or_default();
-    assert!(!unread.contains("\"answers\""), "{unread}");
-
-    let reply = post(
-        &site,
-        "/seen",
-        &format!("session={}&answers={}", sid(2), at(120)),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    let seen = std::fs::read_to_string(&seen_file).unwrap();
-    assert!(
-        seen.contains(&format!(
-            "\"answers\": {{\n    \"{}\": \"{}\"",
-            sid(2),
-            at(120)
-        )),
-        "{seen}"
-    );
+    let inbox = page(&site, "/").await;
+    assert_eq!(inbox.body.matches("article").count(), inbox_before);
+    assert_lacks(&inbox, "answer-");
 }
 
 /// A session's page offers its name to change; a rename is recorded in the names store, a
@@ -1869,51 +1842,6 @@ async fn a_session_page_renames_its_session() {
     let unknown = post(&site, "/rename", &format!("session={}&name=x", sid(200))).await;
     assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.body);
     assert_eq!(recorded().len(), 2, "a refused rename records nothing");
-}
-
-/// A card waiting on others whose session pinned an answer the human has not read is in the
-/// inbox, not held hidden, with its new-answer chip; its Done reads the answers and leaves the
-/// card unmarked.
-/// Mutation, each ran red: drop the unread-answers arm of `CardEntry::place`; send `since` on
-/// every Done; leave out `answers`.
-#[tokio::test]
-async fn a_card_with_unread_answers_waits_in_the_inbox() {
-    use crate::model::{AnswerRead, NewAnswers, PinnedAnswer};
-    let mut model = fixture();
-    let answer = PinnedAnswer {
-        at: at(120),
-        question: Redacted::of("why two locks"),
-        answer: Redacted::of("Because two writers race."),
-        asked: None,
-        read: AnswerRead::Unread,
-    };
-    let view = model
-        .sessions
-        .iter_mut()
-        .find(|view| view.session.id == sid(2))
-        .unwrap();
-    view.answers = vec![answer];
-    let card = model
-        .cards
-        .iter_mut()
-        .find(|entry| entry.session == sid(2))
-        .unwrap();
-    card.ask = Some(Ask::Others);
-    card.answers = NewAnswers::Unread { newest: at(120) };
-    let site = site("answers-inbox", model, Vec::new()).await;
-    let inbox = page(&site, "/").await;
-    assert_has(&inbox, r#"<a href="/" class="active">Inbox (3)</a>"#);
-    assert_lacks(&inbox, "data-held");
-    let card = card_of(&inbox.body, 2);
-    assert!(card.contains("1 new answer</a>"), "{card}");
-    assert!(
-        card.contains(&format!(
-            r#"<input type="hidden" name="answers" value="{}">"#,
-            at(120)
-        )),
-        "{card}"
-    );
-    assert!(!card.contains(r#"name="since""#), "{card}");
 }
 
 /// The inbox card of session `n` in a page's `body`.

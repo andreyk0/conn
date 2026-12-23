@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::route::PostRoute;
 use crate::gh::{PullRequestRef, PullRequestRefError};
 use crate::links::Extractor;
-use crate::model::{DoneMarks, Model};
+use crate::model::Model;
 use crate::names::{GivenName, NamesError};
 use crate::pam::RequestError;
 use crate::pam::gcloud::Justified;
@@ -99,11 +99,11 @@ pub enum Problem {
 /// One change the human asked for, parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// "Done" on a card of `session`: what it marks, as the page that showed the card sent it,
-    /// and the unseen comments the card showed on the tickets its session owns.
+    /// The card of `session` that appeared at `since`, as the page that showed it sent it, and
+    /// the unseen comments the card showed on the tickets its session owns.
     Seen {
         session: SessionId,
-        marks: DoneMarks,
+        since: Instant,
         tickets: Vec<TicketMark>,
     },
     Pin {
@@ -177,7 +177,7 @@ impl Action {
         Ok(match route {
             PostRoute::Seen => Self::Seen {
                 session: session()?,
-                marks: done_marks(fields)?,
+                since: since_field(fields)?,
                 tickets: tickets_field(fields)?,
             },
             PostRoute::Pin => Self::Pin {
@@ -348,37 +348,15 @@ fn name_field(fields: &Fields) -> Result<Option<GivenName>, FieldError> {
     }
 }
 
-/// What a "Done" marks: the card that appeared at `since`, the answers through `answers`, or
-/// both; one that marks neither is refused as missing its card.
-fn done_marks(fields: &Fields) -> Result<DoneMarks, FieldError> {
-    let marks = DoneMarks {
-        card: instant_field(fields, "since")?,
-        answers: instant_field(fields, "answers")?,
-    };
-    match marks {
-        DoneMarks {
-            card: None,
-            answers: None,
-        } => Err(FieldError {
-            field: "since",
-            problem: Problem::Missing,
-        }),
-        DoneMarks { .. } => Ok(marks),
-    }
-}
-
-/// An instant the field holds; absent or blank is none.
-fn instant_field(fields: &Fields, field: &'static str) -> Result<Option<Instant>, FieldError> {
+fn since_field(fields: &Fields) -> Result<Instant, FieldError> {
     fields
-        .required(field)
-        .ok()
-        .map(|text| {
-            text.trim().parse::<Instant>().map_err(|e| FieldError {
-                field,
-                problem: Problem::Invalid(e.to_string()),
-            })
+        .required("since")?
+        .trim()
+        .parse::<Instant>()
+        .map_err(|e| FieldError {
+            field: "since",
+            problem: Problem::Invalid(e.to_string()),
         })
-        .transpose()
 }
 
 /// The tickets a card's "seen" marks with it, as the card wrote them: `KEY=instant` pairs
@@ -556,11 +534,11 @@ pub async fn perform(effects: &Effects<'_>, action: Action) -> Result<Done, Acti
     match action {
         Action::Seen {
             session,
-            marks,
+            since,
             tickets,
         } => {
             known(effects, &session).await?;
-            handle.mark_seen(session, marks, tickets)?;
+            handle.mark_seen(session, since, tickets)?;
         }
         Action::Pin { session } => {
             known(effects, &session).await?;
@@ -744,27 +722,9 @@ mod tests {
             ),
             Ok(Action::Seen {
                 session: session(),
-                marks: DoneMarks {
-                    card: Some("2026-10-28T10:02:01Z".parse().unwrap()),
-                    answers: None,
-                },
+                since: "2026-10-28T10:02:01Z".parse().unwrap(),
                 tickets: Vec::new(),
             })
-        );
-        assert_eq!(
-            parse(
-                PostRoute::Seen,
-                &[("session", ID), ("answers", "2026-10-28T09:45:00Z")]
-            ),
-            Ok(Action::Seen {
-                session: session(),
-                marks: DoneMarks {
-                    card: None,
-                    answers: Some("2026-10-28T09:45:00Z".parse().unwrap()),
-                },
-                tickets: Vec::new(),
-            }),
-            "a card held in the inbox only by its answers marks them alone"
         );
         assert_eq!(
             parse(
@@ -772,7 +732,6 @@ mod tests {
                 &[
                     ("session", ID),
                     ("since", "2026-10-28T10:02:01Z"),
-                    ("answers", "2026-10-28T09:45:00Z"),
                     (
                         "tickets",
                         "ABC-1=2026-10-28T09:00:00Z ABC-22=2026-10-28T09:30:00Z"
@@ -781,10 +740,7 @@ mod tests {
             ),
             Ok(Action::Seen {
                 session: session(),
-                marks: DoneMarks {
-                    card: Some("2026-10-28T10:02:01Z".parse().unwrap()),
-                    answers: Some("2026-10-28T09:45:00Z".parse().unwrap()),
-                },
+                since: "2026-10-28T10:02:01Z".parse().unwrap(),
                 tickets: vec![
                     TicketMark {
                         ticket: JiraKey::parse("ABC-1").unwrap(),
@@ -860,18 +816,11 @@ mod tests {
         assert_eq!(
             field(PostRoute::Seen, &[("session", ID)]),
             "since",
-            "a seen mark must name its card or its answers"
+            "a seen mark must name its card"
         );
         assert_eq!(
             field(PostRoute::Seen, &[("session", ID), ("since", "yesterday")]),
             "since"
-        );
-        assert_eq!(
-            field(
-                PostRoute::Seen,
-                &[("session", ID), ("since", SINCE), ("answers", "yesterday")]
-            ),
-            "answers"
         );
         for tickets in ["ABC-1", "nope=2026-10-28T09:00:00Z", "ABC-1=yesterday"] {
             assert_eq!(

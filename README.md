@@ -56,16 +56,7 @@ conn wait --for "the vendor to pick a time" --then "apply the change"
 conn wait --clear
 conn rollout start checkout --ships ABC-123
 conn rollout finish checkout --outcome shipped        # or rolled-back, abandoned; --note "..."
-conn answer --question "why two locks" <<'EOF'        # pin an answer to the user's question
-Because two writers race for the same run row ...
-EOF
 ```
-
-A session pins its answer to something you asked it to explain or clarify with `conn answer`, so
-it can be found after the terminal scrolls past it: the session's page lists the answers under its
-card, and the session's card everywhere says how many you have not read yet. While it has unread
-answers its card is in the inbox, whatever else it waits on. Looking at the page reads them (a
-page open in a tab you are not looking at does not), and so does the card's **Done**.
 
 The **Map** page draws all of this as a graph (see "The map" below). Under the drawing it lists
 where the work collided: tickets and Slack threads more than one session wrote to over the last
@@ -117,11 +108,10 @@ is
 
 - **blocked** on a question, a permission prompt or another wait only you can end; or
 - whose latest turn **ended** with no later prompt typed by you, and asks your decision or your
-  move (or has no gist yet, so it is shown until one says otherwise); or
-- that pinned an **answer** you have not read (see "Who owns what").
+  move (or has no gist yet, so it is shown until one says otherwise).
 
 A card leaves when you answer the session or press **Done**, or when its gist or its session's
-wait says it no longer needs you and you have read its answers; the card you last clicked stays put, saying so, while you are
+wait says it no longer needs you; the card you last clicked stays put, saying so, while you are
 on it. The rest is
 counted under the queue ("Also on the Sessions page: 1 waiting on others, 1 FYI"): finished turns
 that only report or wait on others, a session whose declared wait (see "Who owns what") on a
@@ -137,6 +127,15 @@ card carries landmarks for finding your place again: a coloured shape drawn from
 the directory it works in, and your latest prompt to it. Cards that appeared since the window
 last lost focus are outlined, and the page keeps your scroll place across its reloads. A
 session's own page opens with its card, unfolded.
+
+Under the card, a session's own page keeps **your questions and its answers**, newest first, so
+an answer can be found after the terminal scrolls past it: a line per question, which opens on
+what you typed and the reply. conn finds them itself, with nothing for the session to do: once a
+turn has ended, a tool-less Haiku run reads what you typed and the reply, and keeps the pair if
+you asked to understand something ("why two locks?", not "carry on" or "how are we doing?"). It
+reads each finished turn of the last three days once (at most a session's last fifty prompts back), while a conn page was viewed in the last
+hour. An answer given only halfway through a longer turn is missed. The questions never put a
+card in the inbox.
 
 Each card opens with its **gist**: a line or two on what the session is building, fixing or
 looking into, with a badge for what the card waits on (your decision, your move, waiting on

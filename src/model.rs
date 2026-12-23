@@ -88,6 +88,8 @@ pub struct Model {
     pub coordination: Coordination,
     /// What is due and who should act on it; off without the config's `[followups]`.
     pub followups: followups::FollowUpsView,
+    /// The finished exchanges not yet judged to hold a question of the human's or not.
+    pub unjudged: Vec<crate::answers::capture::Exchange>,
     /// The saved sets of open sessions, to resume after a crash or a reboot.
     pub saves: crate::saves::SavesView,
     /// The PAM entitlements and grants as last read; `None` without the config's `[pam]`.
@@ -176,8 +178,10 @@ pub struct Health {
     pub reviews: Option<SourceState>,
     /// The runs that write the cards' gists, and `gists.json`.
     pub gists: SourceState,
-    /// `answers.jsonl`, the answers the sessions pinned.
+    /// `answers.jsonl`, the human's questions and their answers.
     pub answers: StoreHealth,
+    /// The runs that find the questions.
+    pub answer_capture: SourceState,
     /// `names.jsonl`, the names the human gave sessions.
     pub names: StoreHealth,
 }
@@ -321,61 +325,21 @@ pub struct SessionView {
     pub pin: Pin,
     /// The latest gist written for the session, whichever of its cards it was for.
     pub gist: Option<Redacted<String>>,
-    /// The answers the session pinned for the human, newest first.
-    pub answers: Vec<PinnedAnswer>,
+    /// The questions the human asked it, with their answers, newest first.
+    pub answers: Vec<AnsweredQuestion>,
 }
 
-/// An answer a session pinned, with the human's prompt it answered.
+/// A question the human asked the session, and its answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PinnedAnswer {
+pub struct AnsweredQuestion {
+    /// When the turn that answered it ended; for an answer the session pinned, when it did.
     pub at: Instant,
-    /// The session's few words for what was asked.
+    /// The question in a few words.
     pub question: Redacted<String>,
+    /// What the human typed; `None` when it was not kept and the transcript no longer has it.
+    pub prompt: Option<Redacted<String>>,
     /// Markdown.
     pub answer: Redacted<String>,
-    /// The human's latest prompt before the answer: the question in their own words, when
-    /// the transcript holds one.
-    pub asked: Option<HeldPrompt>,
-    pub read: AnswerRead,
-}
-
-/// Whether the session's page has shown the answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnswerRead {
-    Read,
-    Unread,
-}
-
-/// Whether a session pinned answers its page has not shown: while it has, its card is in the
-/// inbox whatever else it says, since an answer is something the human asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NewAnswers {
-    AllRead,
-    /// `newest` is the latest answer's time, what reading them marks through.
-    Unread {
-        newest: Instant,
-    },
-}
-
-impl NewAnswers {
-    /// From the session's answers, newest first: a read mark covers every answer up to it, so
-    /// some are unread exactly when the newest is.
-    pub fn of(answers: &[PinnedAnswer]) -> Self {
-        match answers.first() {
-            Some(newest) if newest.read == AnswerRead::Unread => Self::Unread { newest: newest.at },
-            Some(_) | None => Self::AllRead,
-        }
-    }
-}
-
-impl SessionView {
-    /// How many of its pinned answers its page has not shown.
-    pub fn unread_answers(&self) -> usize {
-        self.answers
-            .iter()
-            .filter(|answer| answer.read == AnswerRead::Unread)
-            .count()
-    }
 }
 
 /// Whether the human pinned the session. Pinned sessions sort first, in the order they were
@@ -622,8 +586,6 @@ pub struct CardEntry {
     pub gist: GistView,
     /// What the card waits for; `None` until the card or its gist says.
     pub ask: Option<Ask>,
-    /// Whether its session pinned answers the human has not read.
-    pub answers: NewAnswers,
 }
 
 impl CardEntry {
@@ -631,40 +593,14 @@ impl CardEntry {
         Claim::of(&self.card, &self.standing, self.ask)
     }
 
-    /// Where it is shown: in the inbox while it is the human's now and not marked done, or
-    /// while its session has answers the human has not read, whatever the card says.
+    /// Where it is shown: in the inbox while it is the human's now and not marked done.
     pub const fn place(&self) -> Place {
-        match (self.claim(), self.seen, self.answers) {
-            (_, _, NewAnswers::Unread { .. })
-            | (Claim::OnYou, Seen::Unseen, NewAnswers::AllRead) => Place::Inbox,
-            (Claim::OnYou, Seen::Seen, NewAnswers::AllRead) => Place::Done,
-            (Claim::Elsewhere(why), _, NewAnswers::AllRead) => Place::Elsewhere(why),
+        match (self.claim(), self.seen) {
+            (Claim::OnYou, Seen::Unseen) => Place::Inbox,
+            (Claim::OnYou, Seen::Seen) => Place::Done,
+            (Claim::Elsewhere(why), _) => Place::Elsewhere(why),
         }
     }
-
-    /// What "Done" marks: the card while it is the human's, and the answers that hold it in the
-    /// inbox. A card that is not theirs is left unmarked, so that its wait ending still brings
-    /// it back.
-    pub const fn done_marks(&self) -> DoneMarks {
-        DoneMarks {
-            card: match self.claim() {
-                Claim::OnYou => Some(self.card.since()),
-                Claim::Elsewhere(_) => None,
-            },
-            answers: match self.answers {
-                NewAnswers::Unread { newest } => Some(newest),
-                NewAnswers::AllRead => None,
-            },
-        }
-    }
-}
-
-/// What one "Done" marks: the card that appeared at `card`, and the session's answers through
-/// `answers`. The action refuses one that marks neither.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DoneMarks {
-    pub card: Option<Instant>,
-    pub answers: Option<Instant>,
 }
 
 /// Where a card is shown: the inbox, or only the Sessions page and why.
@@ -717,6 +653,7 @@ impl Model {
                 reviews: None,
                 gists: SourceState::NeverRead,
                 answers: StoreHealth::NEVER_READ,
+                answer_capture: SourceState::NeverRead,
                 names: StoreHealth::NEVER_READ,
             },
             cards: Vec::new(),
@@ -729,6 +666,7 @@ impl Model {
             review_log: None,
             map: WorkMap::default(),
             usage: crate::usage::Reading::default(),
+            unjudged: Vec::new(),
             coordination: Coordination::unread(),
             followups: followups::FollowUpsView::Off,
             saves: crate::saves::SavesView::default(),
@@ -997,41 +935,5 @@ mod tests {
         assert_eq!(entry.place(), Place::Done);
         entry.ask = Some(Ask::Nothing);
         assert_eq!(entry.place(), Place::Elsewhere(Elsewhere::Report));
-    }
-
-    /// Unread answers hold any card in the inbox, one the human marked done or one that is not
-    /// theirs; Done then marks the answers, and the card only when it is theirs.
-    /// Mutation, each ran red: drop the unread-answers arm of `place`; mark the card whatever
-    /// its claim; leave the answers out of the marks.
-    #[test]
-    fn unread_answers_hold_a_card_in_the_inbox_until_read() {
-        let since = at(0);
-        let newest = at(30);
-        let mut entry = crate::testutil::card_entry(1, turn(1, TurnTrigger::Human, 0));
-        entry.ask = Some(Ask::Others);
-        entry.answers = NewAnswers::Unread { newest };
-        assert_eq!(entry.place(), Place::Inbox);
-        assert_eq!(
-            entry.done_marks(),
-            DoneMarks {
-                card: None,
-                answers: Some(newest)
-            },
-            "a card that is not the human's stays unmarked, so its wait ending brings it back"
-        );
-        entry.ask = Some(Ask::Decide);
-        entry.seen = Seen::Seen;
-        assert_eq!(entry.place(), Place::Inbox, "done before the answer came");
-        assert_eq!(
-            entry.done_marks(),
-            DoneMarks {
-                card: Some(since),
-                answers: Some(newest)
-            }
-        );
-        entry.answers = NewAnswers::AllRead;
-        assert_eq!(entry.place(), Place::Done);
-        entry.ask = Some(Ask::Others);
-        assert_eq!(entry.place(), Place::Elsewhere(Elsewhere::Others));
     }
 }

@@ -386,17 +386,29 @@ svg.mark { width: 12px; height: 12px; flex-shrink: 0; align-self: center; }
 .tag { font-size: 11px; background: var(--code-bg); padding: 0 5px; border-radius: 4px; }
 /* Unseen comments on a ticket: the one tag that asks for a look. */
 .tag.comments { background: var(--accent); color: var(--panel); font-weight: 600; }
-/* Answers a session pinned that its page has not shown yet. */
-.tag.answers, .tag.new { background: var(--accent); color: var(--panel); font-weight: 600; text-decoration: none; }
 
-/* A session's pinned answers, under its card: one block each, the new ones edged. */
+/* The human's questions to a session, under its card: one line each, which opens on what they
+   typed (as they typed it) and the answer. */
 section.answers { margin: 12px 0; }
-.answer { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
-.answer.unread { box-shadow: inset 4px 0 0 var(--accent); }
-.answer-head { display: flex; gap: 8px; align-items: baseline; }
-.answer .asked { margin: 4px 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.answer-body > :first-child { margin-top: 4px; }
+.answer { border: 1px solid var(--line); background: var(--panel); }
+.answer + .answer { border-top: 0; }
+.answer:first-of-type { border-radius: 6px 6px 0 0; }
+.answer:last-of-type { border-radius: 0 0 6px 6px; }
+.answer:first-of-type:last-of-type { border-radius: 6px; }
+.answer > summary { display: flex; gap: 8px; align-items: baseline; padding: 6px 12px; cursor: pointer; }
+.answer > summary::before { content: "▸"; color: var(--muted); }
+.answer[open] > summary::before { content: "▾"; }
+.answer > summary:hover, .answer[open] > summary { background: var(--head-bg); }
+.answer[open] > summary { border-bottom: 1px solid var(--line); }
+.question-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.answer[open] .question-title { font-weight: 600; }
+.answer > summary .muted { white-space: nowrap; font-size: 13px; }
+.answer-body { padding: 8px 12px; }
 .answer-body > :last-child { margin-bottom: 0; }
+.you-asked {
+  margin: 0 0 10px; padding: 4px 10px; border-left: 3px solid var(--line); color: var(--muted);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow-y: auto;
+}
 
 /* A long body is cut, fading out, on every card but the one the person is on. */
 .clip {

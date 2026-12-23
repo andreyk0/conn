@@ -98,6 +98,12 @@ export class World {
     await writeFile(path.join(this.dir, 'listing.json'), JSON.stringify(sessions));
   }
 
+  /// The lines of the server's `answers.jsonl`, read at its next poll.
+  async setAnswers(answers) {
+    const lines = answers.map((answer) => `${JSON.stringify(answer)}\n`).join('');
+    await writeFile(path.join(this.dir, 'state', 'answers.jsonl'), lines);
+  }
+
   /// The windows `niri` lists from now on.
   async setWindows(windows) {
     await writeFile(path.join(this.dir, 'windows.json'), JSON.stringify(windows));

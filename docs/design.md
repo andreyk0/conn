@@ -37,35 +37,33 @@ these subcommands.
 - **`conn claim`, `release`, `who`, `wait`, `rollout`, `defer` and `remind`** are run by the sessions
   themselves to keep the coordination ledger, and **`conn guard`** runs as a `PreToolUse` hook on
   Jira writes to hold them to it. See "The coordination ledger".
-- **`conn answer --question "<a few words>"`**, the answer on stdin, is run by a session when it
-  answers something the user asked it to explain, clarify or justify. See "Pinned answers".
 
-## Pinned answers
+## Questions and answers
 
-An answer to a question the user slipped in while a session worked scrolls past with everything
-the session does after it. Only the session knows which of its words answer a question (the
-answer often lands mid-turn, and not every prompt is a question), so it says so: `conn answer`
-appends the question in a few words and the answer, as markdown, to `answers.jsonl`. The text
-conn's hook adds at every session start and after a compaction tells each session when to run it.
-A card shows only a turn's last message (Claude Code's `last_assistant_message`), and the user
-replies from the card, so the session pins first and ends its turn on the answer itself, never on
-"I pinned it"; the start text says so, and so does `conn answer`'s own output, which reaches a
-session that started before the start text did.
+An answer to something the user asked scrolls past with everything the session does after it. A
+session's page keeps the user's questions to it under its card, newest first: a line each, which
+opens on what they typed and the reply.
 
-The session's page lists its answers under its card, newest first, each beside the user's latest
-prompt before it (the question in their own words, from the transcript, not stored). Every card of
-the session, on any page, carries "N new answers" linking there while some are unread. The page in
-view reads them: rendering it reads nothing, since an open tab nobody looks at re-renders on
-every change; the page says through when its answers are new, and its script sends the Done
-mark for the answers alone once the page is visible. That view still marks them new, the next
-does not (the mark is in `seen.json`).
-While a session has unread answers its pending card is in the inbox, whatever its claim or a
-Done said, since an answer is something the user asked for; it notifies like any card that enters
-the inbox. The card's Done reads the answers it showed too, and marks the card itself only while
-the card is the human's, so a card held there only by its answers goes back to waiting on others
-and its wait ending still brings it back. A session with no pending card (one still working) is
-not in the inbox for its answers. A failed read of the file and its unreadable lines are on the
-health page.
+conn finds them itself; no session takes part. When a turn has ended, what the user typed since
+the turn before and the reply that ended it make an *exchange*, read from the transcript rather
+than from the pending card, which is gone once the user types again. A tool-less Haiku run reads
+each exchange once and gives the question a title, or says there is none: an instruction, a
+decision and "how are we doing?" are not kept. A question mark would not tell them apart.
+
+- The reply is kept as the user saw it, up to a bound. An answer given halfway through a turn and
+  not repeated at its end is missed: the run reads only the reply that ended the turn.
+- Every verdict is a line of `answers.jsonl`, "no question" included, so nothing is judged twice.
+  Lines without `asked` are answers that sessions pinned themselves under an earlier conn; they
+  are listed too, and a turn that has one is not judged. `conn answer`, which pinned them, does
+  nothing and stays for the sessions that were told to run it.
+- Runs happen while a page was viewed in the last hour, for turns that ended in the last three
+  days, the newest first, four at a time. A run that cannot be made stops all of them for ten
+  minutes; an exchange that got no verdict, or none that could be written down, waits ten minutes
+  too, and twice as long after each further failure, up to four hours. Only a session's last fifty
+  prompts are held, so a turn with more than fifty typed since is not judged. The latest run and
+  the file each have a row on the health page.
+- Questions place no card and notify no one: the inbox holds what needs the user, and an answer
+  they may already have read in the terminal does not.
 
 ## The coordination ledger
 
@@ -182,8 +180,7 @@ human once it ends, so the trigger never filters a card out; nor does it order o
 ## The inbox and the Sessions page
 
 The inbox is a queue of work for the human, emptied by doing it. A card is in it while it is
-**on the human** and not marked done, or while its session has pinned answers the human has not
-read (see "Pinned answers"):
+**on the human** and not marked done:
 
 - **On the human**: a question the session asked, open or ending its turn, or a wait only the
   human ends (a permission prompt, a sandbox request, an open dialog), whatever wait the session
@@ -531,7 +528,7 @@ unreadable and with lines that yielded no record, the scan progress, the transcr
 could not be followed on the latest poll, the pull-request readings (fresh, not found, stale,
 failed, not asked yet), `seen.json`, links that could not be written as a URL, listed sessions without an id, the
 desktop notification, the Jira work items and the review queue where they are configured, the gist
-runs, the plan usage read, the coordination ledger, the pinned answers and the session names (each
+runs, the plan usage read, the coordination ledger, the questions and answers and the session names (each
 with its unreadable lines), and the number of sessions that are `Unknown`.
 The work items, the review queue, the gists, the ledger and the plan usage are not what the inbox's calm depends
 on, so the header's health line does not list them; the health page does. The usage gauges in
@@ -628,9 +625,8 @@ world in one way only, on the human's click: approving a review request, which a
 request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 👍 that failed).
 
 - **Files it writes.** The event log (`events.jsonl`, append-only, by the hook); `seen.json` (only
-  from the human's explicit actions and from opening a session's page, which reads its pinned
-  answers; rewritten whole and never replaced when it could not be read, which is shown as an
-  error on the page); `answers.jsonl`, append-only, by the sessions' `conn answer`; `names.jsonl`,
+  from the human's explicit actions; rewritten whole and never replaced when it could not be read, which is shown as an
+  error on the page); `answers.jsonl`, append-only, the user's questions with their answers; `names.jsonl`,
   append-only, the names the human gives sessions (Rename on a session's page, and a `/rename` the
   hook records), where the latest line per session decides and a `null` name takes it away;
   `reviews-journal.jsonl`, the approvals and dismissals, append-only;
@@ -641,7 +637,7 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
   boot); the snapshot file named by `--out`.
   The state directory is created private. The map's node positions are kept in the browser's
   local storage, and the inbox card last clicked, each page's card order as it stood then,
-  reply drafts, the scroll place, whether the keys bar is shown and when the tab last lost focus
+  reply drafts, the scroll place, which questions on a session's page were opened, whether the keys bar is shown and when the tab last lost focus
   in the tab's session storage, not by the server.
   Transcripts and the registry are Claude Code's and are only read.
 - **Processes it runs.**
@@ -665,7 +661,8 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
     commit, to classify it.
   - On an approval click: `gh pr review --approve`, then `claude -p` with the connector's
     reaction tool alone; on a Retry click, the reaction run again.
-  - `claude -p` on Haiku with no tools, once per card, for its gist.
+  - `claude -p` on Haiku with no tools: once per card, for its gist, and once per finished turn
+    the user typed for, to find their questions.
   - `curl` to Anthropic's OAuth usage endpoint for the plan's rate-limit windows, once a minute
     while a page was viewed in the last hour. A refusal as too frequent (HTTP 429) backs off:
     each one in a row doubles the wait, up to sixteen minutes, and a longer `Retry-After` is
@@ -676,7 +673,8 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
     and no session text, at most one a minute; `xdg-open` with the sign-in URL under `--open`.
 - **Network.** None of its own. `gh` talks to GitHub and `acli` to Jira, with the person's
   credentials. `claude -p` reaches the person's claude.ai connectors and the model: a card's
-  redacted prompts and text go to the model that writes its gist, and a requested pull request's
+  redacted prompts and text go to the model that writes its gist, what the user typed for a
+  finished turn and the reply that ended it, redacted, to the one that finds their questions, and a requested pull request's
   title and diff to the model that classifies it. `curl` sends Claude Code's own OAuth access token, read from its
   `.credentials.json` at each read, to `api.anthropic.com` and nowhere else; the token goes to
   `curl` on stdin, never as an argument, and an expired one is left for Claude Code to renew,

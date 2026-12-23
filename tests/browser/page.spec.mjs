@@ -255,3 +255,31 @@ test("the kept card's Done lets it go at once and for good", async ({ page, worl
   await expect(card(page, BETA)).toBeVisible();
   await expect(kept).toBeHidden();
 });
+
+// Mutation: record `answer.open` instead of what the click makes of it, or do not apply what
+// was kept (red).
+test('a question opened or closed stays so when the page reloads', async ({ page, world }) => {
+  await twoWaiting(world);
+  const answer = (minute, question) => ({
+    session: ALPHA,
+    asked: `2026-12-01T10:0${minute}:00Z`,
+    at: `2026-12-01T10:0${minute}:30Z`,
+    question,
+    prompt: 'typed words',
+    answer: 'Because of the reason.',
+  });
+  await world.setAnswers([answer(1, 'The older one'), answer(2, 'The newer one')]);
+  await signIn(page, world);
+  await page.goto(`${world.origin}/sessions/${ALPHA}`);
+  const question = (title) => page.locator('details.answer', { hasText: title });
+  await expect(question('The older one')).not.toHaveAttribute('open', '');
+  await question('The older one').locator('summary').click();
+  await question('The newer one').locator('summary').click();
+  await question('The newer one').locator('summary').click();
+  await markPage(page);
+  await page.reload();
+  expect(await reloaded(page)).toBe(true);
+  await expect(question('The older one')).toHaveAttribute('open', '');
+  await expect(question('The newer one')).not.toHaveAttribute('open', '');
+  await expect(question('The older one').locator('.you-asked')).toHaveText('typed words');
+});

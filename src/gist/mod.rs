@@ -12,8 +12,6 @@
 
 pub mod store;
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 
 use crate::model::{CardEntry, HeldPrompt, Model};
@@ -22,9 +20,6 @@ use crate::util::oneshot::{self, OneshotError};
 use crate::util::redact::Redacted;
 use crate::util::runner::CommandRunner;
 pub use store::{Entry, Store, Written};
-
-/// A tool-less run over a few kilobytes answers in a few seconds.
-const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The latest prompts the run reads: enough to see where the work has moved, few enough that
 /// the first prompt of a long session no longer decides what it is about.
@@ -39,10 +34,10 @@ const LATEST_CHARS_MAX: usize = 4000;
 /// The longest gist shown: two lines of a card.
 pub const GIST_CHARS_MAX: usize = 200;
 
-// The prompt is one argument, which Linux caps at 128 KiB: the cuts above bound the text to
-// about 9 000 characters, at most four bytes each.
+// The cuts above bound the text to about 9 000 characters, at most four bytes each.
 const _: () = assert!(
-    (PROMPTS_SHOWN * PROMPT_CHARS_MAX + LATEST_CHARS_MAX + GIST_CHARS_MAX) * 4 < 100 * 1024
+    (PROMPTS_SHOWN * PROMPT_CHARS_MAX + LATEST_CHARS_MAX + GIST_CHARS_MAX) * 4
+        < oneshot::TEXT_BYTES_MAX
 );
 
 /// What a card waits for.
@@ -350,7 +345,7 @@ struct WireAnswer {
 
 /// The gist of `input`'s card, or why there is none.
 pub async fn write(runner: &dyn CommandRunner, input: &Input) -> Result<Gist, GistError> {
-    let answer = oneshot::answer(runner, &prompt(input), TIMEOUT)
+    let answer = oneshot::answer(runner, &prompt(input), oneshot::TIMEOUT_SMALL)
         .await
         .map_err(GistError::Run)?;
     gist_of(&answer, input.reply)

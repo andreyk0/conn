@@ -12,7 +12,7 @@ use super::fmt::{Kind, ago, clock, questions, redact, trigger_phrase};
 use super::reply::waiting_turn;
 use super::{Ctx, NO_HOOK_YET, NotFound, everything_read, link_note, problem_list, problems};
 use crate::model::{
-    AnswerRead, CardEntry, Elsewhere, FollowFaults, Notifications, Place, ScanProgress,
+    AnsweredQuestion, CardEntry, Elsewhere, FollowFaults, Notifications, Place, ScanProgress,
     SessionView, SourceState, StoreHealth,
 };
 use crate::names::GivenName;
@@ -218,43 +218,33 @@ fn rename_form(view: &SessionView) -> Html {
     )
 }
 
-/// The answers the session pinned (`conn answer`), newest first: the session's words for the
-/// question, the human's prompt it answered, and the answer; the unread ones are marked new.
-/// Nothing when it pinned none. While the newest is unread the section says through when, and
-/// the page script marks them read once the page is looked at: a page rendered in a tab nobody
-/// looks at (the reload after a build) reads nothing.
+/// The human's questions to the session, newest first, each a line that opens on what they
+/// typed and the answer. All are drawn closed: the page script opens the ones the human opened,
+/// so one being read stays open when a newer question joins the list. Nothing when they asked
+/// none.
 fn answers(ctx: &Ctx<'_>, view: &SessionView) -> Html {
-    let unread_through = view
-        .answers
-        .first()
-        .filter(|answer| answer.read == AnswerRead::Unread)
-        .map(|answer| answer.at.to_string());
     html! {
         @if !view.answers.is_empty() {
-            section.answers id="answers" {
+            section.answers {
                 h2 { "Questions & answers (" (view.answers.len()) ")" }
-                @if let Some(through) = &unread_through {
-                    // Sent by the page script, never by a button.
-                    form.read-answers hidden method="post" action=(PostRoute::Seen.path()) {
-                        input type="hidden" name="session" value=(view.session.id.as_str());
-                        input type="hidden" name="answers" value=(through);
-                    }
+                @for answer in &view.answers { (answered_question(ctx, answer)) }
+            }
+        }
+    }
+}
+
+fn answered_question(ctx: &Ctx<'_>, answer: &AnsweredQuestion) -> Html {
+    html! {
+        details.answer id={ "answer-" (answer.at) } {
+            summary {
+                span.question-title { (answer.question.as_str()) }
+                span.muted { (ago(answer.at, ctx.now)) }
+            }
+            div.answer-body {
+                @if let Some(prompt) = &answer.prompt {
+                    blockquote.you-asked { (prompt.as_str()) }
                 }
-                @for answer in &view.answers {
-                    article class={ "answer" @if answer.read == AnswerRead::Unread { " unread" } } {
-                        div.answer-head {
-                            @if answer.read == AnswerRead::Unread { span.tag.new { "new" } }
-                            strong { (answer.question.as_str()) }
-                            span.muted { (ago(answer.at, ctx.now)) }
-                        }
-                        @if let Some(asked) = &answer.asked {
-                            p.asked.muted title=(asked.text.as_str()) {
-                                "You, " (ago(asked.at, ctx.now)) ": " (asked.text.as_str())
-                            }
-                        }
-                        div.answer-body { (ctx.markdown(&answer.answer)) }
-                    }
-                }
+                (ctx.markdown(&answer.answer))
             }
         }
     }
@@ -352,7 +342,8 @@ pub(super) fn health(ctx: &Ctx<'_>) -> Html {
                 (source_row(ctx, "Jira children of the open epics (acli)", children, "each epic read every ten minutes while a page was viewed in the last hour"))
             }
             (count_row("coordination ledger lines that could not be read", &ctx.model.coordination.bad_lines.len().to_string(), !ctx.model.coordination.bad_lines.is_empty()))
-            (store_rows(ctx, "pinned answers", &health.answers, "written by the sessions' conn answer"))
+            (source_row(ctx, "questions and answers (claude haiku)", &health.answer_capture, "finished turns are read while a page was viewed in the last hour"))
+            (store_rows(ctx, "questions and answers file", &health.answers, "written as each finished turn is read"))
             (store_rows(ctx, "session names", &health.names, "written by Rename on a session's page and from a /rename the hook sees"))
             (count_row("links that cannot be rendered", &health.links_unrenderable.to_string(), health.links_unrenderable > 0))
             (count_row("listed sessions without an id yet", &health.unidentified_listed.to_string(), false))
