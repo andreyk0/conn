@@ -392,11 +392,13 @@ pub enum WaitStanding {
 pub enum Waiting {
     /// The next finish of a rollout: a release, the user's to run and often not today.
     Release { rollout: Slug, run: ReleaseRun },
-    /// Another session's ticket or topic, or a time, in the ledger's words: conn sees it end.
+    /// Another session's ticket or topic, or a time, in the ledger's words: nobody's move but
+    /// that session's or the clock's.
     Other { on: String },
-    /// What `--for` described, in the session's words. Nothing tells conn whose move it is (a
-    /// session often declares one on the human), so it places no card: the turn's gist does.
-    Described { on: String },
+    /// A pull request's end, or what `--for` described, in words. Nothing tells conn whose move
+    /// it is (the merge, or what the words ask, is often the human's), so it places no card: the
+    /// turn's gist does.
+    Unplaced { on: String },
 }
 
 /// Whether the release a session waits on is being run.
@@ -509,7 +511,7 @@ impl Claim {
         match (standing, ask) {
             (Standing::Over, _)
             | (
-                Standing::Normal | Standing::Waiting(Waiting::Described { .. }),
+                Standing::Normal | Standing::Waiting(Waiting::Unplaced { .. }),
                 None | Some(Ask::Decide | Ask::Act),
             ) => Self::OnYou,
             (
@@ -529,12 +531,11 @@ impl Claim {
                 ),
                 _,
             )
-            | (
-                Standing::Normal | Standing::Waiting(Waiting::Described { .. }),
-                Some(Ask::Others),
-            ) => Self::Elsewhere(Elsewhere::Others),
+            | (Standing::Normal | Standing::Waiting(Waiting::Unplaced { .. }), Some(Ask::Others)) => {
+                Self::Elsewhere(Elsewhere::Others)
+            }
             (
-                Standing::Normal | Standing::Waiting(Waiting::Described { .. }),
+                Standing::Normal | Standing::Waiting(Waiting::Unplaced { .. }),
                 Some(Ask::Nothing),
             ) => Self::Elsewhere(Elsewhere::Report),
         }
@@ -836,12 +837,12 @@ mod tests {
 
     /// The inbox's rule: what is on the human, and why the rest is not. A question or a block
     /// is on the human whatever its gist says, a quota hold never; for a finished turn, one
-    /// with no gist yet is on the human, and a wait conn sees end outranks the gist, while a
-    /// described one (`--for`) leaves the turn to it.
+    /// with no gist yet is on the human, and a wait on another session, a release or the clock
+    /// outranks the gist, while one that may be on the human (`Unplaced`) leaves the turn to it.
     /// Mutation, each ran red on its row: send an unread gist (`None`) elsewhere; read the
     /// gist before the wait; drop the quota check; read a block's gist; let a wait hide a turn
     /// that ends on a question; file a running release
-    /// as `Release`; swap `Others` and `Report`; let a described wait place as `Others`.
+    /// as `Release`; swap `Others` and `Report`; let an unplaced wait place as `Others`.
     #[test]
     fn the_inbox_holds_what_waits_on_the_human() {
         use Elsewhere::{Others, QuotaHold, Release, Report};
@@ -850,7 +851,7 @@ mod tests {
         let not_started = Standing::Waiting(release(ReleaseRun::NotStarted));
         let running = Standing::Waiting(release(ReleaseRun::Running));
         let on_other = Standing::Waiting(other());
-        let described = Standing::Waiting(Waiting::Described {
+        let unplaced = Standing::Waiting(Waiting::Unplaced {
             on: "the user to merge #42".into(),
         });
         for (card, standing, ask, expected) in [
@@ -891,18 +892,18 @@ mod tests {
             ),
             (&turn, &running, None, Claim::Elsewhere(Others)),
             (&turn, &on_other, Some(Ask::Act), Claim::Elsewhere(Others)),
-            // A described wait places nothing: the gist does, as with no wait.
-            (&turn, &described, None, Claim::OnYou),
-            (&turn, &described, Some(Ask::Decide), Claim::OnYou),
+            // An unplaced wait places nothing: the gist does, as with no wait.
+            (&turn, &unplaced, None, Claim::OnYou),
+            (&turn, &unplaced, Some(Ask::Decide), Claim::OnYou),
             (
                 &turn,
-                &described,
+                &unplaced,
                 Some(Ask::Others),
                 Claim::Elsewhere(Others),
             ),
             (
                 &turn,
-                &described,
+                &unplaced,
                 Some(Ask::Nothing),
                 Claim::Elsewhere(Report),
             ),

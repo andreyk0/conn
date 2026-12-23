@@ -79,8 +79,8 @@ prose), so the sessions declare it, in `ledger.jsonl`:
   owner. Claiming one that a session which may still be running owns is refused, naming the
   owner, unless `--take`; one whose owner has ended passes over and records from whom.
 - **Waits.** `conn wait` says what an idle session is idle for: the next finish of a rollout, a
-  ticket or topic until it is released (its owner's part is done), a time, or something said in
-  words, and, always, what it does next. One wait per session; a new one replaces it. A wait on a
+  ticket or topic until it is released (its owner's part is done), a pull request, a time, or
+  something said in words, and, always, what it does next. One wait per session; a new one replaces it. A wait on a
   ticket draws the chain on the map: the waiting session, the ticket, its owner. A release is a
   rollout, even one only the user can run, so a session waits on `rollout:<name>`; a `--for` wait
   whose words name a rollout the ledger knows ("ship CHECKOUT to Prod" names `checkout`) is kept, and the
@@ -88,13 +88,18 @@ prose), so the sessions declare it, in `ledger.jsonl`:
   words wait about one (`--ticket ABC-123`), is also over once Jira resolves the ticket (Done,
   Won't Do, any resolution), whoever closes it: `conn serve` reads the resolution of each ticket
   a standing wait names and saves the closed ones, so the hook tells the waiting session too.
+  A wait on a pull request (`pr:<owner>/<repo>#<n>`) is over once GitHub has it merged or closed
+  without merging, and says which. `conn serve` keeps the pull requests waits name fresh, ahead
+  of the ones on screen and within the same bound, until they are merged: a closed one can be opened again, and its wait then
+  stands again. For the same reason a close ends only the waits begun before conn read it. One GitHub has no record of ends no wait. Follow-ups then offers the prompt to go
+  on, as for every wait that is over; conn itself never writes to a session.
 - **What a card waits on.** While a session's wait lasts, its finished turn sits below the cards
   that need the user now, and the card's badge says the wait instead of the gist's reading of the
   card, since the session declared it: "Waits on release: checkout" for a release nobody runs (often
   the user's to start), "Release running: checkout" once someone runs it, and "Waiting on:
-  <what>" for a ticket, topic or time. A `--for` wait places nothing: conn cannot see whose move
-  its words describe, and sessions declare them on the user, so its turn is placed by its gist
-  as if no wait were declared, with the words as the badge's tooltip. The map colours a waiting
+  <what>" for a ticket, topic or time. A `--for` wait and one on a pull request place nothing: conn cannot
+  see whose move the words describe, or whether the merge is the user's to make, so the turn is
+  placed by its gist as if no wait were declared, with the wait as the badge's tooltip. The map colours a waiting
   session the same way (below). A wait
   speaks for the session's cards only until the user next prompts it: the turn a later prompt
   starts is placed by what it says, like any other, so a wait the session forgot to clear never
@@ -651,7 +656,8 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
   hook records), where the latest line per session decides and a `null` name takes it away;
   `reviews-journal.jsonl`, the approvals and dismissals, append-only;
   `jira-work-items.json`, `jira-comments.json` and `gists.json`, derived caches replaced when they cannot
-  be read; `ledger.jsonl`, append-only, by the sessions' own ledger commands and by the
+  be read; `ticket-resolutions.json` and `pull-request-ends.json`, which of the tickets and pull
+  requests waits name have ended, rewritten whole; `ledger.jsonl`, append-only, by the sessions' own ledger commands and by the
   human's Done and Snooze on a reminder; `serve.lock`, which
   holds the serving process's id; `serve.sock`, the control socket, while it serves; `saves/`, the saved sets of sessions (the automatic one
   rewritten as sessions start and stop, kept ones only from the human's clicks and on a new
@@ -666,7 +672,7 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
   - `systemctl is-system-running`, only while a session that stopped a minute ago waits to
     leave the automatic save.
   - `gh pr view` for pull-request states, two at a time and only those that are due: at most
-    128 kept fresh, the pending cards' first, half of what the cache remembers so a wanted
+    128 kept fresh, those that waits name first, then the pending cards', half of what the cache remembers so a wanted
     one is never pushed out to make room; any past that are counted on the health page and
     read only when the human asks (↻).
   - `acli jira workitem search` for the work items, when the list is ten minutes old or the human
@@ -703,11 +709,12 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
 
 **The boundary.** The poller asks GitHub, through `gh` and with the person's credentials, about
 every pull-request reference found in the text of the sessions that are not dormant and in the inbox's
-cards. Text a transcript carries therefore decides which repositories are queried: a session that
+cards, and every one a session declared a wait on. Text a transcript carries therefore decides which repositories are queried: a session that
 mentions a pull request in a repository the person can read gets that pull request's title,
 state, review and checks fetched, whoever wrote the mention. The query is `gh pr view` with the
-owner, repository and number parsed into a typed reference, so a reference cannot inject arguments,
-and the response is shown, never acted on. Likewise anyone who can post in a configured channel
+owner, repository and number parsed into a typed reference, so a reference cannot inject arguments.
+The response is shown, and that a pull request was merged or closed ends the waits on it, which
+offers the human a prompt to paste; conn does nothing else with it. Likewise anyone who can post in a configured channel
 decides which pull requests are read and classified; a request becomes an approval only by the
 human's click, of the commit the card showed.
 

@@ -84,9 +84,10 @@ pub enum Command {
         .args(["waited", "until", "for_", "clear"])))]
     Wait {
         /// rollout:<name>: wait for that rollout's next finish. ABC-123 or topic:<name>: wait
-        /// until the session that owns it releases it.
-        #[arg(value_parser = Subject::parse)]
-        waited: Option<Subject>,
+        /// until the session that owns it releases it. pr:<owner>/<repo>#<number>: wait until
+        /// that pull request is merged or closed.
+        #[arg(value_parser = WaitOn::parse_thing)]
+        waited: Option<WaitOn>,
         /// Wait until this time: 2026-11-06T09:00 (local) or an RFC 3339 timestamp.
         #[arg(long, value_parser = parse_time)]
         until: Option<Instant>,
@@ -494,7 +495,7 @@ fn followups_note(
 
 /// The one wait `conn wait`'s flags name; clap has already required exactly one target.
 fn wait_request(
-    waited: Option<Subject>,
+    waited: Option<WaitOn>,
     until: Option<Instant>,
     for_: Option<Note>,
     ticket: Option<JiraKey>,
@@ -506,10 +507,7 @@ fn wait_request(
     }
     let then = then.context("--then is required: say what this session does next")?;
     let on = match (waited, until, for_) {
-        (Some(Subject::Rollout(name)), None, None) => WaitOn::Rollout(name),
-        (Some(subject @ (Subject::Ticket(_) | Subject::Topic(_))), None, None) => {
-            WaitOn::Subject(subject)
-        }
+        (Some(thing), None, None) => thing,
         (None, Some(at), None) => WaitOn::Until(at),
         (None, None, Some(what)) => WaitOn::For(what),
         (_, _, _) => anyhow::bail!("name one thing to wait on"),
@@ -766,6 +764,11 @@ mod tests {
                 Ok(Request::Wait { on: WaitOn::Subject(s), .. }) if s.to_string() == waited
             ));
         }
+        assert!(matches!(
+            request(&["wait", "pr:example-org/infra#42", "--then", "x"]),
+            Ok(Request::Wait { on: WaitOn::PullRequest(pr), .. })
+                if (pr.owner(), pr.repo(), pr.number().get()) == ("example-org", "infra", 42)
+        ));
         assert_eq!(request(&["wait", "--clear"]), Ok(Request::Unwait));
         assert!(matches!(
             request(&["wait", "--until", "2026-11-06T09:00", "--ticket", "ABC-12", "--then", "x"]),
@@ -792,6 +795,8 @@ mod tests {
                 "--then",
                 "x",
             ],
+            &["wait", "pr:infra#42", "--then", "x"],
+            &["wait", "example-org/infra#42", "--then", "x"],
             &["wait", "--until", "tomorrow", "--then", "x"],
             &["wait", "--clear", "--then", "x"],
         ] {

@@ -17,8 +17,8 @@ use super::log::{EventLog, LogLine, widen};
 use super::{EventsError, HookEventName};
 use crate::config::{Config, ConfigError, DEFAULT_STATE_DIR};
 use crate::gist::Written;
-use crate::jira::resolution::ClosedTickets;
 use crate::ledger::command::{Context, Sessions};
+use crate::ledger::endings::KnownEndings;
 use crate::ledger::nudge::Nudge;
 use crate::ledger::remind::{self, Moment};
 use crate::ledger::{LEDGER_FILE, store};
@@ -234,10 +234,11 @@ fn reminder(
             return None;
         }
     };
-    // The tickets `conn serve` read as closed: a wait on one is over, and the session is told.
+    // The tickets and pull requests `conn serve` read as ended: a wait on one is over, and the
+    // session is told.
     let ledger = loaded
         .ledger
-        .knowing_closed(ClosedTickets::load(&config.paths.state_dir));
+        .knowing(KnownEndings::load(&config.paths.state_dir));
     let sessions = Sessions::from_registry(&config.paths.claude_dir);
     let zone = jiff::tz::TimeZone::system();
     let context = Context {
@@ -621,11 +622,13 @@ mod tests {
     }
 
     /// The hook tells a session its time wait is over once `conn serve` has saved its ticket
-    /// as closed, before the time comes; without the saved file the wait stands.
-    /// Mutation: drop `knowing_closed` from `reminder` (red, the wait reads as standing).
+    /// as closed, before the time comes; without the saved file the wait stands. So too a wait
+    /// on a pull request saved as merged.
+    /// Mutation: drop `knowing` from `reminder` (red, the wait reads as standing).
     #[test]
-    fn a_reminder_says_a_wait_is_over_when_its_ticket_closed() {
-        use crate::jira::resolution::{Closed, ClosedTickets, Resolution};
+    fn a_reminder_says_a_wait_is_over_when_its_ticket_closed_or_its_pull_request_merged() {
+        use crate::jira::resolution::{Closed, Resolution};
+        use crate::ledger::endings::ClosedTickets;
         let dir = Scratch::new("hook-closed");
         let state = dir.join("state");
         std::fs::create_dir_all(&state).unwrap();
@@ -660,6 +663,20 @@ mod tests {
         closed.save(&state).unwrap();
         let over = reminder(&config, Moment::Prompt, &session, now, now, None).unwrap();
         assert!(over.contains("is over: ABC-7 closed (Done)"), "{over}");
+
+        let line = serde_json::json!({"at": "2026-11-10T20:17:00Z", "session": session.to_string(),
+            "act": {"wait": {"on": {"pull_request": "example-org/infra#42"}, "then": "apply it"}}});
+        std::fs::write(state.join(LEDGER_FILE), format!("{line}\n")).unwrap();
+        std::fs::write(
+            state.join("pull-request-ends.json"),
+            r#"{"example-org/infra#42": {"merged": {"at": "2026-11-10T20:18:00Z"}}}"#,
+        )
+        .unwrap();
+        let over = reminder(&config, Moment::Prompt, &session, now, now, None).unwrap();
+        assert!(
+            over.contains("pr:example-org/infra#42 is over: merged"),
+            "{over}"
+        );
     }
 
     /// A prompt is nudged to register what its session's last reply promised for later, from the

@@ -150,7 +150,12 @@ pub fn build(inputs: &Inputs<'_>) -> Model {
             .count(),
     )
     .unwrap_or(u32::MAX);
-    let prs = live_pull_requests(&cards, sessions.iter().flat_map(|v| &v.links), inputs.gh);
+    let prs = live_pull_requests(
+        inputs.ledger.watched_pull_requests(),
+        &cards,
+        sessions.iter().flat_map(|v| &v.links),
+        inputs.gh,
+    );
     let gh = gh_health(&prs, inputs.gh);
     let coordination = coordination(inputs);
     let work_items = work_items(inputs, &sessions, &dormant, &coordination);
@@ -399,8 +404,8 @@ fn unidentified(listing: &Source<Vec<ListedSession>>) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// The pull requests the pending cards and the live sessions mention, distinct, the cards'
-/// first: the ones whose state is kept fresh, at most the cache's
+/// The pull requests waits name (`watched`) and the pending cards and the live sessions
+/// mention, distinct, in that order: the ones whose state is kept fresh, at most the cache's
 /// [`Cache::kept_fresh_max`] of them, and the rest.
 pub struct LivePullRequests {
     pub kept_fresh: Vec<PullRequestRef>,
@@ -410,7 +415,7 @@ pub struct LivePullRequests {
 }
 
 impl LivePullRequests {
-    /// Whether a card or a live session mentions `pr`, within the bound or past it: a request
+    /// Whether a wait, a card or a live session names `pr`, within the bound or past it: a request
     /// to read it again stands while it is.
     pub fn mentions(&self, pr: &PullRequestRef) -> bool {
         self.kept_fresh.contains(pr) || self.beyond.contains(pr)
@@ -418,16 +423,20 @@ impl LivePullRequests {
 }
 
 pub fn live_pull_requests<'l>(
+    watched: Vec<PullRequestRef>,
     cards: &'l [CardEntry],
     sessions: impl Iterator<Item = &'l LinkView>,
     cache: &Cache,
 ) -> LivePullRequests {
     let mut seen = HashSet::new();
-    let mut kept_fresh: Vec<PullRequestRef> = cards
+    let mentioned = cards
         .iter()
         .flat_map(|entry| &entry.links)
         .chain(sessions)
-        .filter_map(|view| pull_request_of(&view.link))
+        .filter_map(|view| pull_request_of(&view.link));
+    let mut kept_fresh: Vec<PullRequestRef> = watched
+        .into_iter()
+        .chain(mentioned)
         .filter(|pr| seen.insert(pr.clone()))
         .collect();
     let beyond = kept_fresh.split_off(cache.kept_fresh_max().min(kept_fresh.len()));
@@ -729,18 +738,16 @@ fn wait_standing(state: Option<WaitState<'_>>) -> WaitStanding {
                     Some(_) => ReleaseRun::Running,
                 },
             },
-            on @ (WaitOn::Subject(_) | WaitOn::Until(_)) => Waiting::Other {
-                on: followups::on_words(on),
-            },
-            on @ WaitOn::For(_) => Waiting::Described {
-                on: followups::on_words(on),
-            },
+            on @ (WaitOn::Subject(_) | WaitOn::Until(_)) => Waiting::Other { on: on.words() },
+            // The merge may be the user's own to make, which conn cannot see.
+            on @ (WaitOn::PullRequest(_) | WaitOn::For(_)) => Waiting::Unplaced { on: on.words() },
         }),
         Some(
             WaitState::RolloutFinished { .. }
             | WaitState::TimeReached { .. }
             | WaitState::Released { .. }
-            | WaitState::TicketClosed { .. },
+            | WaitState::TicketClosed { .. }
+            | WaitState::PullRequestEnded { .. },
         ) => WaitStanding::Over,
     }
 }
@@ -1253,15 +1260,41 @@ mod tests {
         );
     }
 
+    /// A pull request only a wait names is among those the health page counts.
+    /// Mutation: leave the ledger's out of the model's list (red).
+    #[test]
+    fn a_pull_request_only_a_wait_names_is_kept_fresh() {
+        use crate::ledger::store::Loaded;
+        use crate::ledger::{Act, Entry, Ledger, Note, WaitOn};
+        let mut world = world();
+        let before = world.model().health.gh.unread;
+        world.ledger = Source::Read {
+            at: at(NOW),
+            value: Loaded {
+                ledger: Ledger::fold([Entry {
+                    at: at(NOW),
+                    session: sid(1),
+                    act: Act::Wait {
+                        on: WaitOn::PullRequest("example-org/infra#4242".parse().unwrap()),
+                        then: Note::parse("apply it").unwrap(),
+                        ticket: None,
+                    },
+                }]),
+                bad_lines: Vec::new(),
+            },
+        };
+        assert_eq!(world.model().health.gh.unread, before + 1);
+    }
+
     /// The pull requests kept fresh are bounded below what the cache remembers, the pending
-    /// cards' first, so however many the sessions mention the cache never pushes out one it
+    /// cards' first after those waits name, so however many the sessions mention the cache never pushes out one it
     /// is asked to keep fresh (which had `gh` read the same ones again without end); the rest
     /// are counted, not dropped silently, and still mentioned, so a request to read one again
     /// stands.
     /// Mutation, each ran red: drop the bound (all 300 kept fresh); take the sessions' first
     /// (the card's pull request is past the bound); leave `beyond` out of `mentions`.
     #[test]
-    fn the_pull_requests_kept_fresh_are_bounded_and_the_cards_come_first() {
+    fn the_pull_requests_kept_fresh_are_bounded_and_the_awaited_and_the_cards_come_first() {
         let pr = |n| PullRequestRef::new("example-org", "example-repo", n).unwrap();
         let world = world();
         let link = |number: u32| {
@@ -1280,10 +1313,18 @@ mod tests {
         let mut card = world.model().cards.remove(0);
         card.links = vec![link(1000)];
         let cache = Cache::default();
-        let live = live_pull_requests(std::slice::from_ref(&card), sessions.iter(), &cache);
+        let live = live_pull_requests(
+            vec![pr(2000), pr(5)],
+            std::slice::from_ref(&card),
+            sessions.iter(),
+            &cache,
+        );
         assert_eq!(live.kept_fresh.len(), cache.kept_fresh_max());
-        assert_eq!(live.beyond.len(), 301 - cache.kept_fresh_max());
-        assert_eq!(live.kept_fresh.first(), Some(&pr(1000)));
+        assert_eq!(live.beyond.len(), 302 - cache.kept_fresh_max());
+        assert_eq!(
+            live.kept_fresh.get(..4),
+            Some([pr(2000), pr(5), pr(1000), pr(1)].as_slice())
+        );
         assert!(live.mentions(&pr(1000)) && live.mentions(&pr(300)));
         assert!(!live.mentions(&pr(301)));
     }
@@ -1847,6 +1888,14 @@ mod tests {
                 },
             ),
             entry(
+                4,
+                Act::Wait {
+                    on: WaitOn::PullRequest("example-org/infra#42".parse().unwrap()),
+                    then: then(),
+                    ticket: None,
+                },
+            ),
+            entry(
                 5,
                 Act::Wait {
                     on: WaitOn::Until(at("2026-10-28T09:30:00Z")),
@@ -1858,7 +1907,7 @@ mod tests {
         let now = at(NOW);
         let standing = |n| wait_standing(ledger.wait_of(&sid(n), now));
         assert_eq!(
-            [1, 2, 3, 5, 6].map(standing),
+            [1, 2, 3, 4, 5, 6].map(standing),
             [
                 WaitStanding::Waiting(Waiting::Release {
                     rollout: Slug::parse("checkout").unwrap(),
@@ -1868,8 +1917,11 @@ mod tests {
                     rollout: Slug::parse("portal").unwrap(),
                     run: ReleaseRun::Running,
                 }),
-                WaitStanding::Waiting(Waiting::Described {
+                WaitStanding::Waiting(Waiting::Unplaced {
                     on: "a teammate's review".to_owned(),
+                }),
+                WaitStanding::Waiting(Waiting::Unplaced {
+                    on: "pr:example-org/infra#42".to_owned(),
                 }),
                 WaitStanding::Over,
                 WaitStanding::None,

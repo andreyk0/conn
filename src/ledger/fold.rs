@@ -7,8 +7,10 @@
 
 use std::collections::HashMap;
 
+use super::endings::KnownEndings;
 use super::{Act, Entry, Note, Outcome, ReminderAnswer, ReminderId, Slug, Subject, WaitOn};
-use crate::jira::resolution::{Closed, ClosedTickets};
+use crate::gh::{PullRequestEnd, PullRequestRef};
+use crate::jira::resolution::Closed;
 use crate::types::{Instant, JiraKey, SessionId};
 
 /// Who owns a subject, and since when.
@@ -33,7 +35,9 @@ impl Wait {
     pub fn ticket(&self) -> Option<&JiraKey> {
         match &self.on {
             WaitOn::Subject(subject) => subject.ticket(),
-            WaitOn::Rollout(_) | WaitOn::Until(_) | WaitOn::For(_) => self.about.as_ref(),
+            WaitOn::Rollout(_) | WaitOn::PullRequest(_) | WaitOn::Until(_) | WaitOn::For(_) => {
+                self.about.as_ref()
+            }
         }
     }
 }
@@ -75,7 +79,7 @@ pub enum WaitState<'l> {
     /// The rollout it waited on finished after the wait began.
     RolloutFinished { wait: &'l Wait, finish: &'l Finish },
     /// The time it waited for has come.
-    TimeReached { wait: &'l Wait },
+    TimeReached { wait: &'l Wait, at: Instant },
     /// The ticket or topic it waited on was released after the wait began.
     Released {
         wait: &'l Wait,
@@ -88,6 +92,11 @@ pub enum WaitState<'l> {
         ticket: &'l JiraKey,
         closed: &'l Closed,
     },
+    /// The pull request it waits on was merged or closed.
+    PullRequestEnded {
+        wait: &'l Wait,
+        ended: PullRequestEnd,
+    },
 }
 
 impl<'l> WaitState<'l> {
@@ -95,9 +104,10 @@ impl<'l> WaitState<'l> {
         match self {
             Self::Waiting { wait, .. }
             | Self::RolloutFinished { wait, .. }
-            | Self::TimeReached { wait }
+            | Self::TimeReached { wait, .. }
             | Self::Released { wait, .. }
-            | Self::TicketClosed { wait, .. } => wait,
+            | Self::TicketClosed { wait, .. }
+            | Self::PullRequestEnded { wait, .. } => wait,
         }
     }
 
@@ -108,7 +118,8 @@ impl<'l> WaitState<'l> {
             Self::RolloutFinished { .. }
             | Self::TimeReached { .. }
             | Self::Released { .. }
-            | Self::TicketClosed { .. } => true,
+            | Self::TicketClosed { .. }
+            | Self::PullRequestEnded { .. } => true,
         }
     }
 }
@@ -201,9 +212,9 @@ pub struct Ledger {
     deferrals: HashMap<JiraKey, Deferral>,
     reminders: HashMap<ReminderId, Reminder>,
     entries: Vec<Entry>,
-    /// The tickets Jira was last read to have closed; not from the ledger's lines, given by
-    /// whoever loaded it ([`Ledger::knowing_closed`]).
-    closed: ClosedTickets,
+    /// The tickets and pull requests last read to have ended; not from the ledger's lines, given
+    /// by whoever loaded it ([`Ledger::knowing`]).
+    endings: KnownEndings,
 }
 
 impl Ledger {
@@ -215,12 +226,35 @@ impl Ledger {
         ledger
     }
 
-    /// The ledger, knowing which tickets have closed: a wait on one of them, or about one, is
-    /// over. A ticket not in `closed` is open or not read, and its waits stand.
+    /// The ledger, knowing which tickets and pull requests have ended: a wait on one of them, or
+    /// about one, is over. One not in `endings` is open or not read, and its waits stand.
     #[must_use]
-    pub fn knowing_closed(mut self, closed: ClosedTickets) -> Self {
-        self.closed = closed;
+    pub fn knowing(mut self, endings: KnownEndings) -> Self {
+        self.endings = endings;
         self
+    }
+
+    /// Every pull request a wait names, but the merged ones: the ones whose state a reader
+    /// should watch. A closed one is among them, since it can be opened again.
+    pub fn watched_pull_requests(&self) -> Vec<PullRequestRef> {
+        let mut prs: Vec<PullRequestRef> = self
+            .waits
+            .values()
+            .filter_map(|wait| match &wait.on {
+                WaitOn::PullRequest(pr) => Some(pr),
+                WaitOn::Rollout(_) | WaitOn::Subject(_) | WaitOn::Until(_) | WaitOn::For(_) => None,
+            })
+            .filter(|pr| {
+                !matches!(
+                    self.endings.pull_requests.get(pr),
+                    Some(PullRequestEnd::Merged { .. })
+                )
+            })
+            .cloned()
+            .collect();
+        prs.sort_by_cached_key(ToString::to_string);
+        prs.dedup();
+        prs
     }
 
     /// Every ticket a wait still standing names: the ones whose closing a reader should watch.
@@ -520,7 +554,7 @@ impl Ledger {
     pub fn releases(&self, now: Instant) -> Vec<(&Slug, Release<'_>)> {
         let awaited = self.waits.values().filter_map(|wait| match &wait.on {
             WaitOn::Rollout(name) => Some(name),
-            WaitOn::Subject(_) | WaitOn::Until(_) | WaitOn::For(_) => None,
+            WaitOn::Subject(_) | WaitOn::PullRequest(_) | WaitOn::Until(_) | WaitOn::For(_) => None,
         });
         let names: std::collections::BTreeSet<&Slug> =
             self.rollouts.keys().chain(awaited).collect();
@@ -536,27 +570,39 @@ impl Ledger {
     }
 
     /// Where `wait` stands at `now`. A release or a rollout's finish is the reason it is over
-    /// when there is one; else a closed ticket ends it, whether it still stood or its time had
-    /// come, since the ticket says more than the clock.
+    /// when there is one; else the end of its pull request or ticket ends it, whether it still
+    /// stood or its time had come, since that says more than the clock.
     fn state_of<'l>(&'l self, wait: &'l Wait, now: Instant) -> WaitState<'l> {
         let state = self.state_by_ledger(wait, now);
         match state {
-            WaitState::Waiting { .. } | WaitState::TimeReached { .. } => wait
-                .ticket()
-                .and_then(|ticket| {
-                    self.closed
-                        .get(ticket)
-                        .map(|closed| WaitState::TicketClosed {
-                            wait,
-                            ticket,
-                            closed,
-                        })
-                })
-                .unwrap_or(state),
+            WaitState::Waiting { .. } | WaitState::TimeReached { .. } => {
+                self.ended_outside(wait).unwrap_or(state)
+            }
             WaitState::RolloutFinished { .. }
             | WaitState::Released { .. }
-            | WaitState::TicketClosed { .. } => state,
+            | WaitState::TicketClosed { .. }
+            | WaitState::PullRequestEnded { .. } => state,
         }
+    }
+
+    /// `wait` as over, when the pull request it is on or the ticket it names has ended.
+    fn ended_outside<'l>(&'l self, wait: &'l Wait) -> Option<WaitState<'l>> {
+        if let WaitOn::PullRequest(pr) = &wait.on
+            && let Some(ended) = self.endings.pull_requests.get(pr)
+            && ended.ends_wait_since(wait.since)
+        {
+            return Some(WaitState::PullRequestEnded {
+                wait,
+                ended: *ended,
+            });
+        }
+        let ticket = wait.ticket()?;
+        let closed = self.endings.tickets.get(ticket)?;
+        Some(WaitState::TicketClosed {
+            wait,
+            ticket,
+            closed,
+        })
     }
 
     /// Where `wait` stands by the ledger's lines and the clock alone.
@@ -591,8 +637,8 @@ impl Ledger {
                     },
                 }
             }
-            WaitOn::Until(when) if *when <= now => WaitState::TimeReached { wait },
-            WaitOn::Until(_) | WaitOn::For(_) => WaitState::Waiting {
+            WaitOn::Until(at) if *at <= now => WaitState::TimeReached { wait, at: *at },
+            WaitOn::PullRequest(_) | WaitOn::Until(_) | WaitOn::For(_) => WaitState::Waiting {
                 wait,
                 running: None,
             },

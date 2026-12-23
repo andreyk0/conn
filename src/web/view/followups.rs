@@ -15,7 +15,7 @@ use crate::ledger::command::local_time;
 use crate::ledger::{Deferral, Reminder, ReminderId};
 use crate::model::followups::{
     ClosingItem, Due, DueItem, FollowUp, FollowUpsView, Handler, Hold, NotYet, Over, Presence,
-    TicketReason, on_words,
+    TicketReason,
 };
 use crate::model::{StatusSection, WorkItemsView};
 use crate::util::shell::quote;
@@ -277,7 +277,7 @@ fn why(ctx: &Ctx<'_>, due: &Due) -> Html {
         },
         Due::Wait { on, then, over, .. } => html! {
             p {
-                strong.over { "Wait over" } ": " code { (redact(&on_words(on))) } " "
+                strong.over { "Wait over" } ": " code { (redact(&on.words())) } " "
                 @match over {
                     Over::Rollout { outcome, at } => { (outcome.words()) " " (ago(*at, ctx.now)) }
                     Over::Time { at } => { "reached " (ago(*at, ctx.now)) }
@@ -286,6 +286,7 @@ fn why(ctx: &Ctx<'_>, due: &Due) -> Html {
                         "— " (subject(ctx,&crate::ledger::Subject::Ticket(ticket.clone())))
                         " closed (" (redact(resolution)) ") " (ago(*at, ctx.now))
                     }
+                    Over::PullRequest(ended) => { (ended.words()) " " (ago(ended.at(), ctx.now)) }
                 }
                 " → next: " (redact(then.as_str()))
             }

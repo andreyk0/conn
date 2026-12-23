@@ -11,12 +11,12 @@ use std::path::Path;
 
 use jiff::tz::TimeZone;
 
+use super::endings::KnownEndings;
 use super::store::{self, LedgerError, Loaded, UpdateError};
 use super::{
     Act, CloseCheck, Deferral, Entry, Finish, Ledger, Note, Outcome, Reminder, ReminderAnswer,
     ReminderId, Run, Slug, Subject, Timing, WaitOn, WaitState,
 };
-use crate::jira::resolution::ClosedTickets;
 use crate::sessions::proc::SystemProc;
 use crate::sessions::registry::{Liveness, registry};
 use crate::sessions::windows::pinned_suffix;
@@ -272,13 +272,13 @@ pub fn run(
 ) -> Result<String, CommandError> {
     if let Request::Who { subject } = request {
         let loaded = store::read(ledger_path)?;
-        // The tickets `conn serve` read as closed sit beside the ledger; without them a wait
-        // on a closed ticket only reads as still waiting.
-        let closed = ledger_path
+        // The tickets and pull requests `conn serve` read as ended sit beside the ledger;
+        // without them a wait on one only reads as still waiting.
+        let endings = ledger_path
             .parent()
-            .map_or_else(ClosedTickets::default, ClosedTickets::load);
+            .map_or_else(KnownEndings::default, KnownEndings::load);
         let loaded = Loaded {
-            ledger: loaded.ledger.knowing_closed(closed),
+            ledger: loaded.ledger.knowing(endings),
             ..loaded
         };
         return Ok(who(&loaded, subject.as_ref(), context));
@@ -457,6 +457,10 @@ impl Draft<'_> {
                     ));
                 }
             }
+            WaitOn::PullRequest(pr) => self.say(format_args!(
+                "The wait is over once {pr} is merged or closed, as `conn serve` reads it from \
+                 GitHub; the user's Follow-ups page then offers the prompt to continue with."
+            )),
             WaitOn::Until(_) => {}
         }
         self.push(Act::Wait {
@@ -839,8 +843,9 @@ fn named_rollouts<'k>(text: &str, known: impl Iterator<Item = &'k Slug>) -> Vec<
 
 fn wait_words(on: &WaitOn, context: &Context<'_>) -> String {
     match on {
-        WaitOn::Rollout(name) => format!("on rollout:{name}"),
-        WaitOn::Subject(subject) => format!("on {subject}"),
+        WaitOn::Rollout(_) | WaitOn::Subject(_) | WaitOn::PullRequest(_) => {
+            format!("on {}", on.words())
+        }
         WaitOn::Until(at) => format!("until {}", when(*at, context)),
         WaitOn::For(what) => format!("for {what}"),
     }
@@ -885,6 +890,12 @@ pub fn wait_state_words(state: WaitState<'_>, context: &Context<'_>) -> String {
             closed
                 .at
                 .map_or_else(String::new, |at| format!(", {}", when(at, context))),
+            wait.then
+        ),
+        WaitState::PullRequestEnded { ended, .. } => format!(
+            "the wait {waiting} is over: {} {}; next: {}",
+            ended.words(),
+            when(ended.at(), context),
             wait.then
         ),
     }

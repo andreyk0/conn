@@ -19,6 +19,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use crate::config::FollowUpsConfig;
+use crate::gh::PullRequestEnd;
 use crate::jira::WorkItemKey;
 use crate::jira::comments::Unseen;
 use crate::ledger::{
@@ -212,6 +213,8 @@ pub enum Over {
         resolution: String,
         at: Instant,
     },
+    /// The pull request the wait was on was merged or closed.
+    PullRequest(PullRequestEnd),
 }
 
 /// Who should act.
@@ -607,18 +610,14 @@ fn waits(ledger: &Ledger, views: &[&SessionView], now: Instant) -> Vec<Row> {
                     outcome: finish.outcome,
                     at: finish.at,
                 },
-                WaitState::TimeReached { wait } => match &wait.on {
-                    WaitOn::Until(at) => Over::Time { at: *at },
-                    WaitOn::Rollout(_) | WaitOn::Subject(_) | WaitOn::For(_) => {
-                        Over::Time { at: now }
-                    }
-                },
+                WaitState::TimeReached { at, .. } => Over::Time { at },
                 WaitState::Released { by, at, .. } => Over::Released { by: by.clone(), at },
                 WaitState::TicketClosed { ticket, closed, .. } => Over::TicketClosed {
                     ticket: ticket.clone(),
                     resolution: closed.resolution.clone(),
                     at: closed.at.unwrap_or(now),
                 },
+                WaitState::PullRequestEnded { ended, .. } => Over::PullRequest(ended),
             };
             let handler = handler_of(views, session);
             if let Handler::Session {
@@ -714,6 +713,7 @@ impl Over {
             | Self::Time { at }
             | Self::Released { at, .. }
             | Self::TicketClosed { at, .. } => *at,
+            Self::PullRequest(ended) => ended.at(),
         }
     }
 }
@@ -789,17 +789,30 @@ impl DueItem {
             Due::Topic { subject, .. } => Some(format!(
                 "Take over {subject}: run `conn claim {subject}` first. The session that owned it is gone; find out from the ledger (`conn who`) and the work it names where it stands, and tell me what is left."
             )),
-            Due::Wait { on, then, .. } => {
-                let what = on_words(on);
+            Due::Wait { on, then, over, .. } => {
+                let what = on.words();
+                // The next step was planned for a merge, so a close puts it in question.
+                let (how, doubt) = match over {
+                    Over::PullRequest(PullRequestEnd::Closed { .. }) => (
+                        ": it was closed without merging",
+                        Some("Check whether that still makes sense, and tell me before you do it."),
+                    ),
+                    Over::PullRequest(PullRequestEnd::Merged { .. }) => (": it was merged", None),
+                    Over::Rollout { .. }
+                    | Over::Time { .. }
+                    | Over::Released { .. }
+                    | Over::TicketClosed { .. } => ("", None),
+                };
+                let then = then.as_str();
                 Some(if fresh {
+                    let go_on = doubt.unwrap_or("Do it, and tell me what you did.");
                     format!(
-                        "A session that has ended was waiting on {what}, which is over now. It meant to do this next: {}. Do it, and tell me what you did.",
-                        then.as_str()
+                        "A session that has ended was waiting on {what}, which is over now{how}. It meant to do this next: {then}. {go_on}"
                     )
                 } else {
+                    let go_on = doubt.unwrap_or("Go ahead.");
                     format!(
-                        "Your wait on {what} is over. You said you would then: {}. Go ahead.",
-                        then.as_str()
+                        "Your wait on {what} is over{how}. You said you would then: {then}. {go_on}"
                     )
                 })
             }
@@ -852,16 +865,6 @@ fn reminder_prompt(reminder: &Reminder, fresh: bool) -> String {
         "{opening}: {}\n\nDo it, and tell me what you found. Then end the reminder: `conn remind --done {id}`",
         check.as_str()
     )
-}
-
-/// A wait's subject in words, as a prompt says it.
-pub fn on_words(on: &WaitOn) -> String {
-    match on {
-        WaitOn::Rollout(name) => format!("rollout:{}", name.as_str()),
-        WaitOn::Subject(subject) => subject.to_string(),
-        WaitOn::Until(at) => format!("the time {at}"),
-        WaitOn::For(note) => note.as_str().to_owned(),
-    }
 }
 
 #[cfg(test)]
@@ -1207,7 +1210,8 @@ mod tests {
     /// Mutation: map `TicketClosed` to `Over::Time` (red, the row says the time).
     #[test]
     fn a_wait_about_a_closed_ticket_is_due_as_closed() {
-        use crate::jira::resolution::{Closed, ClosedTickets, Resolution};
+        use crate::jira::resolution::{Closed, Resolution};
+        use crate::ledger::endings::{ClosedTickets, KnownEndings};
         let ledger = Ledger::fold([entry(
             1,
             10,
@@ -1229,7 +1233,14 @@ mod tests {
                 at: Some(secs(90)),
             }),
         );
-        let rows = waits(&ledger.knowing_closed(closed), &views, secs(100));
+        let rows = waits(
+            &ledger.knowing(KnownEndings {
+                tickets: closed,
+                ..KnownEndings::default()
+            }),
+            &views,
+            secs(100),
+        );
         let [row] = rows.as_slice() else {
             panic!("one row: {rows:?}")
         };
@@ -1241,6 +1252,71 @@ mod tests {
             ),
             "{row:?}"
         );
+    }
+
+    /// An idle session's wait on a pull request is due once it has ended, since then, with the
+    /// prompt to go on, or, when it was closed without merging, to check first; a session at
+    /// work (3) is not handed it, since its hook tells it.
+    /// Mutation: map `PullRequestEnded` to `Over::Time` (red); tell a closed one to go ahead
+    /// (red).
+    #[test]
+    fn a_wait_on_an_ended_pull_request_is_due_with_the_prompt_to_go_on() {
+        use crate::gh::PullRequestRef;
+        use crate::ledger::endings::{EndedPullRequests, KnownEndings};
+        let pr = PullRequestRef::new("example-org", "infra", 42).unwrap();
+        let ledger = Ledger::fold([1, 3, 9].map(|session| {
+            entry(
+                session,
+                10,
+                Act::Wait {
+                    on: WaitOn::PullRequest(pr.clone()),
+                    then: Note::parse("apply it").unwrap(),
+                    ticket: None,
+                },
+            )
+        }));
+        let views = sessions();
+        let views: Vec<&SessionView> = views.iter().collect();
+        assert_eq!(waits(&ledger, &views, secs(100)), []);
+        for (ended, prompt, prompt_to_new) in [
+            (
+                PullRequestEnd::Merged { at: secs(90) },
+                "Your wait on pr:example-org/infra#42 is over: it was merged. You said you would \
+                 then: apply it. Go ahead.",
+                "A session that has ended was waiting on pr:example-org/infra#42, which is over \
+                 now: it was merged. It meant to do this next: apply it. Do it, and tell me what \
+                 you did.",
+            ),
+            (
+                PullRequestEnd::Closed {
+                    at: secs(90),
+                    read_at: secs(95),
+                },
+                "Your wait on pr:example-org/infra#42 is over: it was closed without merging. You \
+                 said you would then: apply it. Check whether that still makes sense, and tell me \
+                 before you do it.",
+                "A session that has ended was waiting on pr:example-org/infra#42, which is over \
+                 now: it was closed without merging. It meant to do this next: apply it. Check \
+                 whether that still makes sense, and tell me before you do it.",
+            ),
+        ] {
+            let mut pull_requests = EndedPullRequests::default();
+            pull_requests.record(pr.clone(), Some(ended));
+            let ledger = ledger.clone().knowing(KnownEndings {
+                pull_requests,
+                ..KnownEndings::default()
+            });
+            let follow_ups = by_session(waits(&ledger, &views, secs(100)));
+            assert_eq!(follow_ups.len(), 2, "{follow_ups:?}");
+            let of = |n| {
+                let whose = |entry: &&FollowUp| entry.handler.whose() == Some(&sid(n));
+                follow_ups.iter().find(whose).unwrap()
+            };
+            let (idle, gone) = (of(1), of(9));
+            assert_eq!(idle.first.since, Some(secs(90)));
+            assert_eq!(idle.prompt().as_deref(), Some(prompt));
+            assert_eq!(gone.prompt().as_deref(), Some(prompt_to_new));
+        }
     }
 
     /// The rows and their order: a question first, then a wait that is over, the release

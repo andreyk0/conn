@@ -234,6 +234,11 @@ fn a_wait_ends_with_the_next_finish_of_its_rollout_or_at_its_time() {
         )
         .unwrap();
     assert!(!world.ledger.wait_of(&sid(3), at(59)).unwrap().is_over());
+    // It says when the time came, not when it is asked.
+    assert!(matches!(
+        world.ledger.wait_of(&sid(3), at(90)),
+        Some(WaitState::TimeReached { at: reached, .. }) if reached == at(60)
+    ));
     assert!(world.ledger.wait_of(&sid(3), at(60)).unwrap().is_over());
 
     world
@@ -875,8 +880,9 @@ fn the_guard_stops_a_write_to_a_ticket_another_running_session_owns() {
     assert_eq!(verdict("ABC-7", 2), Verdict::Allow);
 }
 
-fn closed(keys: &[&str]) -> crate::jira::resolution::ClosedTickets {
-    use crate::jira::resolution::{Closed, ClosedTickets, Resolution};
+fn closed(keys: &[&str]) -> crate::ledger::endings::KnownEndings {
+    use crate::jira::resolution::{Closed, Resolution};
+    use crate::ledger::endings::{ClosedTickets, KnownEndings};
     let mut tickets = ClosedTickets::default();
     for key in keys {
         tickets.record(
@@ -888,7 +894,10 @@ fn closed(keys: &[&str]) -> crate::jira::resolution::ClosedTickets {
             }),
         );
     }
-    tickets
+    KnownEndings {
+        tickets,
+        ..KnownEndings::default()
+    }
 }
 
 /// A wait on a ticket is over once Jira has the ticket closed; a release stays the reason a
@@ -958,9 +967,7 @@ fn a_closed_ticket_ends_the_waits_on_it_and_about_it() {
         "session 2's wait on ABC-3 is over by its release"
     );
 
-    let ledger = state
-        .ledger
-        .knowing_closed(closed(&["ABC-1", "ABC-2", "ABC-3"]));
+    let ledger = state.ledger.knowing(closed(&["ABC-1", "ABC-2", "ABC-3"]));
     assert!(matches!(
         ledger.wait_of(&sid(1), now),
         Some(WaitState::TicketClosed { ticket, .. }) if ticket.to_string() == "ABC-1"
@@ -996,7 +1003,7 @@ fn a_time_wait_about_a_ticket_ends_when_it_closes_and_old_lines_still_read() {
         ledger.wait_of(&sid(2), now),
         Some(WaitState::Waiting { .. })
     ));
-    let ledger = ledger.knowing_closed(closed(&["ABC-2"]));
+    let ledger = ledger.knowing(closed(&["ABC-2"]));
     let state = ledger.wait_of(&sid(2), now).unwrap();
     assert!(matches!(state, WaitState::TicketClosed { .. }));
     let context = Context {
@@ -1257,4 +1264,129 @@ fn who_lists_open_reminders() {
          - r2 for Nov 6 17:33 (due) by session 00000001 \"one\", running: look at the graphs\n\
          - r1 for Nov 7 17:33 by session 00000002 \"two\", running: the later one"
     );
+}
+
+/// A wait on a pull request stands while the pull request is open or not read, and is over once
+/// it is merged or closed, with which of the two in its words; the merged one is no longer
+/// watched and the closed one still is, since it can be opened again. The line reads back as it
+/// was written.
+/// Mutation: say every end merged (red, session 2), or stop watching a closed one (red).
+#[test]
+fn a_wait_on_a_pull_request_is_over_once_it_is_merged_or_closed() {
+    use super::command::wait_state_words;
+    use crate::gh::{PullRequestEnd, PullRequestRef};
+    use crate::ledger::endings::{EndedPullRequests, KnownEndings};
+    let pr = |n| PullRequestRef::new("example-org", "infra", n).unwrap();
+    let mut world = World::new();
+    for n in 1..=3 {
+        world
+            .act(
+                n,
+                0,
+                Request::Wait {
+                    on: WaitOn::PullRequest(pr(n.into())),
+                    then: note("apply it"),
+                    ticket: None,
+                },
+            )
+            .unwrap();
+    }
+    let ledger = std::mem::take(&mut world.ledger);
+    let line = serde_json::to_value(&ledger.entries()[0].act).unwrap();
+    assert_eq!(
+        line,
+        serde_json::json!({"wait": {"on": {"pull_request": "example-org/infra#1"}, "then": "apply it"}})
+    );
+    assert_eq!(
+        serde_json::from_value::<Act>(line).unwrap(),
+        ledger.entries()[0].act
+    );
+    assert_eq!(ledger.watched_pull_requests(), [pr(1), pr(2), pr(3)]);
+
+    let mut pull_requests = EndedPullRequests::default();
+    pull_requests.record(pr(1), Some(PullRequestEnd::Merged { at: at(30) }));
+    pull_requests.record(
+        pr(2),
+        Some(PullRequestEnd::Closed {
+            at: at(40),
+            read_at: at(45),
+        }),
+    );
+    let ledger = ledger.knowing(KnownEndings {
+        pull_requests,
+        ..KnownEndings::default()
+    });
+    let context = Context {
+        sessions: &world.sessions,
+        me: None,
+        now: at(60),
+        zone: &jiff::tz::TimeZone::UTC,
+    };
+    let words = |n| wait_state_words(ledger.wait_of(&sid(n), at(60)).unwrap(), &context);
+    let said = [1, 2, 3].map(words);
+    assert!(
+        said[0].starts_with("the wait on pr:example-org/infra#1 is over: merged "),
+        "{said:?}"
+    );
+    assert!(
+        said[1].starts_with("the wait on pr:example-org/infra#2 is over: closed without merging "),
+        "{said:?}"
+    );
+    assert!(
+        said[2].starts_with("waiting on pr:example-org/infra#3 since "),
+        "{said:?}"
+    );
+    assert_eq!(ledger.watched_pull_requests(), [pr(2), pr(3)]);
+}
+
+/// `conn who` knows what `conn serve` saved as ended: a ticket and a pull request, from files as
+/// they are written on disk, which an upgrade must go on reading.
+/// Mutation: do not give the ledger the saved endings, rename either file, or change either
+/// format (each red).
+#[test]
+fn who_reads_the_saved_endings() {
+    let dir = Scratch::new("who-endings");
+    let line = |session: u8, wait: serde_json::Value| serde_json::json!({"at": at(0), "session": sid(session), "act": {"wait": wait}});
+    let ledger = dir.join("ledger.jsonl");
+    let lines = [
+        line(
+            1,
+            serde_json::json!({"on": {"subject": "ABC-1"}, "then": "rebase"}),
+        ),
+        line(
+            2,
+            serde_json::json!({"on": {"pull_request": "example-org/infra#1"}, "then": "apply it"}),
+        ),
+        line(
+            3,
+            serde_json::json!({"on": {"pull_request": "example-org/infra#2"}, "then": "apply it"}),
+        ),
+    ];
+    std::fs::write(&ledger, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+    std::fs::write(
+        dir.join("ticket-resolutions.json"),
+        r#"{"ABC-1": {"resolution": "Done", "status": "Prod", "at": "2026-11-16T12:00:00Z"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pull-request-ends.json"),
+        r#"{"example-org/infra#1": {"merged": {"at": "2026-11-16T12:00:00Z"}},
+            "example-org/infra#2": {"closed": {"at": "2026-11-16T12:00:00Z", "read_at": "2099-01-01T00:00:00Z"}}}"#,
+    )
+    .unwrap();
+    let world = World::new();
+    let context = Context {
+        sessions: &world.sessions,
+        me: None,
+        now: at(60),
+        zone: &world.zone,
+    };
+    let said = super::command::run(&Request::Who { subject: None }, &ledger, &context).unwrap();
+    for over in [
+        "the wait on ABC-1 is over: ABC-1 closed (Done",
+        "the wait on pr:example-org/infra#1 is over: merged Nov 16",
+        "the wait on pr:example-org/infra#2 is over: closed without merging Nov 16",
+    ] {
+        assert!(said.contains(over), "{over}: {said}");
+    }
 }

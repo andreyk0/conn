@@ -4,22 +4,14 @@
 //! differ per project.
 //!
 //! Read one ticket at a time with `acli jira workitem view`, for the tickets the sessions'
-//! waits name, and kept in [`FILE_NAME`] under the state directory, so the hook, which must not
-//! wait on Jira, can tell a waiting session that its ticket closed.
-
-use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+//! waits name; the closed ones are kept as [`crate::ledger::endings::ClosedTickets`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{ACLI, ACLI_TIMEOUT, JiraError, classify_failure, jira_time};
 use crate::types::{Instant, JiraKey};
-use crate::util::fs::write_private;
 use crate::util::runner::{CommandRunner, run_tool};
-
-/// The file in the state directory that holds the tickets read as closed.
-pub const FILE_NAME: &str = "ticket-resolutions.json";
 
 /// A closed ticket: how it was resolved, the status it was left in, and when it was resolved
 /// when Jira says.
@@ -88,68 +80,19 @@ pub fn parse(stdout: &[u8]) -> Result<Resolution, JiraError> {
     }
 }
 
-/// The tickets read as closed, by key. A ticket read as open again leaves it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ClosedTickets(HashMap<JiraKey, Closed>);
-
-/// The saved form: keys as text, parsed again on load.
-#[derive(Serialize, Deserialize)]
-struct Stored(BTreeMap<String, Closed>);
-
-impl ClosedTickets {
-    /// The set saved under `state_dir`; empty when none was saved or it cannot be read, which
-    /// only means no wait is known to be over by its ticket.
-    pub fn load(state_dir: &Path) -> Self {
-        let path = state_dir.join(FILE_NAME);
-        let stored = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Stored>(&bytes)
-                .inspect_err(|error| {
-                    tracing::warn!(path = %path.display(), %error, "the closed tickets are unreadable");
-                })
-                .ok(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "the closed tickets cannot be read");
-                None
-            }
-        };
-        Self(stored.map_or_else(HashMap::new, |Stored(by_key)| {
-            by_key
-                .into_iter()
-                .filter_map(|(key, closed)| Some((JiraKey::parse(&key)?, closed)))
-                .collect()
-        }))
-    }
-
-    pub fn get(&self, key: &JiraKey) -> Option<&Closed> {
-        self.0.get(key)
-    }
-
-    /// Takes in one read; whether the set changed.
-    pub fn record(&mut self, key: JiraKey, resolution: Resolution) -> bool {
+impl From<Resolution> for Option<Closed> {
+    fn from(resolution: Resolution) -> Self {
         match resolution {
-            Resolution::Closed(closed) => {
-                self.0.insert(key, closed.clone()).as_ref() != Some(&closed)
-            }
-            Resolution::Open => self.0.remove(&key).is_some(),
+            Resolution::Open => None,
+            Resolution::Closed(closed) => Some(closed),
         }
-    }
-
-    pub fn save(&self, state_dir: &Path) -> std::io::Result<()> {
-        let stored = Stored(
-            self.0
-                .iter()
-                .map(|(key, closed)| (key.to_string(), closed.clone()))
-                .collect(),
-        );
-        let bytes = serde_json::to_vec_pretty(&stored).map_err(std::io::Error::other)?;
-        write_private(&state_dir.join(FILE_NAME), &bytes)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ledger::endings::ClosedTickets;
     use crate::testutil::Scratch;
 
     fn key(text: &str) -> JiraKey {

@@ -52,6 +52,7 @@ conn who [ABC-123]                 # the owner, or everything owned, rolling out
 conn wait rollout:checkout --then "re-run the Dev checks, move ABC-123"
 conn wait --until 2026-11-06T09:00 --then "read the overnight export"
 conn wait ABC-124 --then "rebase on it"   # until its owner releases it; also topic:<name>
+conn wait pr:example-org/infra#42 --then "apply it"   # until it is merged or closed
 conn wait --for "the vendor to pick a time" --then "apply the change"
 conn wait --clear
 conn rollout start checkout --ships ABC-123
@@ -116,8 +117,9 @@ wait says it no longer needs you; the card you last clicked stays put, saying so
 on it. The rest is
 counted under the queue ("Also on the Sessions page: 1 waiting on others, 1 FYI"): finished turns
 that only report or wait on others, a session whose declared wait (see "Who owns what") on a
-rollout, ticket, topic or time has not come, and quota holds. A `--for` wait hides nothing: its
-words may well describe your move, so the card goes where its gist says. A declared wait that
+rollout, ticket, topic or time has not come, and quota holds. A `--for` wait
+and one on a pull request hide nothing: the words, or the merge, may well be your move, so the card
+goes where its gist says. A declared wait that
 is over puts the card back in the queue; a question
 is yours whatever the session waits on; and once you prompt a waiting session, its next turn is
 placed by what it says, not by the wait it declared before.

@@ -11,7 +11,9 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::types::Link;
+use serde::{Deserialize, Serialize};
+
+use crate::types::{Instant, Link};
 use crate::util::runner::{CommandRunner, ToolError, run_tool};
 
 pub use cache::{Cache, Failed, Observed, Reading};
@@ -31,7 +33,8 @@ const GH_EXIT_AUTH_REQUIRED: i32 = 4;
 ///
 /// Witnesses that the owner and repository are GitHub names (so the `--repo` argument
 /// is well formed) and the number is not zero.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct PullRequestRef {
     owner: String,
     repo: String,
@@ -134,6 +137,30 @@ impl std::str::FromStr for PullRequestRef {
     }
 }
 
+impl TryFrom<String> for PullRequestRef {
+    type Error = PullRequestRefError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+impl From<PullRequestRef> for String {
+    fn from(pr: PullRequestRef) -> Self {
+        pr.to_string()
+    }
+}
+
+impl From<&PullRequestRef> for Link {
+    fn from(pr: &PullRequestRef) -> Self {
+        Self::PullRequest {
+            owner: pr.owner.clone(),
+            repo: pr.repo.clone(),
+            number: pr.number.get(),
+        }
+    }
+}
+
 impl fmt::Display for PullRequestRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}#{}", self.owner, self.repo, self.number)
@@ -147,6 +174,53 @@ pub enum Answer {
     /// The pull request (or its repository) does not exist, or is not visible to the
     /// signed-in account; a placeholder link in session text is the common case.
     NotFound,
+}
+
+/// How a pull request ended, and when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullRequestEnd {
+    /// For good.
+    Merged { at: Instant },
+    /// Closed without being merged, as read at `read_at`: it can be opened again after. `at` is
+    /// its last update, which can be later than the close.
+    Closed { at: Instant, read_at: Instant },
+}
+
+impl PullRequestEnd {
+    /// The end that `state`, read at `read_at`, tells of; `None` while it is open.
+    pub const fn of(state: &PrState, read_at: Instant) -> Option<Self> {
+        match state.state {
+            PrLifecycle::Open => None,
+            PrLifecycle::Merged { at } => Some(Self::Merged { at }),
+            PrLifecycle::Closed => Some(Self::Closed {
+                at: state.updated_at,
+                read_at,
+            }),
+        }
+    }
+
+    pub const fn at(self) -> Instant {
+        match self {
+            Self::Merged { at } | Self::Closed { at, .. } => at,
+        }
+    }
+
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Merged { .. } => "merged",
+            Self::Closed { .. } => "closed without merging",
+        }
+    }
+
+    /// Whether it ends a wait that began at `since`: a close read before then may have been
+    /// undone since.
+    pub fn ends_wait_since(self, since: Instant) -> bool {
+        match self {
+            Self::Merged { .. } => true,
+            Self::Closed { read_at, .. } => read_at >= since,
+        }
+    }
 }
 
 /// Why `gh` could not do what it was asked. [`GhError::NotFound`] is GitHub's answer, and only

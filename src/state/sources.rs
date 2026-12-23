@@ -45,6 +45,15 @@ impl<T> Source<T> {
     }
 }
 
+impl Source<crate::ledger::store::Loaded> {
+    /// The pull requests waits name that can still end, or open again; none while the ledger is
+    /// not read.
+    pub fn watched_pull_requests(&self) -> Vec<crate::gh::PullRequestRef> {
+        self.value()
+            .map_or_else(Vec::new, |loaded| loaded.ledger.watched_pull_requests())
+    }
+}
+
 impl<T: crate::util::jsonl::Store> Source<T> {
     /// Where the store stands: its latest read and, from a read that succeeded, its bad lines.
     pub fn store_health(&self) -> StoreHealth {

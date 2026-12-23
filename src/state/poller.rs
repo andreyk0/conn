@@ -7,13 +7,13 @@
 //! - every 30 s: the projects directory, for transcripts that appeared; each new file is
 //!   scanned once on a blocking thread, one scan job at a time.
 //!
-//! Two further tasks refresh what is slow. One reads `gh` states (two at a time, only the ones
-//! that are due); it reads the model to learn what to ask and wakes the poller when it has an
-//! answer. The other asks `acli` for the user's open work items when the cache says they are
-//! due: the cache's age, or the human's request. A third reads the plan's rate-limit windows
-//! once a minute while a page was viewed in the last hour, more slowly while the endpoint
-//! refuses reads as too frequent. A fourth judges which finished exchanges hold a question of
-//! the human's ([`crate::answers::capture`]).
+//! Four further tasks refresh what is slow. One reads `gh` states (two at a time, only the ones
+//! that are due); it reads the model and the ledger's waits to learn what to ask, saves which
+//! awaited pull requests have ended, and wakes the poller when it has an answer. Another asks
+//! `acli` for the user's open work items when the cache says they are due: the cache's age, or the
+//! human's request. A third reads the plan's rate-limit windows once a minute while a page was
+//! viewed in the last hour, more slowly while the endpoint refuses reads as too frequent. A fourth
+//! judges which finished exchanges hold a question of the human's ([`crate::answers::capture`]).
 //!
 //! A source that fails is recorded with its time in the model's [`Health`](crate::model::Health)
 //! and logged once at `warn`; nothing is only logged.
@@ -40,11 +40,11 @@ use crate::answers::capture;
 use crate::config::Config;
 use crate::events::parse::parse;
 use crate::events::{EventLog, HookEvent, LOG_FILE, LogLineError, ReadBatch, fold_into};
-use crate::gh::{Cache, PullRequestRef, pr_state};
+use crate::gh::{Answer, Cache, PullRequestEnd, PullRequestRef, Reading, pr_state};
 use crate::gist::{self, Input as GistInput};
-use crate::jira::resolution::ClosedTickets;
 use crate::jira::{self, Jql};
 use crate::ledger::command::Refusal;
+use crate::ledger::endings::KnownEndings;
 use crate::ledger::store::UpdateError;
 use crate::ledger::{ReminderAnswer, ReminderId};
 use crate::links::{Extractor, LinksError};
@@ -133,8 +133,9 @@ struct Shared {
     saves: Mutex<saves::Saves>,
     /// Pull requests the human asked to read again before their entry is due.
     refresh_requested: Mutex<HashSet<PullRequestRef>>,
-    /// The tickets read as closed, which end the waits that name them; saved for the hook.
-    closed_tickets: Mutex<ClosedTickets>,
+    /// The tickets and pull requests read as ended, which ends the waits that name them; saved
+    /// for the hook.
+    endings: Mutex<KnownEndings>,
     /// When each ticket a wait names was last read for its resolution.
     resolution_reads: Mutex<jira::reads::PerTicket<()>>,
     /// `None` where no `[pam]` is configured.
@@ -266,7 +267,7 @@ impl Shared {
             .pam
             .clone()
             .map(|pam| Pam::load(pam, &config.paths.state_dir));
-        let closed_tickets = Mutex::new(ClosedTickets::load(&config.paths.state_dir));
+        let endings = Mutex::new(KnownEndings::load(&config.paths.state_dir));
         Ok(Self {
             extractor: Extractor::from_config(&config)?,
             targets: config.link_targets(),
@@ -287,7 +288,7 @@ impl Shared {
             jira_relations: Mutex::new(jira::Relations::default()),
             saves,
             refresh_requested: Mutex::new(HashSet::new()),
-            closed_tickets,
+            endings,
             resolution_reads: Mutex::new(jira::reads::PerTicket::new(RESOLUTION_READ_EVERY)),
             pam,
             pam_wake: Notify::new(),
@@ -336,8 +337,8 @@ impl Shared {
             Ok(value) => Source::Read {
                 at: now,
                 value: crate::ledger::store::Loaded {
-                    ledger: value.ledger.knowing_closed(
-                        self.closed_tickets
+                    ledger: value.ledger.knowing(
+                        self.endings
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
                             .clone(),
@@ -351,6 +352,35 @@ impl Shared {
             },
         };
         note_transition("ledger.jsonl", &before, &ledger.state());
+    }
+
+    /// Takes in what `gh` last said of the `watched` pull requests, and saves for the hook which
+    /// have ended; whether that changed. One not read, or that GitHub has no record of, changes
+    /// nothing: its waits stand.
+    fn note_ended_pull_requests(&self, watched: Vec<PullRequestRef>) -> bool {
+        let read: Vec<(PullRequestRef, Option<PullRequestEnd>)> = {
+            let cache = self.gh.lock().unwrap_or_else(PoisonError::into_inner);
+            watched
+                .into_iter()
+                .filter_map(|pr| match cache.reading(&pr) {
+                    Reading::Value { observed, .. } => match observed.answer {
+                        Answer::Found(state) => {
+                            Some((pr, PullRequestEnd::of(&state, observed.read_at)))
+                        }
+                        Answer::NotFound => None,
+                    },
+                    Reading::Unread | Reading::Failure(_) => None,
+                })
+                .collect()
+        };
+        let mut endings = self.endings.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut changed = false;
+        for (pr, ended) in read {
+            changed |= endings
+                .pull_requests
+                .record_saved(pr, ended, &self.config.paths.state_dir);
+        }
+        changed
     }
 
     fn reload_names(&self, now: Instant) {
@@ -1611,7 +1641,9 @@ fn note_transition(source: &str, before: &SourceState, after: &SourceState) {
 
 // --- the two helpers ---
 
-/// Keeps the `gh` state of the pull requests on screen: the ones that are due, two at a time.
+/// Keeps the `gh` state of the pull requests that waits name and that are on screen: the ones
+/// that are due, two at a time. An awaited one that has ended is saved as such, and the ledger
+/// is read again, which ends the waits on it.
 async fn refresh_pull_requests(
     shared: Arc<Shared>,
     model: Arc<RwLock<Model>>,
@@ -1623,10 +1655,16 @@ async fn refresh_pull_requests(
     // A supervisor loop: it ends when the Handle drops and aborts it.
     loop {
         ticker.tick().await;
+        let watched = shared
+            .ledger
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .watched_pull_requests();
         let live = {
             let model = model.read().await;
             let cache = shared.gh.lock().unwrap_or_else(PoisonError::into_inner);
             live_pull_requests(
+                watched.clone(),
                 &model.cards,
                 model.sessions.iter().flat_map(|v| &v.links),
                 &cache,
@@ -1650,9 +1688,7 @@ async fn refresh_pull_requests(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|pr| !due.contains(pr));
-        if due.is_empty() {
-            continue;
-        }
+        let asked = !due.is_empty();
         let mut jobs = JoinSet::new();
         for pr in due {
             let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
@@ -1674,7 +1710,13 @@ async fn refresh_pull_requests(
                 tracing::warn!(%error, "a gh refresh stopped before recording its answer");
             }
         }
-        shared.wake.notify_one();
+        let ended = shared.note_ended_pull_requests(watched);
+        if ended {
+            shared.reload_ledger(Instant::now());
+        }
+        if asked || ended {
+            shared.wake.notify_one();
+        }
     }
 }
 
@@ -1800,10 +1842,15 @@ async fn read_ticket_resolutions(shared: Arc<Shared>, runner: Arc<dyn CommandRun
             let at = Instant::now();
             let changed = match &outcome {
                 Ok(resolution) => shared
-                    .closed_tickets
+                    .endings
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .record(key.clone(), resolution.clone()),
+                    .tickets
+                    .record_saved(
+                        key.clone(),
+                        resolution.clone(),
+                        &shared.config.paths.state_dir,
+                    ),
                 Err(error) => {
                     tracing::warn!(%key, %error, "a waited ticket's resolution could not be read");
                     false
@@ -1815,15 +1862,6 @@ async fn read_ticket_resolutions(shared: Arc<Shared>, runner: Arc<dyn CommandRun
                 .unwrap_or_else(PoisonError::into_inner)
                 .record(key.clone(), outcome.map(|_| ()), at);
             if changed {
-                tracing::info!(%key, "a waited ticket's resolution changed");
-                let saved = shared
-                    .closed_tickets
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .save(&shared.config.paths.state_dir);
-                if let Err(error) = saved {
-                    tracing::warn!(%error, "the closed tickets could not be saved");
-                }
                 shared.wake.notify_one();
             }
         }
@@ -3133,6 +3171,155 @@ mod tests {
         assert_eq!(authors, [Author::Other, Author::Me]);
         drop(reads);
         assert!(scratch.join(jira::comments::FILE_NAME).exists());
+    }
+
+    /// A handle whose ledger has session `ID` waiting on `on`, as the ledger writes it, since
+    /// 09:00.
+    fn awaiting(config: Config, on: &serde_json::Value) -> Handle {
+        let handle = idle_handle(config);
+        let line = json!({"at": "2026-10-28T09:00:00Z", "session": ID,
+            "act": {"wait": {"on": on, "then": "apply it"}}});
+        std::fs::write(
+            handle
+                .shared
+                .config
+                .paths
+                .state_dir
+                .join(crate::ledger::LEDGER_FILE),
+            format!("{line}\n"),
+        )
+        .unwrap();
+        handle.shared.reload_ledger(Instant::now());
+        handle
+    }
+
+    /// Whether the wait of session `ID` is over in the ledger as it now reads.
+    fn wait_is_over(shared: &Shared) -> bool {
+        shared.reload_ledger(Instant::now());
+        wait_is_over_as_loaded(shared)
+    }
+
+    /// Whether the wait of session `ID` is over in the ledger as last loaded.
+    fn wait_is_over_as_loaded(shared: &Shared) -> bool {
+        let ledger = shared.ledger.lock().unwrap();
+        let session = SessionId::parse(ID).unwrap();
+        let wait = ledger
+            .value()
+            .unwrap()
+            .ledger
+            .wait_of(&session, Instant::now());
+        wait.unwrap().is_over()
+    }
+
+    const OPEN_PR: &[u8] = include_bytes!("../../tests/fixtures/gh/open_passing.json");
+    const MERGED_PR: &[u8] = include_bytes!("../../tests/fixtures/gh/merged.json");
+
+    /// What `gh` says of an awaited pull request ends its wait or lets it stand: not read, not
+    /// found and open change nothing; closed ends it; opened again, it stands again; merged ends
+    /// it for good, and is watched no more. A close read before the wait began ends nothing. An
+    /// end that cannot be saved is not taken in, and is at the next read.
+    /// Mutation: ignore an open read (red, the reopened one); take an old close for an end
+    /// (red); keep an unsaved end (red, the wait is over while the file lacks it).
+    #[test]
+    fn an_awaited_pull_request_ends_its_wait_as_gh_last_read_it() {
+        use crate::gh::parse_pr_state;
+        use crate::ledger::endings::EndedPullRequests;
+        let dir = Scratch::new("awaited-pr");
+        let pr = PullRequestRef::new("example-org", "example-repo", 42).unwrap();
+        let handle = awaiting(dir.config(), &json!({"pull_request": pr.to_string()}));
+        let shared = &handle.shared;
+        let state_dir = &shared.config.paths.state_dir;
+        let note = || {
+            let watched = shared.ledger.lock().unwrap().watched_pull_requests();
+            shared.note_ended_pull_requests(watched)
+        };
+        let read = |answer, time| shared.gh.lock().unwrap().record(&pr, Ok(answer), at(time));
+        let state = |bytes: &[u8]| Answer::Found(parse_pr_state(bytes, &pr).unwrap());
+        let closed = String::from_utf8(OPEN_PR.to_vec())
+            .unwrap()
+            .replace("\"OPEN\"", "\"CLOSED\"");
+        let closed = || state(closed.as_bytes());
+
+        assert!(!note() && !wait_is_over(shared), "not read");
+        read(Answer::NotFound, "2026-10-28T09:01:00Z");
+        assert!(!note() && !wait_is_over(shared), "not found");
+        read(state(OPEN_PR), "2026-10-28T09:02:00Z");
+        assert!(!note() && !wait_is_over(shared), "open");
+        read(closed(), "2026-10-28T08:59:00Z");
+        note();
+        assert!(!wait_is_over(shared), "closed before the wait began");
+        read(closed(), "2026-10-28T09:03:00Z");
+        assert!(note() && wait_is_over(shared), "closed");
+        read(state(OPEN_PR), "2026-10-28T09:05:00Z");
+        assert!(note() && !wait_is_over(shared), "open again");
+
+        read(state(MERGED_PR), "2026-10-28T09:07:00Z");
+        let file = state_dir.join("pull-request-ends.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(!note() && !wait_is_over(shared), "merged, not saved");
+        std::fs::remove_dir(&file).unwrap();
+        assert!(note() && wait_is_over(shared), "merged");
+        assert!(!note(), "no news");
+        assert!(matches!(
+            EndedPullRequests::load(state_dir).get(&pr),
+            Some(PullRequestEnd::Merged { .. })
+        ));
+        assert_eq!(shared.ledger.lock().unwrap().watched_pull_requests(), []);
+    }
+
+    /// The `gh` reader asks for a pull request that only a wait names, and ends the wait when it
+    /// is merged.
+    /// Mutation: leave the awaited ones out of what it asks for (red, it times out); do not take
+    /// in what it read, or do not read the ledger again after (each red, the wait stands).
+    #[tokio::test]
+    async fn the_gh_reader_reads_what_a_wait_names_and_ends_it() {
+        let dir = Scratch::new("awaited-pr-loop");
+        let pr = PullRequestRef::new("example-org", "example-repo", 42).unwrap();
+        let handle = awaiting(dir.config(), &json!({"pull_request": pr.to_string()}));
+        let runner = Arc::new(FakeRunner::new([Ok(Output {
+            exit: Exit::Success,
+            stdout: MERGED_PR.to_vec(),
+            stderr: String::new(),
+        })]));
+        let reader = tokio::spawn(refresh_pull_requests(
+            Arc::clone(&handle.shared),
+            Arc::clone(&handle.model),
+            Arc::<FakeRunner>::clone(&runner),
+        ));
+        tokio::time::timeout(Duration::from_secs(4), handle.shared.wake.notified())
+            .await
+            .unwrap();
+        reader.abort();
+        assert!(
+            wait_is_over_as_loaded(&handle.shared),
+            "with no other reload"
+        );
+        assert_eq!(runner.calls().len(), 1);
+    }
+
+    /// The ticket reader saves a closed ticket for the hook, and the next ledger reload ends the
+    /// wait on it.
+    /// Mutation: keep the closed ticket in memory only (red, the loaded set lacks it).
+    #[tokio::test]
+    async fn the_ticket_reader_saves_the_closed_ticket_a_wait_names() {
+        use crate::ledger::endings::ClosedTickets;
+        let dir = Scratch::new("awaited-ticket-loop");
+        let handle = awaiting(dir.config(), &json!({"subject": "ABC-1"}));
+        let closed = include_bytes!("../../tests/fixtures/jira/view-resolved.json");
+        let runner = Arc::new(FakeRunner::new([Ok(Output {
+            exit: Exit::Success,
+            stdout: closed.to_vec(),
+            stderr: String::new(),
+        })]));
+        let reader = tokio::spawn(read_ticket_resolutions(Arc::clone(&handle.shared), runner));
+        tokio::time::timeout(Duration::from_secs(4), handle.shared.wake.notified())
+            .await
+            .unwrap();
+        reader.abort();
+        let saved = ClosedTickets::load(&handle.shared.config.paths.state_dir);
+        assert!(saved.get(&JiraKey::parse("ABC-1").unwrap()).is_some());
+        assert!(wait_is_over(&handle.shared));
     }
 
     /// A handle on `config` with no background task: what a test does is all that happens.

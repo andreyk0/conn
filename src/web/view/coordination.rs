@@ -10,6 +10,7 @@ use maud::{Html, html};
 
 use super::Ctx;
 use super::fmt::{external_link, redact};
+use crate::gh::PullRequestRef;
 use crate::ledger::Held;
 use crate::ledger::command::local_time;
 use crate::ledger::shared::{OwnerThen, Shared, SharedWrite};
@@ -140,6 +141,18 @@ pub(super) fn subject(ctx: &Ctx<'_>, subject: &Subject) -> Html {
     }
 }
 
+/// A pull request as `owner/repo#123`, linked to its page.
+fn pull_request(ctx: &Ctx<'_>, pr: &PullRequestRef) -> Html {
+    let text = redact(&pr.to_string());
+    html! {
+        @if let Ok(url) = Link::from(pr).url(ctx.targets) {
+            (external_link(&url, &html! { (text) }))
+        } @else {
+            code { (text) }
+        }
+    }
+}
+
 fn subjects(ctx: &Ctx<'_>, list: &[&Subject]) -> Html {
     html! {
         @for (i, item) in list.iter().enumerate() {
@@ -157,6 +170,7 @@ fn wait_on(on: &WaitOn, ctx: &Ctx<'_>) -> Html {
     match on {
         WaitOn::Rollout(name) => html! { code { "rollout:" (name.as_str()) } },
         WaitOn::Subject(waited) => subject(ctx, waited),
+        WaitOn::PullRequest(pr) => pull_request(ctx, pr),
         WaitOn::Until(at) => html! { "until " (when(ctx, *at)) },
         WaitOn::For(what) => html! { (redact(what.as_str())) },
     }
@@ -184,7 +198,7 @@ fn wait_words(ctx: &Ctx<'_>, state: WaitState<'_>) -> Html {
     html! {
         @match state {
             WaitState::Waiting { running, .. } => {
-                "waiting " @if matches!(wait.on, WaitOn::Rollout(_) | WaitOn::Subject(_)) { "on " } (wait_on(&wait.on, ctx))
+                "waiting " @if wait.on.is_thing() { "on " } (wait_on(&wait.on, ctx))
                 @if let WaitOn::Rollout(_) = wait.on {
                     @match running {
                         Some(run) => { " (running in " (who(ctx, &run.session)) ")" }
@@ -217,6 +231,11 @@ fn wait_words(ctx: &Ctx<'_>, state: WaitState<'_>) -> Html {
                 " closed (" (redact(&closed.resolution))
                 @if let Some(at) = closed.at { ", " (when(ctx, at)) }
                 ") → next: " (redact(wait.then.as_str()))
+            }
+            WaitState::PullRequestEnded { ended, .. } => {
+                strong.over { "wait over" } ": " (wait_on(&wait.on, ctx))
+                " " (ended.words()) " " (when(ctx, ended.at()))
+                " → next: " (redact(wait.then.as_str()))
             }
         }
     }
@@ -619,7 +638,7 @@ fn act_words(ctx: &Ctx<'_>, entry: &Entry) -> Html {
         },
         Act::Release { subject: s } => html! { "released " (subject(ctx, s)) },
         Act::Wait { on, then, ticket } => html! {
-            "waits " @if matches!(on, WaitOn::Rollout(_) | WaitOn::Subject(_)) { "on " } (wait_on(on, ctx))
+            "waits " @if on.is_thing() { "on " } (wait_on(on, ctx))
             @if let Some(ticket) = ticket { " about " (subject(ctx, &Subject::Ticket(ticket.clone()))) }
             " → then: " (redact(then.as_str()))
         },

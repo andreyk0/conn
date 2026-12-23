@@ -39,8 +39,13 @@ than the user: `conn wait rollout:<name> | ABC-123 | topic:<name> | --until <tim
 release, including one only the user can run, is a rollout: `conn wait rollout:<name>`, never \
 `--for`. A time or `--for` wait that is about a ticket takes `--ticket ABC-123`: the wait is over \
 once Jira resolves it, whoever closes it.
-- When the next step is the user's (an answer, a review, a merge, an approval): declare no wait; \
-end your turn, and its card reaches the user's inbox, which a wait would take it out of.
+- When you have something to do once a pull request is merged, even if the user is the one to \
+review or merge it: `conn wait pr:<owner>/<repo>#<number> --then \"<what you will do>\"`, never \
+`--for`. It does not move your card, which goes where your reply says; once the pull request is \
+merged or closed, the user's Follow-ups page offers the prompt that tells you to go on.
+- When the next step is the user's (an answer, an approval, a review or merge you have nothing to \
+do after): declare no wait; end your turn saying what you need, and its card reaches the user's \
+inbox.
 - When you say something will be checked later (in two hours, tomorrow, after a job runs) and \
 you are not waiting on it, as when the user's answer comes first: `conn remind --at <time> \
 --check \"<what to check>\"`, at the time the job will have run. The card stays in the inbox; the \

@@ -2078,6 +2078,52 @@ fn coordination(finished: bool) -> crate::model::Coordination {
     }
 }
 
+/// A wait on a pull request links it, on the card and on the map; once it is merged both say
+/// the wait is over and when it was merged.
+/// Mutation: show the pull request without its link, or word a merged one as waiting.
+#[tokio::test]
+async fn the_pages_say_which_pull_request_a_session_waits_on_and_how_it_ended() {
+    use crate::gh::{PullRequestEnd, PullRequestRef};
+    use crate::ledger::endings::{EndedPullRequests, KnownEndings};
+    use crate::ledger::{Act, Entry, Ledger, Note, WaitOn};
+    let pr = PullRequestRef::new("example-org", "infra", 42).unwrap();
+    let ledger = Ledger::fold([Entry {
+        at: at(50),
+        session: sid(1),
+        act: Act::Wait {
+            on: WaitOn::PullRequest(pr.clone()),
+            then: Note::parse("apply it").unwrap(),
+            ticket: None,
+        },
+    }]);
+    let link = r#"<a href="https://github.com/example-org/infra/pull/42" target="_blank" rel="noopener noreferrer">example-org/infra#42</a>"#;
+    let mut model = fixture();
+    model.coordination = coordination(false);
+    model.coordination.ledger = ledger.clone();
+    let standing = site("pr-wait", model.clone(), Vec::new()).await;
+    for path in ["/", "/map"] {
+        let reply = page(&standing, path).await;
+        assert_has(&reply, &format!("waiting on {link} → then: apply it"));
+    }
+
+    let mut pull_requests = EndedPullRequests::default();
+    pull_requests.record(pr, Some(PullRequestEnd::Merged { at: at(30) }));
+    model.coordination.ledger = ledger.knowing(KnownEndings {
+        pull_requests,
+        ..KnownEndings::default()
+    });
+    let over = site("pr-wait-over", model, Vec::new()).await;
+    for path in ["/", "/map"] {
+        let reply = page(&over, path).await;
+        assert_has(
+            &reply,
+            &format!(
+                r#"<strong class="over">wait over</strong>: {link} merged Jan 15 07:59 → next: apply it"#
+            ),
+        );
+    }
+}
+
 /// A card says what its session owns and waits on; once the rollout it waited on finishes, the
 /// card says the wait is over and what comes next; the map lists, under its drawing, the wait,
 /// then the rollout with the ticket's owner it reports to, then each owner with what it owns

@@ -716,10 +716,10 @@ fn pin_toggle(session: &str, pin: Pin) -> Html {
 
 /// What the card waits for. The wait the session declared in the ledger says it when it is
 /// what places the card, since the session said so itself; otherwise the gist's reading of
-/// the card does, with a described wait, which places nothing, as its tooltip.
+/// the card does, with a wait that places nothing as its tooltip.
 fn ask_badge(entry: &CardEntry) -> Option<Html> {
-    let described = match entry.standing.waiting() {
-        Some(Waiting::Described { on }) => Some(on),
+    let unplaced = match entry.standing.waiting() {
+        Some(Waiting::Unplaced { on }) => Some(on),
         Some(waiting @ (Waiting::Release { .. } | Waiting::Other { .. })) => {
             return Some(declared_badge(waiting));
         }
@@ -728,7 +728,7 @@ fn ask_badge(entry: &CardEntry) -> Option<Html> {
     entry.ask.map(|ask| {
         html! {
             span class={ "badge ask-" (ask_class(ask)) }
-                title=[described.map(|on| format!("the session says it waits for: {}", redact(on).as_str()))] {
+                title=[unplaced.map(|on| format!("the session says it waits for: {}", redact(on).as_str()))] {
                 (ask_words(ask))
             }
         }
@@ -750,7 +750,7 @@ fn declared_badge(waiting: &Waiting) -> Html {
             rollout,
             run: ReleaseRun::Running,
         } => html! { span.badge.ask-others { "Release running: " (rollout.as_str()) } },
-        Waiting::Other { on } | Waiting::Described { on } => html! {
+        Waiting::Other { on } | Waiting::Unplaced { on } => html! {
             span.badge.ask-others { "Waiting on: " (redact(on)) }
         },
     }

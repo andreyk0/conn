@@ -180,7 +180,7 @@ pub fn build(
         let to = match &state.wait().on {
             WaitOn::Rollout(name) => Thing::Rollout(name.clone()),
             WaitOn::Subject(subject) => Thing::of_subject(subject),
-            WaitOn::Until(_) | WaitOn::For(_) => continue,
+            WaitOn::PullRequest(_) | WaitOn::Until(_) | WaitOn::For(_) => continue,
         };
         if is_active(session) {
             edges.insert(Edge {

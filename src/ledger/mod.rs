@@ -11,6 +11,7 @@
 //! commands that check the ledger before they write (see [`store`]).
 
 pub mod command;
+pub mod endings;
 pub mod fold;
 pub mod guard;
 pub mod nudge;
@@ -26,6 +27,7 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
+use crate::gh::PullRequestRef;
 use crate::types::{Instant, JiraKey, SessionId};
 
 pub use fold::{
@@ -278,8 +280,8 @@ impl From<Note> for String {
     }
 }
 
-/// What an idle session waits for. A rollout, a ticket or topic, and a time end the wait by
-/// themselves; anything else (a person, tomorrow's data run, a reply) is said in words and ended
+/// What an idle session waits for. A rollout, a ticket or topic, a pull request, and a time end
+/// the wait by themselves; anything else (a person, tomorrow's data run, a reply) is said in words and ended
 /// by the session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -289,8 +291,54 @@ pub enum WaitOn {
     /// A ticket or topic another session works on: over once it is released after the wait
     /// began, which its owner does when its part is done.
     Subject(Subject),
+    /// A pull request's end: over once it is merged, or closed without merging.
+    PullRequest(PullRequestRef),
     Until(Instant),
     For(Note),
+}
+
+/// What a wait on a pull request is written with, before `owner/repo#123`.
+const PULL_REQUEST_PREFIX: &str = "pr:";
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{0:?} is not something to wait on: write rollout:<name>, a ticket key (ABC-123), \
+     topic:<name> or pr:<owner>/<repo>#<number>"
+)]
+pub struct WaitOnError(String);
+
+impl WaitOn {
+    /// A wait on a named thing, as `conn wait` takes it.
+    pub fn parse_thing(text: &str) -> Result<Self, WaitOnError> {
+        let refuse = || WaitOnError(text.to_owned());
+        if let Some(pr) = text.strip_prefix(PULL_REQUEST_PREFIX) {
+            return pr.parse().map(Self::PullRequest).map_err(|_| refuse());
+        }
+        match Subject::parse(text).map_err(|_| refuse())? {
+            Subject::Rollout(name) => Ok(Self::Rollout(name)),
+            subject @ (Subject::Ticket(_) | Subject::Topic(_)) => Ok(Self::Subject(subject)),
+        }
+    }
+
+    /// What it waits on in words: a thing as [`WaitOn::parse_thing`] reads it, else the time or
+    /// the session's own words.
+    pub fn words(&self) -> String {
+        match self {
+            Self::Rollout(name) => Subject::Rollout(name.clone()).to_string(),
+            Self::Subject(subject) => subject.to_string(),
+            Self::PullRequest(pr) => format!("{PULL_REQUEST_PREFIX}{pr}"),
+            Self::Until(at) => format!("the time {at}"),
+            Self::For(note) => note.as_str().to_owned(),
+        }
+    }
+
+    /// Whether it is a thing one waits "on", rather than a time or a description.
+    pub const fn is_thing(&self) -> bool {
+        match self {
+            Self::Rollout(_) | Self::Subject(_) | Self::PullRequest(_) => true,
+            Self::Until(_) | Self::For(_) => false,
+        }
+    }
 }
 
 /// How a rollout ended.

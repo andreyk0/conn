@@ -190,6 +190,7 @@ mod tests {
     //! a fixture edit one field of its JSON, so a test names exactly what differs.
 
     use super::*;
+    use crate::gh::PullRequestEnd;
     use crate::testutil::at;
 
     const OPEN_PASSING: &[u8] = include_bytes!("../../tests/fixtures/gh/open_passing.json");
@@ -330,7 +331,16 @@ mod tests {
     #[test]
     fn a_closed_pull_request_is_closed() {
         let json = open_with("state", &Value::from("CLOSED"));
-        assert_eq!(parse(&json).state, PrLifecycle::Closed);
+        let state = parse(&json);
+        assert_eq!(state.state, PrLifecycle::Closed);
+        let read_at = state.updated_at + jiff::SignedDuration::from_mins(1);
+        assert_eq!(
+            PullRequestEnd::of(&state, read_at),
+            Some(PullRequestEnd::Closed {
+                at: state.updated_at,
+                read_at,
+            })
+        );
     }
 
     #[test]
