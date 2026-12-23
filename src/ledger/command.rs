@@ -13,12 +13,13 @@ use jiff::tz::TimeZone;
 
 use super::store::{self, LedgerError, Loaded, UpdateError};
 use super::{
-    Act, CloseCheck, Deferral, Entry, Finish, Ledger, Note, Outcome, Reminder, ReminderId, Run,
-    Slug, Subject, Timing, WaitOn, WaitState,
+    Act, CloseCheck, Deferral, Entry, Finish, Ledger, Note, Outcome, Reminder, ReminderAnswer,
+    ReminderId, Run, Slug, Subject, Timing, WaitOn, WaitState,
 };
 use crate::jira::resolution::ClosedTickets;
 use crate::sessions::proc::SystemProc;
 use crate::sessions::registry::{Liveness, registry};
+use crate::sessions::windows::pinned_suffix;
 use crate::types::{Instant, JiraKey, SessionId};
 
 /// Whether a session's process is running, as far as this machine can tell.
@@ -55,7 +56,7 @@ impl Sessions {
                 Liveness::Gone { .. } => Life::Ended,
                 Liveness::Unknown(reason) => Life::Unknown(reason.to_string()),
             };
-            let name = session_name(entry.name.as_deref(), &entry.session_id, &entry.cwd);
+            let name = registry_name(entry.name.as_deref(), &entry.session_id, &entry.cwd);
             sessions.add(entry.session_id, life, name);
         }
         sessions
@@ -102,10 +103,13 @@ impl Sessions {
     }
 }
 
-/// What to call a session: its title, unless the title only repeats its id ("Claude: <id>",
-/// which names nothing), else the last part of the directory it works in.
-pub fn session_name(title: Option<&str>, session: &SessionId, cwd: &Path) -> Option<String> {
+/// What to call a session where only the registry is read: its title there, unless that only
+/// repeats its id ("Claude: <id>", which names nothing), else the last part of the directory it
+/// works in. The id block conn's own title ends with is left out: the id is said beside it.
+pub fn registry_name(title: Option<&str>, session: &SessionId, cwd: &Path) -> Option<String> {
+    let suffix = pinned_suffix(session);
     title
+        .map(|title| title.strip_suffix(&suffix).unwrap_or(title))
         .filter(|title| !title.contains(session.as_str()))
         .map(str::to_owned)
         .or_else(|| {
@@ -163,6 +167,28 @@ pub enum IfOwned {
     Refuse,
     /// Take it over: the human said so.
     Take,
+}
+
+/// Ends or puts off the reminder `id` as the user asked on the Follow-ups page, in the ledger
+/// file at `ledger_path`; one that is not open is refused, as `conn remind --done` refuses it.
+pub fn answer_reminder(
+    ledger_path: &Path,
+    id: ReminderId,
+    answer: ReminderAnswer,
+    now: Instant,
+) -> Result<(), UpdateError<Refusal>> {
+    store::update(ledger_path, |loaded| {
+        let reminder = loaded
+            .ledger
+            .reminder(id)
+            .ok_or(Refusal::NoReminder { id })?;
+        let entry = Entry {
+            at: now,
+            session: reminder.by.clone(),
+            act: Act::RemindAnswer { id, answer },
+        };
+        Ok((vec![entry], ()))
+    })
 }
 
 /// Why a command changed nothing.

@@ -125,6 +125,23 @@ impl Redacted<String> {
     }
 }
 
+/// The first non-blank line of the text, cut to `max` characters. A line of redacted text is
+/// redacted; the result is masked again because the cut yields a new string.
+pub fn first_line(text: &Redacted<String>, max: usize) -> Redacted<String> {
+    let line = text
+        .as_str()
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    if line.chars().count() > max {
+        let cut: String = line.chars().take(max).collect();
+        Redacted::of(&format!("{cut}…"))
+    } else {
+        Redacted::of(line)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! The table is hand-written: each input holds one credential shape, or a near miss, and

@@ -16,6 +16,7 @@ use jiff::tz::TimeZone;
 use rustix::fs::statfs;
 
 use crate::config::{Config, ConfigError};
+use crate::model::naming::session_name;
 use crate::model::{Model, ScanProgress, SessionView, SourceState};
 use crate::state::{StartError, read_once};
 use crate::types::{Activity, ActivityKind, Instant};
@@ -167,22 +168,25 @@ pub fn render(model: &Model, zone: &TimeZone) -> String {
     let unknown = |view: &&SessionView| kind_of(view) == ActivityKind::Unknown;
     section(
         &mut out,
+        model,
         zone,
         "Running",
         model.sessions.iter().filter(running),
     );
     section(
         &mut out,
+        model,
         zone,
         "Could not tell",
         model.sessions.iter().filter(unknown),
     );
-    section(&mut out, zone, "Dormant", model.dormant.iter());
+    section(&mut out, model, zone, "Dormant", model.dormant.iter());
     out
 }
 
 fn section<'a>(
     out: &mut String,
+    model: &Model,
     zone: &TimeZone,
     heading: &str,
     views: impl Iterator<Item = &'a SessionView>,
@@ -193,17 +197,13 @@ fn section<'a>(
     }
     let _ = writeln!(out, "## {heading} ({})\n", views.len());
     for view in views {
-        entry(out, view, zone);
+        entry(out, model, view, zone);
     }
 }
 
-fn entry(out: &mut String, view: &SessionView, zone: &TimeZone) {
-    let title = view
-        .titles
-        .preferred()
-        .map(|title| one_line(title.as_str()))
-        .filter(|title| !title.is_empty());
-    let _ = writeln!(out, "### {}\n", title.as_deref().unwrap_or("(no title)"));
+fn entry(out: &mut String, model: &Model, view: &SessionView, zone: &TimeZone) {
+    let name = session_name(model, &view.titles, &view.session.id);
+    let _ = writeln!(out, "### {}\n", name.label().as_str());
     let _ = writeln!(
         out,
         "- {}, session `{}`",
@@ -343,7 +343,7 @@ mod tests {
                 },
                 titles: crate::model::Titles {
                     given: title.map(Redacted::of),
-                    ai: None,
+                    ..crate::model::Titles::default()
                 },
                 pending: None,
                 links: Vec::new(),
@@ -403,7 +403,7 @@ A resume restores the conversation, not a command that was running; this is a po
 
 ## Running (1)
 
-### Plan the migration
+### Plan the
 
 - blocked (InputNeeded), session `00000000-0000-4000-8000-000000000001`
 - last activity 2026-10-28 09:30
@@ -415,7 +415,7 @@ cd '/home/dev/my proj' && claude --resume 00000000-0000-4000-8000-000000000001
 
 ## Could not tell (1)
 
-### (no title)
+### 00000000
 
 - unknown: the listing is unavailable, session `00000000-0000-4000-8000-000000000002`
 - last activity 2026-10-28 09:30

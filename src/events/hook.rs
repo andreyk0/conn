@@ -24,7 +24,7 @@ use crate::ledger::remind::{self, Moment};
 use crate::ledger::{LEDGER_FILE, store};
 use crate::names::{self, GivenName};
 use crate::sessions::registry::{NameSource, registry};
-use crate::sessions::windows::{pinned_suffix, session_title};
+use crate::sessions::windows::session_title;
 use crate::types::{Instant, SessionId};
 use crate::util::fs::{FILE_MODE, OpenRegularError, ensure_private_dir, open_regular};
 
@@ -187,9 +187,8 @@ fn given_name(config: &Config, session: &SessionId, now: Instant) -> Option<Give
         .max_by_key(|entry| (entry.started_at, entry.status_updated_at))
         .filter(|entry| entry.name_source == Some(NameSource::User))
         .and_then(|entry| Some((entry.name?, entry.name_since)));
-    let recorded = typed.and_then(|(name, since)| {
-        names::typed_rename(&loaded, session, &name, since, &pinned_suffix(session), now)
-    });
+    let recorded =
+        typed.and_then(|(name, since)| names::typed_rename(&loaded, session, &name, since, now));
     match recorded {
         Some(naming) => {
             if let Err(error) = names::append(&path, &naming) {
@@ -605,6 +604,9 @@ mod tests {
             "conn · 0a1b2c3d",
             "a title a hook set is not a rename"
         );
+        // A resumed session comes back under conn's title, marked as the person's.
+        registry_says("batch 2 done · 0a1b2c3d", "user", 1_796_000_400_000);
+        assert_eq!(title(), "conn · 0a1b2c3d", "nor is it after a resume");
 
         names::append(
             &state.join(names::FILE_NAME),

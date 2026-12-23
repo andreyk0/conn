@@ -9,6 +9,24 @@ use crate::model::SessionView;
 use crate::types::{Activity, ResumeCommand, ResumeUnavailable, ResumeWarning, SessionId};
 use crate::web::route::PostRoute;
 
+/// Which of the reasons a resume command may fall short are said beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Caveats {
+    All,
+    /// All but unknown launch flags. Only a live process tells its flags, so on a list of ended
+    /// sessions every row would say it and none would be told apart by it.
+    Unusual,
+}
+
+impl Caveats {
+    const fn include(self, warning: &ResumeWarning) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unusual => !matches!(warning, ResumeWarning::LaunchFlagsUnknown { .. }),
+        }
+    }
+}
+
 /// The way to a session.
 pub(super) enum Reach<'v> {
     /// Raise its terminal. With no view the session is not in the model, so there is no resume
@@ -54,6 +72,10 @@ impl<'v> Reach<'v> {
     /// What goes below the actions: the hidden box the focus outcome fills in, which keeps the
     /// resume command for a terminal that cannot be raised; or the resume command itself.
     pub(super) fn below(&self) -> Html {
+        self.below_saying(Caveats::All)
+    }
+
+    fn below_saying(&self, caveats: Caveats) -> Html {
         match self {
             Self::Terminal { view: None, .. } | Self::Gone => html! {},
             Self::Terminal {
@@ -61,40 +83,46 @@ impl<'v> Reach<'v> {
             } => html! {
                 div.focus-result hidden {
                     p.msg {}
-                    div.resume { (resume_block(&view.resume)) }
+                    div.resume { (resume_block(&view.resume, caveats)) }
                 }
             },
-            Self::Resume(view) => resume_block(&view.resume),
+            Self::Resume(view) => resume_block(&view.resume, caveats),
         }
     }
 }
 
 /// The way to `view`'s session, for a place with no other actions.
-pub(super) fn reach(view: &SessionView) -> Html {
+pub(super) fn reach(view: &SessionView, caveats: Caveats) -> Html {
     let reach = Reach::of(view);
     html! {
         @if let Reach::Terminal { .. } = reach { div.actions { (reach.button()) } }
-        (reach.below())
+        (reach.below_saying(caveats))
     }
 }
 
-/// A resume command with its copy button, and the reasons it may fall short.
-fn resume_block(resume: &Result<ResumeCommand, ResumeUnavailable>) -> Html {
-    match resume {
-        Ok(command) => html! {
+/// A resume command with its copy button, and those of `caveats` that apply to it.
+fn resume_block(resume: &Result<ResumeCommand, ResumeUnavailable>, caveats: Caveats) -> Html {
+    let command = match resume {
+        Ok(command) => command,
+        Err(why) => return html! { p.muted { "No resume command: " (why.to_string()) } },
+    };
+    let warnings: Vec<&ResumeWarning> = command
+        .warnings()
+        .iter()
+        .filter(|warning| caveats.include(warning))
+        .collect();
+    html! {
             div.cmd {
                 pre { (command.to_string()) }
                 button.copy type="button" { "Copy" }
             }
-            @if !command.warnings().is_empty() {
+            @if !warnings.is_empty() {
                 p.resume-warnings {
-                    @for warning in command.warnings() {
+                    @for warning in warnings {
                         span title=(warning.to_string()) { "⚠ " (warning_words(warning)) }
                     }
                 }
             }
-        },
-        Err(why) => html! { p.muted { "No resume command: " (why.to_string()) } },
     }
 }
 

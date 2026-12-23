@@ -365,6 +365,22 @@ pub enum Act {
     RemindDone {
         id: ReminderId,
     },
+    /// The user answered the reminder on the Follow-ups page. The line's `session` is the one
+    /// that set the reminder: the user is no session.
+    RemindAnswer {
+        id: ReminderId,
+        answer: ReminderAnswer,
+    },
+}
+
+/// What the user did with a reminder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReminderAnswer {
+    /// It is ended, as [`Act::RemindDone`] ends it.
+    Done,
+    /// It is not due again before this time.
+    SnoozedUntil(Instant),
 }
 
 /// One line of the ledger.

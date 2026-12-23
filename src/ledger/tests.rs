@@ -795,24 +795,33 @@ fn shared_targets_are_the_ones_several_sessions_or_a_non_owner_wrote() {
     );
 }
 
-/// Mutation: keep a title that repeats the id, or drop the directory fallback.
+/// Mutation: keep a title that repeats the id or ends with its block, or drop the directory
+/// fallback.
 #[test]
 fn a_session_is_named_by_its_title_unless_the_title_is_its_id() {
-    use super::command::session_name;
+    use super::command::registry_name;
     use std::path::Path;
     let id = sid(1);
     let cwd = Path::new("/work/public-api");
     assert_eq!(
-        session_name(Some("API release"), &id, cwd).as_deref(),
+        registry_name(Some("API release"), &id, cwd).as_deref(),
         Some("API release")
     );
     let id_title = format!("Claude: {id}");
     assert_eq!(
-        session_name(Some(&id_title), &id, cwd).as_deref(),
+        registry_name(Some(&id_title), &id, cwd).as_deref(),
         Some("public-api")
     );
-    assert_eq!(session_name(None, &id, cwd).as_deref(), Some("public-api"));
-    assert_eq!(session_name(None, &id, Path::new("/")), None);
+    let pinned = format!(
+        "batch 2 done{}",
+        crate::sessions::windows::pinned_suffix(&id)
+    );
+    assert_eq!(
+        registry_name(Some(&pinned), &id, cwd).as_deref(),
+        Some("batch 2 done")
+    );
+    assert_eq!(registry_name(None, &id, cwd).as_deref(), Some("public-api"));
+    assert_eq!(registry_name(None, &id, Path::new("/")), None);
 }
 
 /// The guard names the ticket of a Jira write and of nothing else, refuses a write to a
@@ -1154,6 +1163,21 @@ fn a_reminder_is_a_line_with_its_id() {
         serde_json::to_value(&done).unwrap()["act"],
         json!({"remind_done": {"id": "r7"}})
     );
+    for (answer, written) in [
+        (ReminderAnswer::Done, json!("done")),
+        (
+            ReminderAnswer::SnoozedUntil("2026-11-09T14:00:00Z".parse().unwrap()),
+            json!({"snoozed_until": "2026-11-09T14:00:00Z"}),
+        ),
+    ] {
+        let act = Act::RemindAnswer {
+            id: ReminderId::parse("r7").unwrap(),
+            answer,
+        };
+        let json = json!({"remind_answer": {"id": "r7", "answer": written}});
+        assert_eq!(serde_json::to_value(&act).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Act>(json).unwrap(), act);
+    }
     for text in ["r1", "r10", "r4294967295"] {
         assert_eq!(ReminderId::parse(text).unwrap().to_string(), text);
     }

@@ -138,7 +138,7 @@ pub(crate) fn session_view(n: u8, title: Option<&str>, activity: Activity) -> Se
     SessionView {
         titles: Titles {
             given: title.map(Redacted::of),
-            ai: None,
+            ..Titles::default()
         },
         resume: Ok(ResumeCommand::new(cwd.clone(), vec![], session_id(n)).unwrap()),
         pending: None,

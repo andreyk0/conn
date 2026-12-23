@@ -15,6 +15,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::sessions::windows::pinned_suffix;
 use crate::types::{Instant, SessionId};
 use crate::util::jsonl::{self, BadLine};
 
@@ -121,23 +122,31 @@ impl Loaded {
     }
 }
 
+/// `name`, a session's name as Claude Code has it, when a person typed it; `None` when it is
+/// the title conn's hook set, which ends with the session's [`pinned_suffix`].
+///
+/// Claude Code's own mark of who set a name does not tell them apart: a resumed session comes
+/// back under its last title, conn's, marked as the person's. Taken for a rename, a headline of
+/// some past day would name the session for good.
+pub fn typed<'n>(session: &SessionId, name: &'n str) -> Option<&'n str> {
+    (!name.ends_with(&pinned_suffix(session))).then_some(name)
+}
+
 /// What a session's name in Claude Code's registry, set by the human (`/rename`, `-n`) at
 /// `since`, adds to the names: a rename to record, or `None` when it adds nothing.
 ///
 /// It adds a rename when it is newer than the session's latest one here and names it
 /// differently: a rename on the session's page after the `/rename` wins, as the later of the
-/// two. Without `since`, it adds one only when it differs from the name here. A title conn set
-/// ends with `suffix` (the session's id block), which is not part of the name. A name that is
-/// not a [`GivenName`] adds nothing.
+/// two. Without `since`, it adds one only when it differs from the name here. A name that was
+/// not [`typed`], or is not a [`GivenName`], adds nothing.
 pub fn typed_rename(
     loaded: &Loaded,
     session: &SessionId,
-    typed: &str,
+    name: &str,
     since: Option<Instant>,
-    suffix: &str,
     now: Instant,
 ) -> Option<Naming> {
-    let name = GivenName::parse(typed.strip_suffix(suffix).unwrap_or(typed)).ok()?;
+    let name = GivenName::parse(typed(session, name)?).ok()?;
     let latest = loaded.latest(session);
     // Only a time on both sides can say the typed name is the older one.
     let newer = since
@@ -199,38 +208,34 @@ mod tests {
         assert_eq!(read(&path).unwrap().of(&a), None);
     }
 
-    /// A `/rename` is recorded once, without conn's id block, and only while it is newer than
-    /// the session's latest rename here: a rename on the page after it, a taking-away included,
-    /// is not undone by the older `/rename` the registry still shows.
+    /// A `/rename` is recorded once, and only while it is newer than the session's latest
+    /// rename here: a rename on the page after it, a taking-away included, is not undone by the
+    /// older `/rename` the registry still shows. The title conn set, which a resumed session
+    /// carries as the person's, is no rename; another session's id block is.
     /// Mutation, each ran red: record whatever differs (the page's later rename is undone);
-    /// record whatever is newer (the same name again); keep the suffix.
+    /// record whatever is newer (the same name again); take conn's title for a typed name.
     #[test]
     fn a_typed_rename_is_recorded_only_while_it_is_the_latest() {
         let a = SessionId::parse(A).unwrap();
         let at = |time: &str| time.parse::<Instant>().unwrap();
         let now = at("2026-12-04T12:00:00Z");
-        let suffix = " · 11111111";
         let empty = Loaded::default();
-        let first = typed_rename(
-            &empty,
-            &a,
-            "conn · 11111111",
-            Some(at("2026-12-04T10:00:00Z")),
-            suffix,
-            now,
-        )
-        .unwrap();
+        let first =
+            typed_rename(&empty, &a, "conn", Some(at("2026-12-04T10:00:00Z")), now).unwrap();
         assert_eq!(first, naming(A, "2026-12-04T10:00:00Z", Some("conn")));
+        let resumed = |title| typed_rename(&empty, &a, title, None, now);
+        assert_eq!(resumed("batch 2 done · 11111111"), None);
+        assert_eq!(
+            resumed("after · 22222222").and_then(|naming| naming.name),
+            Some(GivenName::parse("after · 22222222").unwrap())
+        );
 
         let recorded = Loaded {
             namings: vec![first],
             bad_lines: Vec::new(),
         };
         let again = Some(at("2026-12-04T10:30:00Z"));
-        assert_eq!(
-            typed_rename(&recorded, &a, "conn", again, suffix, now),
-            None
-        );
+        assert_eq!(typed_rename(&recorded, &a, "conn", again, now), None);
 
         let page_later = Loaded {
             namings: vec![
@@ -240,13 +245,10 @@ mod tests {
             bad_lines: Vec::new(),
         };
         let older = Some(at("2026-12-04T10:00:00Z"));
-        assert_eq!(
-            typed_rename(&page_later, &a, "conn", older, suffix, now),
-            None
-        );
+        assert_eq!(typed_rename(&page_later, &a, "conn", older, now), None);
         let newer = Some(at("2026-12-04T11:30:00Z"));
         assert_eq!(
-            typed_rename(&page_later, &a, "inbox", newer, suffix, now),
+            typed_rename(&page_later, &a, "inbox", newer, now),
             Some(naming(A, "2026-12-04T11:30:00Z", Some("inbox")))
         );
     }

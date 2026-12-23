@@ -6,22 +6,24 @@ use std::collections::BTreeMap;
 use maud::{Html, html};
 
 use super::card::{
-    Fold, inbox_card, kept_card, live_card, post_form, session_about, session_name, session_row,
+    Fold, found_by_filter, inbox_card, kept_card, live_card, post_form, session_about, session_row,
 };
-use super::fmt::{Kind, ago, clock, questions, redact, trigger_phrase};
+use super::fmt::{Kind, ago, clock, questions, read_at, redact, trigger_phrase};
 use super::reply::waiting_turn;
 use super::{Ctx, NO_HOOK_YET, NotFound, everything_read, link_note, problem_list, problems};
+use crate::model::naming::session_name;
 use crate::model::{
-    AnsweredQuestion, CardEntry, Elsewhere, FollowFaults, Notifications, Place, ScanProgress,
-    SessionView, SourceState, StoreHealth,
+    AnsweredQuestion, CardEntry, Elsewhere, FollowFaults, Notifications, Place, QUERY_CHARS_MAX,
+    Query, ScanProgress, SessionView, SourceState, StoreHealth,
 };
 use crate::names::GivenName;
 use crate::types::{SessionId, TurnEnd};
 use crate::util::redact::Redacted;
 use crate::web::route::{Page, PostRoute};
 
-/// The most dormant sessions the page lists; the rest are counted, not drawn.
-const DORMANT_SHOWN_MAX: usize = 500;
+/// The most dormant sessions the page draws, pinned ones aside: a few screens, since the one
+/// wanted is either recent or typed for. The filter looks through all of them.
+const DORMANT_SHOWN_MAX: usize = 50;
 
 /// What an empty list says, which is calm only if every source was read and every session
 /// classified.
@@ -135,7 +137,7 @@ impl Left {
 pub(super) fn filter_box(placeholder: &str) -> Html {
     html! {
         p {
-            input #filter type="search" placeholder=(placeholder) size="40";
+            input #filter type="search" placeholder=(placeholder) size="40" maxlength=(QUERY_CHARS_MAX);
         }
     }
 }
@@ -170,29 +172,38 @@ pub(super) fn sessions(ctx: &Ctx<'_>) -> Html {
 }
 
 /// The dormant sessions: the pinned ones under their own heading, all of them, in pin order;
-/// then the rest, newest first, at most [`DORMANT_SHOWN_MAX`].
-pub(super) fn dormant(ctx: &Ctx<'_>) -> Html {
+/// then the rest, newest first, at most [`DORMANT_SHOWN_MAX`]. With a `filter`, only the
+/// sessions it finds. The page holds a part of the list, so the page script asks for the
+/// filtered page as one types and takes its `#filtered` part.
+pub(super) fn dormant(ctx: &Ctx<'_>, filter: Option<&Query>) -> Html {
     let all = &ctx.model.dormant;
     let (pinned, rest): (Vec<&SessionView>, Vec<&SessionView>) = all
         .iter()
+        .filter(|view| filter.is_none_or(|query| found_by_filter(ctx, view, query)))
         .partition(|view| matches!(view.pin, crate::model::Pin::Pinned(_)));
     html! {
         @if all.is_empty() {
             (nothing_here(ctx, "No dormant sessions."))
         } @else {
             (filter_box(SESSION_FILTER))
-            @if !pinned.is_empty() {
-                h2 { "Pinned (" (pinned.len()) ")" }
-                @for view in &pinned { (session_row(ctx, view)) }
-                h2 { "Others (" (rest.len()) ")" }
-            }
-            @if rest.len() > DORMANT_SHOWN_MAX {
-                p.muted {
-                    "Showing the newest " (DORMANT_SHOWN_MAX) " of " (rest.len())
-                    " dormant sessions."
+            div #filtered {
+                @if !pinned.is_empty() {
+                    h2 { "Pinned (" (pinned.len()) ")" }
+                    @for view in &pinned { (session_row(ctx, view)) }
+                    h2 { "Others (" (rest.len()) ")" }
                 }
+                @if pinned.is_empty() && rest.is_empty() {
+                    p.empty { "No dormant session matches the filter." }
+                }
+                @if rest.len() > DORMANT_SHOWN_MAX {
+                    p.muted {
+                        "Showing the newest " (DORMANT_SHOWN_MAX) " of " (rest.len())
+                        @if filter.is_some() { " that match; type more to narrow them." }
+                        @else { " dormant sessions; the filter looks through all of them." }
+                    }
+                }
+                @for view in rest.iter().take(DORMANT_SHOWN_MAX) { (session_row(ctx, view)) }
             }
-            @for view in rest.iter().take(DORMANT_SHOWN_MAX) { (session_row(ctx, view)) }
         }
     }
 }
@@ -255,7 +266,7 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Html, NotFound> {
         .model
         .session(id)
         .ok_or_else(|| NotFound::Session(id.clone()))?;
-    let name = session_name(ctx, &view.titles, id);
+    let name = session_name(ctx.model, &view.titles, id);
     // The card draws the turn the session waits on, the one a reply answers; the list below
     // holds the turn ends before it.
     let on_card = waiting_turn(view);
@@ -296,7 +307,7 @@ pub(super) fn session(ctx: &Ctx<'_>, id: &SessionId) -> Result<Html, NotFound> {
 pub(super) fn health(ctx: &Ctx<'_>) -> Html {
     let health = &ctx.model.health;
     html! {
-        p.muted { "Model built " (clock(ctx.zone, ctx.built)) " (" (ago(ctx.built, ctx.now)) ")." }
+        p.muted { "Model built " (read_at(ctx, ctx.built)) "." }
         table {
             tr { th { "Source" } th { "State" } th { "When" } th { "Detail" } }
             (source_row(ctx, "listing (claude agents)", &health.listing, ""))
@@ -331,7 +342,7 @@ pub(super) fn health(ctx: &Ctx<'_>) -> Html {
             }
             (source_row(ctx, "card gists (claude haiku)", &health.gists, "written while a page was viewed in the last hour"))
             (source_row(ctx, "plan usage (curl)", ctx.model.usage.state(), "read once a minute while a page was viewed in the last hour, slower after a refusal as too frequent"))
-            (source_row(ctx, "coordination ledger", &ctx.model.coordination.state, "written by the sessions' conn claim, wait and rollout"))
+            (source_row(ctx, "coordination ledger", &ctx.model.coordination.state, "written by the sessions' conn commands and your Done and Snooze"))
             @if let Some(linked) = &health.work_items_linked {
                 (source_row(ctx, "Jira work items with a blocking link (acli)", linked, "asked every ten minutes while a page was viewed in the last hour"))
             }
@@ -374,7 +385,7 @@ fn source_row(ctx: &Ctx<'_>, name: &str, state: &SourceState, extra: &str) -> Ht
             td { (name) }
             td class=[bad.then_some("bad")] { (word) }
             td.when {
-                @if let Some(at) = when { (clock(ctx.zone, at)) " (" (ago(at, ctx.now)) ")" }
+                @if let Some(at) = when { (read_at(ctx, at)) }
             }
             td { (redact(&detail)) }
         }
@@ -388,7 +399,7 @@ fn tail_faults_row(ctx: &Ctx<'_>, faults: &FollowFaults) -> Html {
             td { "transcript tails not followed" }
             td class=[(faults.transcripts > 0).then_some("bad")] { (faults.transcripts) }
             td {
-                @if let Some(fault) = &faults.latest { (clock(ctx.zone, fault.at)) " (" (ago(fault.at, ctx.now)) ")" }
+                @if let Some(fault) = &faults.latest { (read_at(ctx, fault.at)) }
             }
             td { @if let Some(fault) = &faults.latest { (redact(&fault.reason)) } }
         }
@@ -455,7 +466,7 @@ fn notifications_row(ctx: &Ctx<'_>, state: &Notifications) -> Html {
         tr {
             td { "desktop notification" }
             td class=[bad.then_some("bad")] { (word) }
-            td { @if let Some(at) = when { (clock(ctx.zone, at)) " (" (ago(at, ctx.now)) ")" } }
+            td { @if let Some(at) = when { (read_at(ctx, at)) } }
             td { (redact(&detail)) }
         }
     }

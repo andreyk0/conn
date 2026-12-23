@@ -268,7 +268,7 @@ fn hits_in(model: &Model, view: &SessionView, query: &Query) -> Vec<Hit> {
     let mut push = |field: Matched, snippet: Option<Snippet>| {
         hits.extend(snippet.map(|snippet| Hit { field, snippet }));
     };
-    for title in [&view.titles.given, &view.titles.ai] {
+    for title in [&view.titles.given, &view.titles.headline, &view.titles.ai] {
         push(
             Matched::Title,
             title.as_ref().and_then(|title| in_text(title, query)),
@@ -529,6 +529,9 @@ mod tests {
             vec![],
         );
         hold_prompts(&mut model, 4, &["please look at the tokenizer"]);
+        if let Some(view) = model.sessions.first_mut() {
+            view.titles.headline = Some(Redacted::of("Unicode escapes"));
+        }
 
         let one = |text: &str| -> (Vec<SessionId>, Vec<Matched>) {
             let results = search(&model, &query(text));
@@ -536,6 +539,7 @@ mod tests {
             (sessions_found(&results), fields)
         };
         assert_eq!(one("PARSER"), (vec![id(1)], vec![Matched::Title]));
+        assert_eq!(one("escapes"), (vec![id(1)], vec![Matched::Title]));
         assert_eq!(one("proj-2"), (vec![id(2)], vec![Matched::Cwd]));
         assert_eq!(one("abc-12"), (vec![id(3)], vec![Matched::Link(jira(12))]));
         assert_eq!(one("tokenizer"), (vec![id(4)], vec![Matched::Prompt]));

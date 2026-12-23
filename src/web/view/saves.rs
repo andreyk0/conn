@@ -7,7 +7,9 @@ use super::Ctx;
 use super::NotFound;
 use super::card::post_button;
 use super::fmt::{ago, clock, local_link, redact};
+use crate::model::naming::NAME_CHARS_MAX;
 use crate::saves::{Resume, Save, SaveId, SaveKind, SavedSession};
+use crate::util::redact::first_line;
 use crate::web::route::{Page, PostRoute};
 
 /// "Save now", the automatic save, then the kept saves, newest first, each with its delete.
@@ -97,7 +99,10 @@ fn is_running(ctx: &Ctx<'_>, session: &SavedSession) -> bool {
 }
 
 fn saved_session(ctx: &Ctx<'_>, session: &SavedSession) -> Html {
-    let title = redact(session.title.as_deref().unwrap_or("(no title)"));
+    let title = first_line(
+        &redact(session.title.as_deref().unwrap_or("(no title)")),
+        NAME_CHARS_MAX,
+    );
     let known = ctx.model.session(&session.id).is_some();
     let running = is_running(ctx, session);
     html! {

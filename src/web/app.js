@@ -213,11 +213,15 @@
   // has new tokens: the stream is refused until the browser is signed in to the new launch
   // (see `listen`).
   if ('reload' in document.body.dataset) {
-    let changed = false;
+    const address = () => location.pathname + location.search;
+    // The latest build's fingerprint of this page, and the address it was asked for: the
+    // filter changes the address, and what is shown with it, without a reload.
+    let latest = null;
     const reloadIfChanged = () => {
+      const shown = document.body.dataset.fingerprint;
+      const changed = latest && shown && latest.asked === address() && latest.fingerprint !== shown;
       if (changed && reading() === null) location.reload();
     };
-    const page = encodeURIComponent(location.pathname + location.search);
     // 'idle', 'asking', or 'queued': a build announced while the page is still asking about the
     // last one is asked about once the answer is in.
     let ask = 'idle';
@@ -227,15 +231,13 @@
         return;
       }
       ask = 'asking';
+      const asked = address();
       try {
-        const reply = await fetch('/fingerprint?page=' + page);
+        const reply = await fetch('/fingerprint?page=' + encodeURIComponent(asked));
         if (!reply.ok) return;
         const model = await reply.json();
         if (dot && typeof model.built === 'number') dot.dataset.generatedAt = String(model.built);
-        const shown = document.body.dataset.fingerprint;
-        if (typeof model.fingerprint === 'string' && shown && model.fingerprint !== shown) {
-          changed = true;
-        }
+        if (typeof model.fingerprint === 'string') latest = { asked, fingerprint: model.fingerprint };
         showAge();
         reloadIfChanged();
       } catch (error) {
@@ -421,9 +423,10 @@
     }, 1500);
   });
 
-  // Which questions on a session's page the person opened or closed, kept per tab: the page
-  // reloads on every change it shows, and draws them all closed.
-  const TOGGLED_KEY = 'conn.answers.toggled';
+  // Which foldable parts with an id (a question on a session's page, a card's merged pull
+  // requests) the person opened or closed, kept per tab: the page reloads on every change it
+  // shows, and draws them all closed.
+  const TOGGLED_KEY = 'conn.toggled';
   const toggled = () => {
     try {
       return JSON.parse(sessionStorage.getItem(TOGGLED_KEY) ?? '{}');
@@ -432,16 +435,16 @@
     }
   };
   for (const [id, open] of Object.entries(toggled())) {
-    const answer = document.getElementById(id);
-    if (answer instanceof HTMLDetailsElement) answer.open = open;
+    const part = document.getElementById(id);
+    if (part instanceof HTMLDetailsElement) part.open = open;
   }
   document.addEventListener('click', (event) => {
-    const summary = event.target instanceof Element ? event.target.closest('.answer > summary') : null;
+    const summary = event.target instanceof Element ? event.target.closest('details[id] > summary') : null;
     if (!summary) return;
-    const answer = summary.parentElement;
+    const part = summary.parentElement;
     try {
       // The click has not changed it yet.
-      sessionStorage.setItem(TOGGLED_KEY, JSON.stringify({ ...toggled(), [answer.id]: !answer.open }));
+      sessionStorage.setItem(TOGGLED_KEY, JSON.stringify({ ...toggled(), [part.id]: !part.open }));
     } catch (error) {
       // No storage: it holds until the next reload.
     }
@@ -1088,8 +1091,45 @@
   // The filter hides the rows whose text lacks what is typed, and each `data-filter-scope`
   // (a table, a section) none of whose rows is left. It is kept in the URL's `filter`
   // parameter, so the page's own reloads keep it, and is applied again on load.
+  //
+  // A page that draws only a part of its list marks that part `#filtered`: the server filters
+  // the whole list, so the page is asked for with the new filter and its part taken from the
+  // answer, once the typing pauses.
   const filter = document.getElementById('filter');
+  const FILTER_PAUSE_MS = 150;
   if (filter) {
+    let pause;
+    let failed = false;
+    // Everything around the list that a build can change comes with it, since the fingerprint
+    // taken covers the whole page: the header and the tab's icon. The dot and "hold" stay the
+    // page's own elements, which the script holds and the person may have ticked.
+    const takeFrame = (drawn) => {
+      const bar = drawn.querySelector('.bar');
+      dot.dataset.generatedAt = bar.querySelector('#freshness').dataset.generatedAt;
+      bar.querySelector('#freshness').replaceWith(dot);
+      bar.querySelector('#hold').replaceWith(hold);
+      document.querySelector('.bar').replaceWith(bar);
+      document.querySelector('link[rel="icon"]').href = drawn.querySelector('link[rel="icon"]').href;
+    };
+    const askServer = async () => {
+      const asked = location.href;
+      try {
+        const reply = await fetch(asked);
+        const drawn = new DOMParser().parseFromString(await reply.text(), 'text/html');
+        const found = drawn.getElementById('filtered');
+        // Typed on meanwhile: the next answer is the one to show.
+        if (asked !== location.href) return;
+        if (!reply.ok || !found) throw new Error(reply.status + ' ' + reply.statusText);
+        document.getElementById('filtered').replaceWith(found);
+        takeFrame(drawn);
+        document.body.dataset.fingerprint = drawn.body.dataset.fingerprint;
+        if (failed) flashBox.hidden = true;
+        failed = false;
+      } catch (error) {
+        failed = true;
+        flash('Only the rows on this page are filtered; asking for the rest failed: ' + error.message, true);
+      }
+    };
     const apply = () => {
       const needle = filter.value.trim().toLowerCase();
       for (const row of document.querySelectorAll('[data-filter]')) {
@@ -1107,6 +1147,10 @@
       if (filter.value.trim() === '') url.searchParams.delete('filter');
       else url.searchParams.set('filter', filter.value);
       history.replaceState(null, '', url);
+      if (document.getElementById('filtered')) {
+        clearTimeout(pause);
+        pause = setTimeout(askServer, FILTER_PAUSE_MS);
+      }
     });
   }
 

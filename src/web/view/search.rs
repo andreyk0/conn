@@ -6,9 +6,10 @@
 use maud::{Html, html};
 
 use super::Ctx;
-use super::card::{cwd_text, session_name};
+use super::card::cwd_text;
 use super::fmt::{ago, badge, redact, since_of};
-use super::reach::reach;
+use super::reach::{Caveats, reach};
+use crate::model::naming::session_name;
 use crate::model::{
     Found, Hit, LAST_TURN_ENDS, Matched, QUERY_CHARS_MAX, Query, Results, Snippet, search,
 };
@@ -54,7 +55,7 @@ fn result(ctx: &Ctx<'_>, found: &Found) -> Html {
     html! {
         article.card id=(id.as_str()) {
             div.card-head {
-                h2 { (session_name(ctx, &view.titles, id).link(id)) }
+                h2 { (session_name(ctx.model, &view.titles, id).link(id)) }
                 (badge(activity, since_of(activity, view.pending.as_ref()), ctx.now))
                 @if let Some(at) = view.last_activity { span.muted { "last activity " (ago(at, ctx.now)) } }
             }
@@ -63,7 +64,7 @@ fn result(ctx: &Ctx<'_>, found: &Found) -> Html {
             ul.hits {
                 @for hit in found.hits() { li { (hit_line(hit)) } }
             }
-            (reach(view))
+            (reach(view, Caveats::All))
         }
     }
 }

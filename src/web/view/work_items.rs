@@ -10,10 +10,11 @@
 use maud::{Html, html};
 
 use super::Ctx;
-use super::card::{post_button, session_name};
-use super::fmt::{ago, badge, clock, external_link, redact, since_of};
+use super::card::post_button;
+use super::fmt::{ago, badge, external_link, read_at, redact, since_of};
 use crate::jira::WorkItemKey;
 use crate::ledger::Subject;
+use crate::model::naming::session_name;
 use crate::model::{
     Children, Entry, EpicRef, Head, RowKind, Teaser, WorkItemRow, WorkItemsFailure, WorkItemsFault,
     WorkItemsView,
@@ -57,11 +58,11 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Html {
 }
 
 /// How old the list is, and the button that asks for a new one.
-fn header(ctx: &Ctx<'_>, read_at: Option<Instant>) -> Html {
+fn header(ctx: &Ctx<'_>, last_read: Option<Instant>) -> Html {
     html! {
         div.actions {
-            @if let Some(at) = read_at {
-                span.muted { "Read " (ago(at, ctx.now)) " (" (clock(ctx.zone, at)) ")" }
+            @if let Some(at) = last_read {
+                span.muted { "Read " (read_at(ctx, at)) }
             } @else {
                 span.muted { "Not read yet" }
             }
@@ -78,8 +79,7 @@ fn failure_line(ctx: &Ctx<'_>, failure: &WorkItemsFailure) -> Html {
                     "acli is not logged in: " (hint) " once"
                 }
                 WorkItemsFault::Failed { reason } => {
-                    "Reading the work items failed " (ago(failure.at, ctx.now))
-                    " (" (clock(ctx.zone, failure.at)) "): " (reason)
+                    "Reading the work items failed " (read_at(ctx, failure.at)) ": " (reason)
                 }
             }
         }
@@ -263,7 +263,7 @@ fn session_chip(ctx: &Ctx<'_>, id: &SessionId) -> Html {
     let activity = &view.session.activity;
     html! {
         span.chip {
-            (session_name(ctx, &view.titles, id).link(id))
+            (session_name(ctx.model, &view.titles, id).link(id))
             " "
             (badge(activity, since_of(activity, view.pending.as_ref()), ctx.now))
             @if view.pending.is_some() { " " span.tag { "pending" } }

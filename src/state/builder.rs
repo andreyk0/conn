@@ -28,6 +28,7 @@ use crate::model::{
     ScanProgress, Scanned, Seen, SessionView, SourceState, Standing, Titles, WaitStanding, Waiting,
     WorkItemsView, review_log, reviews_state, work_items_state,
 };
+use crate::names;
 use crate::pending::{
     Alive, Classified, Evidence, Listed, Listing, ListingOpinion, ProcessFacts, RegistryOpinion,
     TranscriptOnDisk, classify, join_alive,
@@ -93,7 +94,7 @@ pub struct Inputs<'a> {
     /// The latest run that looked for a question.
     pub answer_capture: &'a SourceState,
     /// The names the human gave sessions, as last read.
-    pub names: &'a Source<crate::names::Loaded>,
+    pub names: &'a Source<names::Loaded>,
     pub links: LinkEnv<'a>,
 }
 
@@ -608,7 +609,7 @@ impl<'a> Facts<'a> {
         };
         let events = inputs.event_log.sessions.get(id);
         let stop = events.and_then(|e| e.last_stop.as_ref());
-        let process = process_facts(listed, registered);
+        let process = process_facts(id, listed, registered);
         let cwd = working_directory(&alive, &process, summary);
         if matches!(transcript, Transcript::Absent)
             && cwd.as_deref().is_none_or(|cwd| cwd.as_os_str().is_empty())
@@ -780,11 +781,20 @@ fn build_session(
     // says the person set. A `/rename` typed after the latest naming joins the store at the
     // session's next prompt.
     let given = match inputs.names.value().and_then(|names| names.latest(id)) {
-        Some(naming) => naming.name.as_ref().map(crate::names::GivenName::as_str),
+        Some(naming) => naming.name.as_ref().map(names::GivenName::as_str),
         None => session.name.as_deref(),
     };
+    let gist = inputs
+        .gists
+        .get(id)
+        .and_then(gist::Entry::written)
+        .map(|written| written.gist.text.clone());
     let titles = Titles {
         given: given.map(Redacted::of),
+        headline: gist
+            .as_ref()
+            .and_then(|gist| gist::headline(gist.as_str()))
+            .map(Redacted::of),
         ai: session.ai_title.as_deref().map(Redacted::of),
     };
     let entry = classified.card.as_ref().map(|card| {
@@ -820,11 +830,7 @@ fn build_session(
             last_activity: last_activity(facts.summary, facts.events),
             started_at: facts.process.started_at,
             pin: pin_state(inputs.seen.value(), id),
-            gist: inputs
-                .gists
-                .get(id)
-                .and_then(gist::Entry::written)
-                .map(|written| written.gist.text.clone()),
+            gist,
             resume: facts.resume,
             last_turn_ends: facts.ends,
             answers: answered_questions(inputs, id, &derived.prompts),
@@ -1077,6 +1083,7 @@ struct ProcessInfo {
 }
 
 fn process_facts(
+    id: &SessionId,
     listed: Option<&ListedSession>,
     registered: Option<&RegisteredEntry>,
 ) -> ProcessInfo {
@@ -1089,7 +1096,7 @@ fn process_facts(
         started_at: common
             .map(|c| c.started_at)
             .or_else(|| entry.and_then(|e| e.started_at)),
-        name: given_name(common.and_then(|c| c.name.as_deref()), entry),
+        name: given_name(id, common.and_then(|c| c.name.as_deref()), entry),
     }
 }
 
@@ -1097,10 +1104,15 @@ fn process_facts(
 /// registry's, kept when the registry says the person set it, or says nothing about the name
 /// shown (a background job's, which only the listing carries). A name a hook set, or one
 /// Claude Code derived from the directory, is not a title: the hook's repeats the gist and the
-/// derived one says nothing.
-fn given_name(listed: Option<&str>, entry: Option<&RegistryEntry>) -> Option<String> {
+/// derived one says nothing. Nor is the title conn's hook set, which a resumed session's
+/// registry entry carries as if the person had set it (see [`names::typed`]).
+fn given_name(
+    id: &SessionId,
+    listed: Option<&str>,
+    entry: Option<&RegistryEntry>,
+) -> Option<String> {
     let registered = entry.and_then(|e| e.name.as_deref());
-    let name = listed.or(registered)?;
+    let name = names::typed(id, listed.or(registered)?)?;
     let source = entry
         .filter(|_| registered == Some(name))
         .and_then(|e| e.name_source.as_ref());
@@ -2703,6 +2715,33 @@ mod tests {
         assert_eq!(held, ["fix ABC-123 using [redacted]"]);
     }
 
+    /// The headline of a session's latest gist is one of its titles, and none is without a gist.
+    /// Mutation: take the whole gist (red); leave the headline out (red).
+    #[test]
+    fn a_gist_titles_its_session_by_its_headline() {
+        let mut world = World::new().live(1, Some(ProcessStatus::Waiting));
+        let headline = |world: &World| {
+            world
+                .model()
+                .session(&sid(1))
+                .and_then(|view| view.titles.headline.clone())
+                .map(|headline| headline.as_str().to_owned())
+        };
+        assert_eq!(headline(&world), None);
+        let model = world.model();
+        let input = gist::Input::of(model.cards.first().unwrap(), &[], None);
+        let written = gist::Gist {
+            text: Redacted::of("Prod search index rebuild: watching errors"),
+            ask: gist::Ask::Nothing,
+            later: None,
+        };
+        world.gists.record(&input, Ok(written), at(NOW));
+        assert_eq!(
+            headline(&world).as_deref(),
+            Some("Prod search index rebuild")
+        );
+    }
+
     /// A session's latest naming in the names store titles it over the registry's name, and a
     /// naming that takes the name away leaves it with none, whatever the registry still says.
     /// Mutation, each ran red: put the registry's name first; fall back to the registry's name
@@ -2754,6 +2793,7 @@ mod tests {
     /// source; take the registry's source for a listing name it does not share.
     #[test]
     fn only_a_name_the_person_gave_is_a_title() {
+        let id = SessionId::parse("0a1b2c3d-0000-4000-8000-000000000002").unwrap();
         let entry = |name: &str, source: NameSource| {
             let mut entry = registered(1, Liveness::Live).entry;
             entry.name = Some(name.to_owned());
@@ -2765,26 +2805,29 @@ mod tests {
         let derived = entry("proj-1f", NameSource::Derived);
         let other = entry("whatever", NameSource::Other("auto".to_owned()));
         assert_eq!(
-            given_name(Some("Parser rework"), Some(&user)).as_deref(),
+            given_name(&id, Some("Parser rework"), Some(&user)).as_deref(),
             Some("Parser rework")
         );
         assert_eq!(
-            given_name(None, Some(&user)).as_deref(),
+            given_name(&id, None, Some(&user)).as_deref(),
             Some("Parser rework")
         );
         assert_eq!(
-            given_name(Some("batch 2 done · 0a1b2c3d"), Some(&hook)),
+            given_name(&id, Some("batch 2 done · 0a1b2c3d"), Some(&hook)),
             None
         );
-        assert_eq!(given_name(None, Some(&derived)), None);
-        assert_eq!(given_name(None, Some(&other)), None);
+        assert_eq!(given_name(&id, None, Some(&derived)), None);
+        assert_eq!(given_name(&id, None, Some(&other)), None);
         assert_eq!(
-            given_name(Some("Scale up the rollout"), None).as_deref(),
+            given_name(&id, Some("Scale up the rollout"), None).as_deref(),
             Some("Scale up the rollout")
         );
         assert_eq!(
-            given_name(Some("Renamed since"), Some(&derived)).as_deref(),
+            given_name(&id, Some("Renamed since"), Some(&derived)).as_deref(),
             Some("Renamed since")
         );
+        let resumed = entry("batch 2 done · 0a1b2c3d", NameSource::User);
+        assert_eq!(given_name(&id, None, Some(&resumed)), None);
+        assert_eq!(given_name(&id, Some("batch 2 done · 0a1b2c3d"), None), None);
     }
 }

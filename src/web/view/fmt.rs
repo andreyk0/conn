@@ -104,6 +104,15 @@ pub(super) fn clock(zone: &TimeZone, at: Instant) -> String {
         .to_string()
 }
 
+/// When something was last read or built, for a page that reports on the reading itself: the
+/// age and the clock. The time only says how fresh a row is, so it is held still with the
+/// page's other ages: under [`super::Clock::Held`] `now` is the epoch, which no reading
+/// predates, and every build would otherwise count as a change to the page.
+pub(super) fn read_at(ctx: &Ctx<'_>, at: Instant) -> Html {
+    let at = at.min(ctx.now);
+    html! { (ago(at, ctx.now)) " (" (clock(ctx.zone, at)) ")" }
+}
+
 // --- activity ---
 
 /// What a session is doing, as the page groups and colours it.
@@ -250,23 +259,6 @@ pub(super) fn trigger_phrase(trigger: &TurnTrigger) -> Html {
 
 /// How many characters a body has before it is cut on a card the person is not on.
 pub(super) const BODY_CHARS_MAX: usize = 1200;
-
-/// The first non-blank line of the text, cut to `max` characters. A line of redacted text is
-/// redacted; the result is passed through [`redact`] again because the cut yields a new string.
-pub(super) fn first_line(text: &Redacted<String>, max: usize) -> Redacted<String> {
-    let line = text
-        .as_str()
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default();
-    if line.chars().count() > max {
-        let cut: String = line.chars().take(max).collect();
-        redact(&format!("{cut}…"))
-    } else {
-        redact(line)
-    }
-}
 
 /// `body` in a clip when `text` is longer than [`BODY_CHARS_MAX`]: cut short on every card but
 /// the active one, the card last clicked, which shows it whole. The whole body is in the page

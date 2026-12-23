@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::naming::session_name;
 use crate::model::{Model, ScanProgress, SessionView, SourceState};
 use crate::types::{ActivityKind, Instant, SessionId};
 use auto::Observation;
@@ -45,7 +46,7 @@ pub fn observation(model: &Model) -> Option<Observation> {
             .sessions
             .iter()
             .filter(|view| kind(view).is_live())
-            .map(SavedSession::of)
+            .map(|view| SavedSession::of(model, view))
             .collect(),
         unknown: model
             .sessions
@@ -66,7 +67,8 @@ pub fn most_recent_first(mut sessions: Vec<SavedSession>) -> Vec<SavedSession> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedSession {
     pub id: SessionId,
-    /// The session's title as the pages showed it, redacted.
+    /// The session's name on one line, as the pages' links showed it, redacted; absent from a
+    /// save made when it had no title.
     pub title: Option<String>,
     /// The latest gist of the session, redacted.
     pub gist: Option<String>,
@@ -76,14 +78,12 @@ pub struct SavedSession {
 }
 
 impl SavedSession {
-    /// The session as `view` shows it now.
-    pub fn of(view: &SessionView) -> Self {
+    /// The session as `view`, one of `model`'s, shows it now.
+    pub fn of(model: &Model, view: &SessionView) -> Self {
+        let name = session_name(model, &view.titles, &view.session.id);
         Self {
             id: view.session.id.clone(),
-            title: view
-                .titles
-                .preferred()
-                .map(|title| title.as_str().to_owned()),
+            title: Some(name.label().as_str().to_owned()),
             gist: view.gist.as_ref().map(|gist| gist.as_str().to_owned()),
             cwd: view.session.cwd.clone(),
             last_activity: view.last_activity,
@@ -99,8 +99,9 @@ impl SavedSession {
         }
     }
 
-    /// Whether the two say the same about resuming the session: the activity time and the
-    /// gist move on their own and are not worth a write.
+    /// Whether the two say the same about which session to resume and how: the activity time
+    /// and the gist move on their own and are not worth a write. The name is, though a gist's
+    /// headline can change it: it is what the person looks for after a crash.
     fn resumes_as(&self, other: &Self) -> bool {
         self.id == other.id
             && self.title == other.title

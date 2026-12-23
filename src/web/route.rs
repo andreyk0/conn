@@ -20,7 +20,8 @@ pub enum Page {
     /// What is due and who should act on it.
     FollowUps,
     Sessions,
-    Dormant,
+    /// The sessions no process runs; with a filter, those it finds.
+    Dormant(Option<Query>),
     /// The active sessions and what ties them, as a dependency graph; beneath it where the
     /// work collided, then the ledger: who owns which ticket, rollout and topic, the rollouts,
     /// and what sessions wait on.
@@ -75,12 +76,14 @@ pub enum PostRoute {
     DeleteSave,
     RequestGrant,
     RefreshPam,
+    /// Ends a session's reminder, or puts it off.
+    AnswerReminder,
     /// Asks the desktop to open a local HTML file in the browser.
     OpenFile,
 }
 
 impl PostRoute {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Seen,
         Self::Pin,
         Self::Unpin,
@@ -96,6 +99,7 @@ impl PostRoute {
         Self::DeleteSave,
         Self::RequestGrant,
         Self::RefreshPam,
+        Self::AnswerReminder,
         Self::OpenFile,
     ];
 
@@ -116,6 +120,7 @@ impl PostRoute {
             Self::DeleteSave => "/delete-save",
             Self::RequestGrant => "/pam/request",
             Self::RefreshPam => "/pam/refresh",
+            Self::AnswerReminder => "/reminders/answer",
             Self::OpenFile => "/open-file",
         }
     }
@@ -203,13 +208,13 @@ impl Route {
             "/" => page(Page::Inbox),
             "/followups" => page(Page::FollowUps),
             "/sessions" => page(Page::Sessions),
-            "/dormant" => page(Page::Dormant),
+            "/dormant" => page(Page::Dormant(query_param(query, "filter")?)),
             "/map" => page(Page::Map),
             "/health" => page(Page::Health),
             "/work-items" => page(Page::WorkItems),
             "/approvals" => page(Page::ReviewLog),
             "/pam" => page(Page::Pam),
-            "/search" => page(Page::Search(search_query(query)?)),
+            "/search" => page(Page::Search(query_param(query, "q")?)),
             STYLE_PATH => Ok(Self::Asset(Asset::Style)),
             SCRIPT_PATH => Ok(Self::Asset(Asset::Script)),
             ICON_PATH => Ok(Self::Asset(Asset::Icon(TabIcon::Calm))),
@@ -241,16 +246,13 @@ impl Route {
     }
 }
 
-/// The `q` of a search request: absent or blank is no query, one over the bound is refused
-/// naming the field. The first `q` wins.
-fn search_query(query: Option<&str>) -> Result<Option<Query>, RouteError> {
-    let bad = |problem: String| RouteError::BadParameter {
-        field: "q",
-        problem,
-    };
+/// What a person typed to find sessions, in the parameter `field`: absent or blank is no query,
+/// one over the bound is refused naming the field. The first of the name wins.
+fn query_param(query: Option<&str>, field: &'static str) -> Result<Option<Query>, RouteError> {
+    let bad = |problem: String| RouteError::BadParameter { field, problem };
     let pairs: Vec<(String, String)> =
         serde_urlencoded::from_str(query.unwrap_or_default()).map_err(|e| bad(e.to_string()))?;
-    let Some((_, text)) = pairs.into_iter().find(|(name, _)| name == "q") else {
+    let Some((_, text)) = pairs.into_iter().find(|(name, _)| name == field) else {
         return Ok(None);
     };
     match Query::parse(&text) {
@@ -311,7 +313,12 @@ impl fmt::Display for Page {
             Self::Inbox => f.write_str("/"),
             Self::FollowUps => f.write_str("/followups"),
             Self::Sessions => f.write_str("/sessions"),
-            Self::Dormant => f.write_str("/dormant"),
+            Self::Dormant(None) => f.write_str("/dormant"),
+            Self::Dormant(Some(query)) => write!(
+                f,
+                "/dormant?filter={}",
+                utf8_percent_encode(query.as_str(), NON_ALPHANUMERIC)
+            ),
             Self::Map => f.write_str("/map"),
             Self::Health => f.write_str("/health"),
             Self::WorkItems => f.write_str("/work-items"),
@@ -367,7 +374,7 @@ mod tests {
     fn every_path_resolves_to_its_route() {
         assert_eq!(get("/"), Ok(Route::Page(Page::Inbox)));
         assert_eq!(get("/sessions"), Ok(Route::Page(Page::Sessions)));
-        assert_eq!(get("/dormant"), Ok(Route::Page(Page::Dormant)));
+        assert_eq!(get("/dormant"), Ok(Route::Page(Page::Dormant(None))));
         assert_eq!(get("/map"), Ok(Route::Page(Page::Map)));
         assert_eq!(get("/health"), Ok(Route::Page(Page::Health)));
         assert_eq!(get("/work-items"), Ok(Route::Page(Page::WorkItems)));
@@ -397,6 +404,7 @@ mod tests {
             ("/work-items/refresh", PostRoute::RefreshWorkItems),
             ("/pam/request", PostRoute::RequestGrant),
             ("/pam/refresh", PostRoute::RefreshPam),
+            ("/reminders/answer", PostRoute::AnswerReminder),
             ("/open-file", PostRoute::OpenFile),
         ];
         for (path, expected) in posts {
@@ -508,7 +516,8 @@ mod tests {
             Page::Inbox,
             Page::FollowUps,
             Page::Sessions,
-            Page::Dormant,
+            Page::Dormant(None),
+            Page::Dormant(Some(query("a&b #c é"))),
             Page::Map,
             Page::Health,
             Page::WorkItems,

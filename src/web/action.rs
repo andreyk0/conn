@@ -6,7 +6,8 @@
 //! request's state or the Jira work items again, raising a terminal window the compositor
 //! already shows, approving a review request, dismissing one or undoing that (the review
 //! journal), making or deleting a saved set of sessions, asking PAM for a grant, asking for the
-//! PAM inventory to be read again, and asking the desktop to open a local HTML file in the
+//! PAM inventory to be read again, ending a reminder a session set or putting it off (the
+//! ledger), and asking the desktop to open a local HTML file in the
 //! browser. Every other module of the site only reads the model.
 //!
 //! A request body is parsed once, at the boundary, into an [`Action`]; [`perform`] is the one
@@ -15,10 +16,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use jiff::SignedDuration;
 use serde_json::{Value, json};
 
 use super::route::PostRoute;
 use crate::gh::{PullRequestRef, PullRequestRefError};
+use crate::ledger::command::Refusal;
+use crate::ledger::store::UpdateError;
+use crate::ledger::{ReminderAnswer, ReminderId};
 use crate::links::Extractor;
 use crate::model::Model;
 use crate::names::{GivenName, NamesError};
@@ -157,12 +162,73 @@ pub enum Action {
     },
     /// Read the PAM inventory again now.
     RefreshPam,
+    /// End a reminder a session set, or put it off.
+    AnswerReminder {
+        id: ReminderId,
+        answer: AskedAnswer,
+    },
     /// Ask the desktop to open a local HTML file, which a page cannot link to as `file://`.
     /// Parsed as an `.html` path under the roots as written; the resolved file is checked
     /// when it is opened.
     OpenFile {
         file: LocalFile,
     },
+}
+
+/// What the human asks for a reminder. A snooze counts from the moment the request is carried
+/// out, not from when the page was drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedAnswer {
+    Done,
+    Snooze(Snooze),
+}
+
+/// For how long a reminder is put off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Snooze {
+    Hour,
+    Day,
+    Week,
+}
+
+impl Snooze {
+    pub const ALL: [Self; 3] = [Self::Hour, Self::Day, Self::Week];
+
+    const fn length(self) -> SignedDuration {
+        match self {
+            Self::Hour => SignedDuration::from_hours(1),
+            Self::Day => SignedDuration::from_hours(24),
+            Self::Week => SignedDuration::from_hours(7 * 24),
+        }
+    }
+}
+
+impl AskedAnswer {
+    /// How a form writes it.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Snooze(Snooze::Hour) => "hour",
+            Self::Snooze(Snooze::Day) => "day",
+            Self::Snooze(Snooze::Week) => "week",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        std::iter::once(Self::Done)
+            .chain(Snooze::ALL.into_iter().map(Self::Snooze))
+            .find(|answer| answer.word() == word)
+    }
+
+    /// The answer as the ledger keeps it, given at `now`.
+    fn at(self, now: Instant) -> ReminderAnswer {
+        match self {
+            Self::Done => ReminderAnswer::Done,
+            Self::Snooze(snooze) => ReminderAnswer::SnoozedUntil(
+                now.checked_add(snooze.length()).unwrap_or(Instant::MAX),
+            ),
+        }
+    }
 }
 
 impl Action {
@@ -227,6 +293,10 @@ impl Action {
                 justification: justification_field(fields)?,
             },
             PostRoute::RefreshPam => Self::RefreshPam,
+            PostRoute::AnswerReminder => Self::AnswerReminder {
+                id: reminder_field(fields)?,
+                answer: answer_field(fields)?,
+            },
             PostRoute::OpenFile => Self::OpenFile {
                 file: html_file_field(fields, extractor)?,
             },
@@ -272,6 +342,20 @@ fn justification_field(fields: &Fields) -> Result<Option<Justified>, FieldError>
             field: "justification",
             problem: Problem::Invalid(e.to_string()),
         }
+    })
+}
+
+fn reminder_field(fields: &Fields) -> Result<ReminderId, FieldError> {
+    ReminderId::parse(fields.required("reminder")?.trim()).map_err(|e| FieldError {
+        field: "reminder",
+        problem: Problem::Invalid(e.to_string()),
+    })
+}
+
+fn answer_field(fields: &Fields) -> Result<AskedAnswer, FieldError> {
+    AskedAnswer::parse(fields.required("answer")?.trim()).ok_or_else(|| FieldError {
+        field: "answer",
+        problem: Problem::Invalid("not done, hour, day or week".to_owned()),
     })
 }
 
@@ -493,6 +577,8 @@ pub enum ActionError {
     #[error(transparent)]
     Names(#[from] NamesError),
     #[error(transparent)]
+    Reminder(#[from] UpdateError<Refusal>),
+    #[error(transparent)]
     Pam(#[from] RequestError),
     /// The file asked for may not be opened, or could not be looked at.
     #[error(transparent)]
@@ -583,6 +669,9 @@ pub async fn perform(effects: &Effects<'_>, action: Action) -> Result<Done, Acti
             )?;
         }
         Action::RefreshPam => handle.request_pam_inventory()?,
+        Action::AnswerReminder { id, answer } => {
+            handle.answer_reminder(id, answer.at(Instant::now()))?;
+        }
         Action::OpenFile { file } => open_file(effects, file).await?,
     }
     Ok(Done::Changed)

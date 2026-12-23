@@ -44,6 +44,9 @@ use crate::gh::{Cache, PullRequestRef, pr_state};
 use crate::gist::{self, Input as GistInput};
 use crate::jira::resolution::ClosedTickets;
 use crate::jira::{self, Jql};
+use crate::ledger::command::Refusal;
+use crate::ledger::store::UpdateError;
+use crate::ledger::{ReminderAnswer, ReminderId};
 use crate::links::{Extractor, LinksError};
 use crate::model::{Model, ScanProgress, SourceState};
 use crate::pam::gcloud::Justified;
@@ -322,6 +325,34 @@ impl Shared {
         );
     }
 
+    /// Reads the coordination ledger again; the sessions append to it themselves. A failed
+    /// read keeps nothing: what the pages show of the ledger is what was just read, or its
+    /// failure.
+    fn reload_ledger(&self, now: Instant) {
+        let path = self.config.paths.state_dir.join(crate::ledger::LEDGER_FILE);
+        let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = ledger.state();
+        *ledger = match crate::ledger::store::read(&path) {
+            Ok(value) => Source::Read {
+                at: now,
+                value: crate::ledger::store::Loaded {
+                    ledger: value.ledger.knowing_closed(
+                        self.closed_tickets
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .clone(),
+                    ),
+                    ..value
+                },
+            },
+            Err(error) => Source::Failed {
+                at: now,
+                reason: error.to_string(),
+            },
+        };
+        note_transition("ledger.jsonl", &before, &ledger.state());
+    }
+
     fn reload_names(&self, now: Instant) {
         reload_store(
             &self.names,
@@ -418,6 +449,25 @@ impl Handle {
             },
         )?;
         self.shared.reload_names(now);
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    /// Ends or puts off a reminder in the ledger, and rebuilds at once.
+    pub fn answer_reminder(
+        &self,
+        id: ReminderId,
+        answer: ReminderAnswer,
+    ) -> Result<(), UpdateError<Refusal>> {
+        let now = Instant::now();
+        let path = self
+            .shared
+            .config
+            .paths
+            .state_dir
+            .join(crate::ledger::LEDGER_FILE);
+        crate::ledger::command::answer_reminder(&path, id, answer, now)?;
+        self.shared.reload_ledger(now);
         self.shared.wake.notify_one();
         Ok(())
     }
@@ -1036,7 +1086,7 @@ impl Poller {
             self.read_listing(now).await;
             self.read_registry(now).await;
             self.reload_seen(now);
-            self.reload_ledger(now);
+            self.shared.reload_ledger(now);
             self.shared.reload_answers(now);
             self.reload_names(now);
         }
@@ -1246,44 +1296,6 @@ impl Poller {
             },
         };
         note_transition("seen.json", &before, &seen.state());
-    }
-
-    /// Reads the coordination ledger again; the sessions append to it themselves. A failed
-    /// read keeps nothing: what the pages show of the ledger is what was just read, or its
-    /// failure.
-    fn reload_ledger(&self, now: Instant) {
-        let path = self
-            .shared
-            .config
-            .paths
-            .state_dir
-            .join(crate::ledger::LEDGER_FILE);
-        let mut ledger = self
-            .shared
-            .ledger
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let before = ledger.state();
-        *ledger = match crate::ledger::store::read(&path) {
-            Ok(value) => Source::Read {
-                at: now,
-                value: crate::ledger::store::Loaded {
-                    ledger: value.ledger.knowing_closed(
-                        self.shared
-                            .closed_tickets
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .clone(),
-                    ),
-                    ..value
-                },
-            },
-            Err(error) => Source::Failed {
-                at: now,
-                reason: error.to_string(),
-            },
-        };
-        note_transition("ledger.jsonl", &before, &ledger.state());
     }
 
     /// Reads the session names again; the hooks append a `/rename` they find.

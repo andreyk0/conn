@@ -418,6 +418,13 @@ section.answers { margin: 12px 0; }
 .card.active .clip, .replyable.composing .clip { max-height: none; mask-image: none; }
 
 details.earlier { margin: 4px 0; color: var(--muted); }
+/* The Follow-ups page: a session's due things, each apart from the next, then the one prompt. */
+.due { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+.due h3 { margin: 4px 0; font-size: 15px; }
+.due :is(p, ul) { margin: 4px 0; }
+details.merged > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+details.merged[open] { flex-basis: 100%; }
+details.merged .chip { margin: 2px 6px 2px 0; }
 
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 4px 0; }
 .links .chip { margin: 0; }

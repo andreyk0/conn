@@ -15,7 +15,9 @@
 //! - what the links refused are counted in [`Rendered::withheld`].
 
 use maud::{Html, html};
-use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TextMergeStream};
+use pulldown_cmark::{
+    Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd, TextMergeStream,
+};
 
 use super::fmt::{external_link, file_link, redact};
 use crate::links::{Extractor, LinkContext, Segment};
@@ -51,6 +53,52 @@ pub(super) fn render(
         fold.event(event);
     }
     fold.finish()
+}
+
+/// The first line of words `source` shows, as plain text: a bold word without its stars, a link
+/// as its text, a list item or a heading without its mark. Empty when it shows none.
+pub(super) fn first_plain_line(source: &Redacted<String>) -> Redacted<String> {
+    let mut line = String::new();
+    for event in TextMergeStream::new(Parser::new_ext(source.as_str(), EXTENSIONS)) {
+        match event {
+            Event::Text(text)
+            | Event::Code(text)
+            | Event::Html(text)
+            | Event::InlineHtml(text)
+            | Event::InlineMath(text)
+            | Event::DisplayMath(text)
+            | Event::FootnoteReference(text) => line.push_str(&text),
+            // Inside a line.
+            Event::Start(
+                Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough
+                | Tag::Superscript
+                | Tag::Subscript
+                | Tag::Link { .. }
+                | Tag::Image { .. },
+            )
+            | Event::TaskListMarker(_)
+            | Event::End(
+                TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Superscript
+                | TagEnd::Subscript
+                | TagEnd::Link
+                | TagEnd::Image,
+            ) => {}
+            // The edge of a block, or the end of a line in one. A tight list item's words end
+            // where the block nested in it starts.
+            Event::Start(_) | Event::End(_) | Event::SoftBreak | Event::HardBreak | Event::Rule => {
+                if !line.trim().is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    // Decoding an entity or an escape can write a credential the source did not hold.
+    redact(&line)
 }
 
 /// The deepest heading a card shows: the card's own title is an `h2`, so the text's headings
@@ -374,6 +422,34 @@ mod tests {
         let config = config();
         let extractor = Extractor::from_config(&config).unwrap();
         render(&extractor, &config.link_targets(), &Redacted::of(source))
+    }
+
+    /// The first line of words, without the marks around them; a credential that only decoding
+    /// completes is masked.
+    /// Mutation: stop at the end of any inline mark (red, the bold row); go on past a soft
+    /// break (red, the two-line row) or into a nested block (red, the parser row). The last row needs no mutation: `Redacted` has no
+    /// constructor that skips the masking.
+    #[test]
+    fn the_first_plain_line_has_the_words_and_none_of_the_marks() {
+        for (source, expected) in [
+            (
+                "**Merged** and [live](https://example.com/x), `v2` too.",
+                "Merged and live, v2 too.",
+            ),
+            ("## Where it *stands*\n\nMore.", "Where it stands"),
+            ("First line.\nSecond line.", "First line."),
+            ("\n---\n\n- [x] done **now**\n- next", "done now"),
+            ("- Fixed the parser\n  - tests pass", "Fixed the parser"),
+            ("- a\n  > quote", "a"),
+            ("a < b && c &amp; d", "a < b && c & d"),
+            ("snake_case_name stays", "snake_case_name stays"),
+            ("", ""),
+            ("---", ""),
+            ("ghp&#95;0123456789abcdefghijklmnopqrstuvwxyz", "[redacted]"),
+        ] {
+            let line = first_plain_line(&Redacted::of(source));
+            assert_eq!(line.as_str(), expected, "{source:?}");
+        }
     }
 
     /// Every element the renderer can draw.

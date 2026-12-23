@@ -1,14 +1,14 @@
 //! What is due, and who is best placed to act on it: the Follow-ups page.
 //!
-//! Every row is a rule over facts conn already holds, never a model's reading: a comment on a
-//! work item after the user's latest one, a session's wait that is over while the session sits
-//! still, a release sessions wait on that nobody runs, a claim whose owner is gone, the work
-//! items in a status the user named as waiting for their close check, a reminder whose time has
-//! come. A row names who acts (the session that holds the context, a new session, or the user)
-//! and the prompt to hand it; the page only shows them, and the human's own paste or Enter
-//! starts anything.
+//! Everything due is found by a rule over facts conn already holds, never a model's reading: a
+//! comment on a work item after the user's latest one, a session's wait that is over while the
+//! session sits still, a release sessions wait on that nobody runs, a claim whose owner is gone,
+//! the work items in a status the user named as waiting for their close check, a reminder whose
+//! time has come. What is due of one session is one follow-up, which names who acts (the session
+//! that holds the context, a new session, or the user) and the prompt to hand it; the page only
+//! shows them, and the human's own paste or Enter starts anything.
 //!
-//! The close checks are one row, a sweep, because one session checking each item's exit
+//! The close checks are one thing due, a sweep, because one session checking each item's exit
 //! criteria in turn costs less than a session per item. An item not ready for its check stays
 //! out of it: one a running rollout ships, one a session that may be running owns, and one
 //! whose check a session put off with `conn defer` until a time not yet come. Checking those
@@ -34,7 +34,7 @@ use crate::util::redact::Redacted;
 pub enum FollowUpsView {
     Off,
     On {
-        /// The most pressing first.
+        /// The most pressing first, by the most pressing thing in each.
         due: Vec<FollowUp>,
         /// Items waiting for their close check that are not ready for it: the soonest due
         /// first, then those with no date.
@@ -123,12 +123,29 @@ pub struct CloseCheckDue {
     pub reached: Option<Deferral>,
 }
 
-/// One thing due, who should act on it, and since when it is due (when known).
+/// Everything due that one hand-over covers: the things that go to one session, running or
+/// gone, together, since it takes them in one prompt; each other thing by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FollowUp {
-    pub due: Due,
     pub handler: Handler,
+    /// The most pressing first; never empty.
+    first: DueItem,
+    rest: Vec<DueItem>,
+}
+
+/// One thing due, and since when (when known).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueItem {
+    pub due: Due,
     pub since: Option<Instant>,
+}
+
+/// One thing due and who should act on it: what a rule finds, before the things of one session
+/// are put together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    item: DueItem,
+    handler: Handler,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,9 +219,12 @@ pub enum Over {
 pub enum Handler {
     /// The session that owns the thing or whose wait it is: it holds the context.
     Session { id: SessionId, presence: Presence },
-    /// No session can pick it up: a new one, in `dir` when a session that named it worked in
-    /// one.
-    NewSession { dir: Option<PathBuf> },
+    /// No session can pick it up: a new one, in `dir`. That is the directory of `after`, the gone
+    /// session whose work it is, or else of a session that named it, when either is known.
+    NewSession {
+        dir: Option<PathBuf>,
+        after: Option<SessionId>,
+    },
     /// Only the user can: a release is started by a person or the session they ask.
     You,
 }
@@ -241,8 +261,13 @@ impl TicketReason {
     }
 }
 
-impl FollowUp {
-    pub fn tier(&self) -> Tier {
+impl DueItem {
+    /// The rows' order: the most pressing first, then the longest due, then those with no date.
+    fn rank(&self) -> (Tier, bool, Option<Instant>) {
+        (self.tier(), self.since.is_none(), self.since)
+    }
+
+    fn tier(&self) -> Tier {
         match &self.due {
             Due::Ticket { reasons, .. } => reasons
                 .iter()
@@ -297,7 +322,7 @@ pub fn build(
     };
     let closing = Closing::sort(config, listed, ledger, &views, now);
     let (reminders_due, reminders) = reminders(ledger, &views, now);
-    let mut due: Vec<FollowUp> = tickets(config, listed, ledger, &views)
+    let mut rows: Vec<Row> = tickets(config, listed, ledger, &views)
         .into_iter()
         .chain(close_checks(closing.due, &views))
         .chain(topics(ledger, &views))
@@ -305,12 +330,36 @@ pub fn build(
         .chain(releases(ledger, now))
         .chain(reminders_due)
         .collect();
-    due.sort_by_key(|follow_up| (follow_up.tier(), follow_up.since.is_none(), follow_up.since));
+    rows.sort_by_key(|row| row.item.rank());
     FollowUpsView::On {
-        due,
+        due: by_session(rows),
         not_yet: closing.not_yet,
         reminders,
     }
+}
+
+/// `rows` in their order, each session's put together at its first.
+fn by_session(rows: Vec<Row>) -> Vec<FollowUp> {
+    let mut follow_ups: Vec<FollowUp> = Vec::new();
+    for Row { item, handler } in rows {
+        let whose = handler.whose();
+        let same = follow_ups
+            .iter_mut()
+            .find(|follow_up| whose.is_some() && follow_up.handler.whose() == whose);
+        match same {
+            Some(follow_up) => {
+                // A gone session's directory may be known from one of its things only.
+                if let (Handler::NewSession { dir, .. }, Handler::NewSession { dir: known, .. }) =
+                    (&mut follow_up.handler, handler)
+                {
+                    *dir = dir.take().or(known);
+                }
+                follow_up.rest.push(item);
+            }
+            None => follow_ups.push(FollowUp::new(handler, item, Vec::new())),
+        }
+    }
+    follow_ups
 }
 
 /// Where a listed work item is, by the status the user's config names.
@@ -431,10 +480,7 @@ impl<'w> Closing<'w> {
 
 /// The one sweep over the items whose close check can be done now, in a new session in the
 /// directory of the first session that named one of them; nothing when none can.
-fn close_checks(
-    due: Vec<(CloseCheckDue, &[SessionId])>,
-    views: &[&SessionView],
-) -> Option<FollowUp> {
+fn close_checks(due: Vec<(CloseCheckDue, &[SessionId])>, views: &[&SessionView]) -> Option<Row> {
     if due.is_empty() {
         return None;
     }
@@ -443,14 +489,17 @@ fn close_checks(
         .flat_map(|(_, mentions)| mentions.iter().cloned())
         .collect();
     let items: Vec<CloseCheckDue> = due.into_iter().map(|(item, _)| item).collect();
-    Some(FollowUp {
-        since: items
-            .iter()
-            .filter_map(|item| item.reached.as_ref().map(|deferral| deferral.until))
-            .min(),
-        due: Due::CloseChecks { items },
+    Some(Row {
+        item: DueItem {
+            since: items
+                .iter()
+                .filter_map(|item| item.reached.as_ref().map(|deferral| deferral.until))
+                .min(),
+            due: Due::CloseChecks { items },
+        },
         handler: Handler::NewSession {
             dir: dir_of(views, &mentions),
+            after: None,
         },
     })
 }
@@ -461,7 +510,7 @@ fn tickets(
     sections: &[StatusSection],
     ledger: &Ledger,
     views: &[&SessionView],
-) -> Vec<FollowUp> {
+) -> Vec<Row> {
     sections
         .iter()
         .flat_map(|section| {
@@ -474,12 +523,7 @@ fn tickets(
 }
 
 /// The row's follow-up, when anything about it besides its close check is due.
-fn ticket(
-    row: &WorkItemRow,
-    stage: Stage,
-    ledger: &Ledger,
-    views: &[&SessionView],
-) -> Option<FollowUp> {
+fn ticket(row: &WorkItemRow, stage: Stage, ledger: &Ledger, views: &[&SessionView]) -> Option<Row> {
     let owner = match &row.key {
         WorkItemKey::Configured(key) => ledger
             .owner(&Subject::Ticket(key.clone()))
@@ -504,47 +548,55 @@ fn ticket(
             id: id.clone(),
             presence,
         },
-        Some((_, None)) | None => Handler::NewSession {
+        // The gone owner's own directory, when known: what else is due of it starts there too.
+        Some((id, None)) => Handler::NewSession {
+            dir: dir_of(views, std::slice::from_ref(id)).or_else(|| dir_of(views, &row.sessions)),
+            after: Some(id.clone()),
+        },
+        None => Handler::NewSession {
             dir: dir_of(views, &row.sessions),
+            after: None,
         },
     };
-    Some(FollowUp {
-        due: Due::Ticket {
-            key: row.key.clone(),
-            url: row.url.clone(),
-            summary: row.summary.clone(),
-            reasons,
-            mentioned_in: row.sessions.clone(),
+    Some(Row {
+        item: DueItem {
+            due: Due::Ticket {
+                key: row.key.clone(),
+                url: row.url.clone(),
+                summary: row.summary.clone(),
+                reasons,
+                mentioned_in: row.sessions.clone(),
+            },
+            since,
         },
         handler,
-        since,
     })
 }
 
 /// Topics whose owner is gone. A ticket's is a reason on the ticket's own row, and a rollout's
 /// claim says nothing once it is not running.
-fn topics(ledger: &Ledger, views: &[&SessionView]) -> Vec<FollowUp> {
+fn topics(ledger: &Ledger, views: &[&SessionView]) -> Vec<Row> {
     ledger
         .claims()
         .into_iter()
         .filter(|(subject, held)| {
             matches!(subject, Subject::Topic(_)) && presence(views, &held.session).is_none()
         })
-        .map(|(subject, held)| FollowUp {
-            due: Due::Topic {
-                subject: subject.clone(),
-                owner: held.session.clone(),
+        .map(|(subject, held)| Row {
+            item: DueItem {
+                due: Due::Topic {
+                    subject: subject.clone(),
+                    owner: held.session.clone(),
+                },
+                since: Some(held.since),
             },
-            handler: Handler::NewSession {
-                dir: dir_of(views, std::slice::from_ref(&held.session)),
-            },
-            since: Some(held.since),
+            handler: handler_of(views, &held.session),
         })
         .collect()
 }
 
 /// Waits that are over while their session is not at work.
-fn waits(ledger: &Ledger, views: &[&SessionView], now: Instant) -> Vec<FollowUp> {
+fn waits(ledger: &Ledger, views: &[&SessionView], now: Instant) -> Vec<Row> {
     ledger
         .waits(now)
         .into_iter()
@@ -577,13 +629,15 @@ fn waits(ledger: &Ledger, views: &[&SessionView], now: Instant) -> Vec<FollowUp>
                 return None;
             }
             let wait = state.wait();
-            Some(FollowUp {
-                since: Some(over.at()),
-                due: Due::Wait {
-                    session: session.clone(),
-                    on: wait.on.clone(),
-                    then: wait.then.clone(),
-                    over,
+            Some(Row {
+                item: DueItem {
+                    since: Some(over.at()),
+                    due: Due::Wait {
+                        session: session.clone(),
+                        on: wait.on.clone(),
+                        then: wait.then.clone(),
+                        over,
+                    },
                 },
                 handler,
             })
@@ -595,20 +649,18 @@ fn waits(ledger: &Ledger, views: &[&SessionView], now: Instant) -> Vec<FollowUp>
 /// set them while it can be picked up, else to a new one in its directory; and those whose
 /// time has not, soonest first. A session at work is handed its reminder too: unlike a wait,
 /// no hook tells it.
-fn reminders(
-    ledger: &Ledger,
-    views: &[&SessionView],
-    now: Instant,
-) -> (Vec<FollowUp>, Vec<Reminder>) {
+fn reminders(ledger: &Ledger, views: &[&SessionView], now: Instant) -> (Vec<Row>, Vec<Reminder>) {
     let mut due = Vec::new();
     let mut not_yet = Vec::new();
     for reminder in ledger.reminders() {
         match reminder.timing(now) {
             Timing::NotYet => not_yet.push(reminder.clone()),
-            Timing::Due => due.push(FollowUp {
-                since: Some(reminder.at),
+            Timing::Due => due.push(Row {
+                item: DueItem {
+                    since: Some(reminder.at),
+                    due: Due::Reminder(reminder.clone()),
+                },
                 handler: handler_of(views, &reminder.by),
-                due: Due::Reminder(reminder.clone()),
             }),
         }
     }
@@ -625,25 +677,28 @@ fn handler_of(views: &[&SessionView], session: &SessionId) -> Handler {
         },
         None => Handler::NewSession {
             dir: dir_of(views, std::slice::from_ref(session)),
+            after: Some(session.clone()),
         },
     }
 }
 
 /// Releases sessions wait on that nobody runs.
-fn releases(ledger: &Ledger, now: Instant) -> Vec<FollowUp> {
+fn releases(ledger: &Ledger, now: Instant) -> Vec<Row> {
     ledger
         .releases(now)
         .into_iter()
         .filter_map(|(name, release)| match release {
-            Release::Pending { .. } => Some(FollowUp {
-                since: release
-                    .waiting()
-                    .first()
-                    .and_then(|first| ledger.wait_of(first, now))
-                    .map(|state| state.wait().since),
-                due: Due::Release {
-                    rollout: name.clone(),
-                    waiting: release.waiting().into_iter().cloned().collect(),
+            Release::Pending { .. } => Some(Row {
+                item: DueItem {
+                    since: release
+                        .waiting()
+                        .first()
+                        .and_then(|first| ledger.wait_of(first, now))
+                        .map(|state| state.wait().since),
+                    due: Due::Release {
+                        rollout: name.clone(),
+                        waiting: release.waiting().into_iter().cloned().collect(),
+                    },
                 },
                 handler: Handler::You,
             }),
@@ -663,11 +718,54 @@ impl Over {
     }
 }
 
+impl Handler {
+    /// The session whose things these are, running or gone; `None` when they are nobody's.
+    const fn whose(&self) -> Option<&SessionId> {
+        match self {
+            Self::Session { id, .. } => Some(id),
+            Self::NewSession { after, .. } => after.as_ref(),
+            Self::You => None,
+        }
+    }
+}
+
 impl FollowUp {
-    /// What to tell the session that acts: the owner, which knows the work, or a new one, which
-    /// is told to claim it first. `None` for what only the user does.
+    pub const fn new(handler: Handler, first: DueItem, rest: Vec<DueItem>) -> Self {
+        Self {
+            handler,
+            first,
+            rest,
+        }
+    }
+
+    /// The things due, the most pressing first; at least one.
+    pub fn items(&self) -> impl Iterator<Item = &DueItem> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+
+    /// What to tell the session that acts, every thing due in one message, numbered when there
+    /// are several. `None` for what only the user does.
     pub fn prompt(&self) -> Option<String> {
         let fresh = matches!(self.handler, Handler::NewSession { .. });
+        let prompts: Vec<String> = self.items().filter_map(|item| item.prompt(fresh)).collect();
+        match prompts.as_slice() {
+            [] => None,
+            [only] => Some(only.clone()),
+            several => {
+                let mut message = format!("{} things are due. Take them in turn.", several.len());
+                for (number, prompt) in (1..).zip(several) {
+                    let _ = write!(message, "\n\n{number}. {prompt}");
+                }
+                Some(message)
+            }
+        }
+    }
+}
+
+impl DueItem {
+    /// What to tell the session that acts on this one thing: the owner, which knows the work,
+    /// or, when `fresh`, a new one, which is told to claim it first.
+    fn prompt(&self, fresh: bool) -> Option<String> {
         match &self.due {
             Due::Ticket { key, reasons, .. } => {
                 let mut lines = Vec::new();
@@ -1064,8 +1162,31 @@ mod tests {
         }
     }
 
+    /// Each thing due as a follow-up of its own, for a test of one rule.
+    fn apart(due: &[FollowUp]) -> Vec<FollowUp> {
+        due.iter()
+            .flat_map(|follow_up| {
+                follow_up
+                    .items()
+                    .map(|item| FollowUp::new(follow_up.handler.clone(), item.clone(), Vec::new()))
+            })
+            .collect()
+    }
+
+    /// The labels of each follow-up's things.
+    fn labels(due: &[FollowUp]) -> Vec<Vec<String>> {
+        due.iter()
+            .map(|follow_up| follow_up.items().map(item_label).collect())
+            .collect()
+    }
+
+    /// The label of a follow-up of one thing.
     fn label(follow_up: &FollowUp) -> String {
-        match &follow_up.due {
+        item_label(&follow_up.first)
+    }
+
+    fn item_label(item: &DueItem) -> String {
+        match &item.due {
             Due::Ticket { key, .. } => key.to_string(),
             Due::Topic { subject, .. } => subject.to_string(),
             Due::Wait { session, .. } => format!(
@@ -1081,17 +1202,6 @@ mod tests {
         }
     }
 
-    /// The rows and their order: a question first, then a wait that is over, the release
-    /// nobody runs, what a gone owner left, and the one sweep over the close checks that can be
-    /// done now. Nothing else is due: ABC-4's owner is dormant and nobody asked; ABC-6's
-    /// comments are answered; the working session's wait is over but it is at work; the
-    /// dormant session's topic can be resumed; ABC-8, ABC-10 and ABC-12 are not ready for their
-    /// check; ABC-9's gone owner is the sweep's to take over, not a row of its own. ABC-11's
-    /// owner is dormant, so its claim passes to the sweep.
-    /// Mutation: list a working session's wait (red, "wait of 000000000003" appears); call a
-    /// dormant owner gone (red, ABC-4 appears); sort by kind of row in reverse (red, order);
-    /// sweep a deferred item (red, ABC-8 in the sweep); say a closing item's gone owner (red,
-    /// ABC-9 row); hold an item with a dormant owner (red, ABC-11 missing).
     /// An idle session's time wait about a ticket is due as soon as the ticket closes, before
     /// its time, and says the ticket closed; without the closed ticket it is not due yet.
     /// Mutation: map `TicketClosed` to `Over::Time` (red, the row says the time).
@@ -1125,7 +1235,7 @@ mod tests {
         };
         assert!(
             matches!(
-                &row.due,
+                &row.item.due,
                 Due::Wait { over: Over::TicketClosed { ticket, resolution, at }, .. }
                     if *ticket == key(20) && resolution == "Done" && *at == secs(90)
             ),
@@ -1133,18 +1243,28 @@ mod tests {
         );
     }
 
+    /// The rows and their order: a question first, then a wait that is over, the release
+    /// nobody runs, what a gone owner left, and the one sweep over the close checks that can be
+    /// done now. Nothing else is due: ABC-4's owner is dormant and nobody asked; ABC-6's
+    /// comments are answered; the working session's wait is over but it is at work; the
+    /// dormant session's topic can be resumed; ABC-8, ABC-10 and ABC-12 are not ready for their
+    /// check; ABC-9's gone owner is the sweep's to take over, not a row of its own. ABC-11's
+    /// owner is dormant, so its claim passes to the sweep.
+    /// What the one gone session left, a topic and a ticket, is one follow-up.
+    /// Mutation: list a working session's wait (red, "wait of 000000000003" appears); call a
+    /// dormant owner gone (red, ABC-4 appears); sort by kind of row in reverse (red, order);
+    /// sweep a deferred item (red, ABC-8 in the sweep); say a closing item's gone owner (red,
+    /// ABC-9 row); hold an item with a dormant owner (red, ABC-11 missing).
     #[test]
     fn each_rule_lists_its_rows_most_pressing_first() {
-        let labels: Vec<String> = build_now().iter().map(label).collect();
         assert_eq!(
-            labels,
+            labels(&build_now()),
             [
-                "ABC-1",
-                "wait of 000000000002",
-                "release portal",
-                "topic:handover",
-                "ABC-3",
-                "close checks ABC-5 ABC-7 ABC-9 ABC-11",
+                &["ABC-1"][..],
+                &["wait of 000000000002"],
+                &["release portal"],
+                &["topic:handover", "ABC-3"],
+                &["close checks ABC-5 ABC-7 ABC-9 ABC-11"],
             ]
         );
     }
@@ -1204,7 +1324,7 @@ mod tests {
                 ),
             ]
         );
-        let Some(Due::CloseChecks { items }) = due.last().map(|row| &row.due) else {
+        let Some(Due::CloseChecks { items }) = due.last().map(|row| &row.first.due) else {
             panic!("the sweep is the last row");
         };
         let reached: Vec<Option<&str>> = items
@@ -1237,7 +1357,7 @@ mod tests {
         assert_eq!(not_yet, []);
         assert!(
             !due.iter()
-                .any(|row| matches!(row.due, Due::CloseChecks { .. }))
+                .any(|row| matches!(row.first.due, Due::CloseChecks { .. }))
         );
     }
 
@@ -1247,7 +1367,7 @@ mod tests {
     /// directory from the last mention instead of the first (red, proj-2).
     #[test]
     fn the_owner_acts_while_it_can_else_a_new_session_or_the_user() {
-        let rows = build_now();
+        let rows = apart(&build_now());
         let handler = |label_text: &str| {
             rows.iter()
                 .find(|row| label(row) == label_text)
@@ -1269,11 +1389,18 @@ mod tests {
             }
         );
         assert_eq!(handler("release portal"), Handler::You);
-        assert_eq!(handler("ABC-3"), Handler::NewSession { dir: None });
+        assert_eq!(
+            handler("ABC-3"),
+            Handler::NewSession {
+                dir: None,
+                after: Some(sid(9))
+            }
+        );
         assert_eq!(
             handler("close checks ABC-5 ABC-7 ABC-9 ABC-11"),
             Handler::NewSession {
-                dir: Some(PathBuf::from("/home/dev/proj-2"))
+                dir: Some(PathBuf::from("/home/dev/proj-2")),
+                after: None
             }
         );
     }
@@ -1285,7 +1412,7 @@ mod tests {
     /// drop the reached deferral from the sweep's list (red).
     #[test]
     fn a_new_session_claims_first_and_the_owner_hears_its_own_plan() {
-        let rows = build_now();
+        let rows = apart(&build_now());
         let prompt = |label_text: &str| {
             rows.iter()
                 .find(|row| label(row) == label_text)
@@ -1378,8 +1505,7 @@ mod tests {
     }
 
     fn reminder_row(label_text: &str) -> FollowUp {
-        build_with_reminders()
-            .0
+        apart(&build_with_reminders().0)
             .into_iter()
             .find(|row| label(row) == label_text)
             .unwrap()
@@ -1403,14 +1529,14 @@ mod tests {
                 ("r1".to_owned(), secs(150), sid(1)),
             ]
         );
-        let rows: Vec<String> = due
+        let rows: Vec<String> = apart(&due)
             .iter()
             .map(label)
             .filter(|label| label.starts_with("reminder"))
             .collect();
         assert_eq!(
             rows,
-            ["reminder r4", "reminder r3", "reminder r5", "reminder r7"]
+            ["reminder r3", "reminder r4", "reminder r5", "reminder r7"]
         );
     }
 
@@ -1420,23 +1546,120 @@ mod tests {
     /// time as the row's `since` (red, the order among reminders and waits).
     #[test]
     fn due_reminders_sort_with_the_other_rows_by_their_time() {
-        let labels: Vec<String> = build_with_reminders().0.iter().map(label).collect();
         assert_eq!(
-            labels,
+            labels(&build_with_reminders().0),
             [
-                "ABC-1",
-                "wait of 000000000002",
-                "reminder r4",
-                "reminder r3",
-                "reminder r5",
-                "reminder r7",
-                "release portal",
-                "topic:handover",
-                "ABC-3",
-                "close checks ABC-5 ABC-7 ABC-9 ABC-11",
+                &["ABC-1"][..],
+                &["wait of 000000000002", "reminder r3"],
+                &["reminder r4", "topic:handover", "ABC-3"],
+                &["reminder r5"],
+                &["reminder r7"],
+                &["release portal"],
+                &["close checks ABC-5 ABC-7 ABC-9 ABC-11"],
             ]
         );
-        assert_eq!(reminder_row("reminder r4").since, Some(secs(40)));
+        assert_eq!(reminder_row("reminder r4").first.since, Some(secs(40)));
+    }
+
+    /// A gone owner's ticket is taken over in the owner's directory, though another session
+    /// named the ticket first; the first that named it serves only when the owner's is unknown.
+    /// Mutation: take the directory of the first that named it (red, proj-1).
+    #[test]
+    fn a_gone_owners_ticket_is_taken_over_in_the_owners_directory() {
+        let due_dir = |owner: u8| {
+            let ledger = Ledger::fold([entry(
+                owner,
+                10,
+                Act::Claim {
+                    subject: Subject::Ticket(key(1)),
+                    took_from: None,
+                },
+            )]);
+            let work_items = WorkItemsView::Listed {
+                read_at: secs(0),
+                sections: vec![section(
+                    "In Progress",
+                    vec![row(1, Some(asked(2, 50)), vec![sid(1)])],
+                )],
+                failure: None,
+            };
+            let mut views = sessions();
+            views.push(session_view(8, None, Activity::Gone { background: None }));
+            let config = FollowUpsConfig {
+                close_statuses: Vec::new(),
+            };
+            let FollowUpsView::On { due, .. } =
+                build(&config, &work_items, &ledger, &views, &[], secs(100))
+            else {
+                panic!("the config turns the page on")
+            };
+            due.first().unwrap().handler.clone()
+        };
+        for (owner, dir) in [(8, "/home/dev/proj-8"), (9, "/home/dev/proj-1")] {
+            assert_eq!(
+                due_dir(owner),
+                Handler::NewSession {
+                    dir: Some(PathBuf::from(dir)),
+                    after: Some(sid(owner))
+                }
+            );
+        }
+    }
+
+    /// One prompt hands a session everything due of it, numbered in the page's order, each
+    /// part as it would read alone. The new session that takes over from a gone one starts in
+    /// the directory any of its things names; two gone sessions stay two follow-ups, and so do
+    /// two things that are nobody's.
+    /// Mutation: keep only the first thing's prompt (red); take the directory of the first
+    /// thing alone (red, `None`); group every new session's things (red, the last two join).
+    #[test]
+    fn what_is_due_of_one_session_is_one_prompt() {
+        let due = build_with_reminders().0;
+        let of_two = due.iter().find(|f| label(f) == "wait of 000000000002");
+        assert_eq!(
+            of_two.and_then(FollowUp::prompt).unwrap(),
+            "2 things are due. Take them in turn.\n\n\
+             1. Your wait on rollout:checkout is over. You said you would then: re-run the pilot. Go ahead.\n\n\
+             2. You asked to be reminded of this, and it is time: compare the two exports\n\n\
+             Do it, and tell me what you found. Then end the reminder: `conn remind --done r3`"
+        );
+
+        let row = |after: Option<u8>, dir: Option<&str>, id: &str| Row {
+            item: DueItem {
+                due: Due::Topic {
+                    subject: Subject::parse(&format!("topic:{id}")).unwrap(),
+                    owner: sid(9),
+                },
+                since: None,
+            },
+            handler: Handler::NewSession {
+                dir: dir.map(PathBuf::from),
+                after: after.map(sid),
+            },
+        };
+        let grouped = by_session(vec![
+            row(Some(9), None, "a"),
+            row(Some(8), Some("/home/dev/other"), "b"),
+            row(Some(9), Some("/home/dev/proj"), "c"),
+            row(None, None, "d"),
+            row(None, None, "e"),
+        ]);
+        assert_eq!(
+            labels(&grouped),
+            [
+                &["topic:a", "topic:c"][..],
+                &["topic:b"],
+                &["topic:d"],
+                &["topic:e"],
+            ]
+        );
+        assert_eq!(
+            grouped.first().unwrap().handler,
+            Handler::NewSession {
+                dir: Some(PathBuf::from("/home/dev/proj")),
+                after: Some(sid(9)),
+            }
+        );
     }
 
     /// The session that set it, whatever it is doing; a new session, in its directory when a
@@ -1461,12 +1684,16 @@ mod tests {
         );
         assert_eq!(
             reminder_row("reminder r4").handler,
-            Handler::NewSession { dir: None }
+            Handler::NewSession {
+                dir: None,
+                after: Some(sid(9))
+            }
         );
         assert_eq!(
             reminder_row("reminder r7").handler,
             Handler::NewSession {
-                dir: Some(PathBuf::from("/home/dev/proj-8"))
+                dir: Some(PathBuf::from("/home/dev/proj-8")),
+                after: Some(sid(8))
             }
         );
     }

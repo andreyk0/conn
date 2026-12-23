@@ -8,7 +8,8 @@ these subcommands.
   one JSON payload on stdin and appends it, with the received-at time, to an append-only JSONL
   event log, and answers a start or a prompt with the session's title (the name it was given, else
   its gist's headline, then ` · ` and the first block of its id, which "Open terminal" matches the
-  window by; a `/rename` newer than the session's latest naming is recorded first) and its place
+  window by; a `/rename` newer than the session's latest naming is recorded first, but not the
+  hook's own title, which a resumed session reports back as if the user had typed it) and its place
   in the coordination ledger. It is fast and never fails the agent that runs it.
 - **`conn serve`** serves a small server-rendered HTML site on 127.0.0.1. Its inbox is a queue of
   what needs the human: one card per session waiting on them, oldest first, gone once answered or
@@ -115,7 +116,10 @@ prose), so the sessions declare it, in `ledger.jsonl`:
   is refused, since the check is due. `conn remind --done <id>`, from any session, ends one.
   Until its time a reminder is listed on the Follow-ups page, soonest first; from then it is a
   due row for the session that set it (a new session in its directory when that one is gone),
-  whose prompt says what to check and ends with the `--done` command.
+  whose prompt says what to check and ends with the `--done` command. The human can answer it on
+  the page as well: **Done** ends it (one still to come too), and **Snooze** puts it off by an
+  hour, a day or a week from the click. Either is a ledger line under the session that set the
+  reminder, marked as the human's.
 - **The guard.** `conn guard`, registered before the Jira tools that comment on, transition, edit
   or log work on a ticket, refuses the call when another session that may still be running owns
   the ticket, and tells the agent who it is. It lets through anything it cannot read or decide:
@@ -269,6 +273,17 @@ and the Dormant page lists its pinned sessions under their own heading, all of t
 pinned and closed on Friday is first on that page on Monday, with its resume command. The map
 draws pinned dormant sessions beside the live ones, marked pinned, however long ago they ran.
 
+Every page calls a session by one name: the one it was given, else its latest gist's headline,
+else the summary of a ticket it owns, else the title Claude Code gave it, else its first prompt,
+else its id. So do the saves and the snapshot. The search looks in the first two and Claude Code's.
+
+The Dormant page draws the newest fifty sessions besides the pinned. Its filter looks through all
+of them: the page asks the server for the list with what was typed (`/dormant?filter=…`) once
+the typing pauses, and swaps the list in place.
+
+A card's two or more merged pull requests are folded into their count, after the links that may
+still need something.
+
 ## A card's gist
 
 Each card opens with a line or two saying what its session is building, fixing or looking into,
@@ -334,7 +349,7 @@ reloads, so leaving one typed in would lose the text at the next.
 ## Follow-ups
 
 With a `[followups]` section, the Follow-ups page lists what is due and who is best placed to
-act on it. Every row is a rule over what conn already reads, never a model's reading, most
+act on it. Each thing due is found by a rule over what conn already reads, never a model's reading, most
 pressing first:
 
 1. **Someone asked**: a listed work item has comments by others after the user's latest, whatever
@@ -355,11 +370,16 @@ pressing first:
    sweep, not per item, because each check is short and a session's start is not. The items not
    ready are listed under "Not yet" with why, outside the count.
 
-A ticket's other reasons share one row. Each row names who acts and hands them a prompt the one way that
-reaches them: the owning session's terminal (copied, the terminal raised), the owning session's
-resume command with the prompt, or a new session's command in the directory of a session that
-named the ticket, told to `conn claim` it first. A pending release has no prompt: a person starts
-it. The nav counts the rows. Like the reply composer, the page starts nothing.
+A ticket's other reasons are listed with it. Everything due of one session, running or gone, is
+one entry: each thing is listed with its reason, and one prompt, numbered in the same order, hands
+them all over, because a session takes them in one message. An entry stands where its most
+pressing thing would. Close checks and tickets nobody owned belong to no session and are never
+joined. Each entry names who acts and hands them the prompt the one way that reaches them: the
+owning session's terminal (copied, the terminal raised), the owning session's resume command with
+the prompt, or a new session's command, told to `conn claim` the ticket first. The new session
+starts in the gone owner's directory or, when that is unknown, in that of a session that named the
+ticket. A pending release has no prompt: a person starts it. The nav counts the entries. Like the
+reply composer, the page starts nothing.
 
 ## The work map
 
@@ -631,7 +651,8 @@ request on GitHub and adds a 👍 to the Slack message that asked (Retry adds a 
   hook records), where the latest line per session decides and a `null` name takes it away;
   `reviews-journal.jsonl`, the approvals and dismissals, append-only;
   `jira-work-items.json`, `jira-comments.json` and `gists.json`, derived caches replaced when they cannot
-  be read; `ledger.jsonl`, append-only, by the sessions' own ledger commands; `serve.lock`, which
+  be read; `ledger.jsonl`, append-only, by the sessions' own ledger commands and by the
+  human's Done and Snooze on a reminder; `serve.lock`, which
   holds the serving process's id; `serve.sock`, the control socket, while it serves; `saves/`, the saved sets of sessions (the automatic one
   rewritten as sessions start and stop, kept ones only from the human's clicks and on a new
   boot); the snapshot file named by `--out`.

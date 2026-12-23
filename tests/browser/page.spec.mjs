@@ -283,3 +283,98 @@ test('a question opened or closed stays so when the page reloads', async ({ page
   await expect(question('The newer one')).not.toHaveAttribute('open', '');
   await expect(question('The older one').locator('.you-asked')).toHaveText('typed words');
 });
+
+const pastSession = (n) => sessionId(`3c3c3c${n.toString(16).padStart(2, '0')}`);
+
+/// The Dormant page over 55 ended sessions, `project-1` the newest, once it shows the fifty it
+/// draws.
+const openDormant = async (page, world) => {
+  for (let n = 1; n <= 55; n += 1) {
+    await world.setTurn({ id: pastSession(n), name: `project-${n}`, text: `Finished ${n}.`, endedAgo: 60 * n });
+  }
+  await world.restart();
+  await page.goto(world.signIn);
+  await page.goto(`${world.origin}/dormant`);
+  // Read a batch at a time after the start; the page reloads as they come.
+  await expect(page.locator('#filtered .row')).toHaveCount(50);
+  await expect(page.locator('#filtered')).toContainText('of 55 dormant');
+  // The first read of the plan's usage changes the header of every page once.
+  await expect(page.locator('.usage')).toBeVisible();
+};
+
+// The page draws the newest fifty of its rows; the filter asks the server for the rest. The
+// rows it brings work as the page's own: their Copy button copies.
+// Mutation: do not ask the server (red, the oldest never shows); do not swap what it answers
+// (red); bind Copy to the buttons the page was drawn with (red).
+test('the dormant filter finds a session the page does not draw', async ({ page, world }) => {
+  await openDormant(page, world);
+  const oldest = page.locator('#filtered .row', { hasText: 'project-55' });
+  await expect(oldest).toHaveCount(0);
+  await page.locator('#filter').fill('PROJECT-55');
+  await expect(oldest).toBeVisible();
+  await expect(page.locator('#filtered .row')).toHaveCount(1);
+  await expect(page).toHaveURL(`${world.origin}/dormant?filter=PROJECT-55`);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await oldest.locator('button.copy').first().click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toContain(`--resume ${pastSession(55)}`);
+  await page.locator('#filter').fill('');
+  await expect(page.locator('#filtered .row')).toHaveCount(50);
+});
+
+// What a build changed in the header while one types comes with the filter's answer, which keeps
+// the page from reloading for it; "hold" stays as it was ticked.
+// Mutation: leave the header (red, no Inbox count); take the drawn "hold" (red, unticked).
+test('the filter brings the header up to date', async ({ page, world }) => {
+  await openDormant(page, world);
+  const inbox = page.locator('nav a', { hasText: 'Inbox' });
+  await expect(inbox).toHaveText('Inbox');
+  await page.locator('#hold').check();
+  await twoWaiting(world);
+  await expect
+    .poll(async () => (await page.request.get(`${world.origin}/dormant`)).text())
+    .toContain('Inbox (2)');
+  await expect(inbox).toHaveText('Inbox');
+  await page.locator('#filter').fill('project-55');
+  await expect(inbox).toHaveText('Inbox (2)');
+  await expect(page.locator('#hold')).toBeChecked();
+  await expect(page.locator('#freshness')).toHaveClass(/held/);
+});
+
+// An answer that comes after a later one is dropped, and the page, now showing what the server
+// draws for the new address, is not reloaded for the change.
+// Mutation: show whichever answer comes last (red, project-54); leave the fingerprint the page
+// was drawn with (red, it reloads).
+test('a late filter answer is dropped and filtering reloads nothing', async ({ page, world }) => {
+  await openDormant(page, world);
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let late;
+  await page.route('**/dormant?filter=project-54', async (route) => {
+    await held;
+    await route.continue();
+    late = true;
+  });
+  const asked = page.waitForRequest('**/dormant?filter=project-54');
+  await page.locator('#filter').fill('project-54');
+  await asked;
+  await page.locator('#filter').fill('project-55');
+  const row = page.locator('#filtered .row');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('project-55');
+  const answered = page.waitForResponse('**/dormant?filter=project-54');
+  release();
+  await (await answered).finished();
+  expect(late).toBe(true);
+  await markPage(page);
+  await page.locator('#filter').blur();
+  // Two builds, two seconds apart, are each asked about.
+  for (let build = 0; build < 2; build += 1) {
+    await page.waitForResponse('**/fingerprint?page=*project-55');
+  }
+  await expect(row).toContainText('project-55');
+  expect(await reloaded(page)).toBe(false);
+});

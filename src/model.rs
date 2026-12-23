@@ -18,6 +18,7 @@
 //! quota hold, which nothing the human does ends, is counted instead.
 
 pub mod followups;
+pub mod naming;
 mod reviews;
 mod search;
 mod work_items;
@@ -291,20 +292,16 @@ pub struct GhHealth {
 }
 
 /// What a session has been called, by whoever called it. A page names a session by these and
-/// by the tickets it owns, in the order `web::view::card::session_name` sets.
+/// by the tickets it owns, in the order `model::naming::session_name` sets; its terminal's
+/// title begins with the same first two (`sessions::windows::session_title`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Titles {
     /// The name the person gave it.
     pub given: Option<Redacted<String>>,
+    /// The headline of its latest gist ([`crate::gist::headline`]).
+    pub headline: Option<Redacted<String>>,
     /// The topic Claude Code derived from the conversation.
     pub ai: Option<Redacted<String>>,
-}
-
-impl Titles {
-    /// The one title where no ticket is consulted: the given name, else the AI title.
-    pub fn preferred(&self) -> Option<&Redacted<String>> {
-        self.given.as_ref().or(self.ai.as_ref())
-    }
 }
 
 /// A session with everything a page shows about it.

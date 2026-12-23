@@ -489,11 +489,13 @@ async fn change(app: &App, route: PostRoute, headers: &HeaderMap, body: &Bytes) 
 }
 
 fn action_status(error: &ActionError) -> StatusCode {
+    use crate::ledger::store::UpdateError;
     use crate::reviews::ApproveError;
     use crate::state::ReviewActionError;
     use crate::state::seen::SeenError;
     match error {
         ActionError::NoJira(_)
+        | ActionError::Reminder(UpdateError::Refused(_))
         | ActionError::Review(
             ReviewActionError::NotConfigured
             | ReviewActionError::NotInQueue(_)
@@ -520,6 +522,7 @@ fn action_status(error: &ActionError) -> StatusCode {
             ReviewActionError::Unrecorded(_) | ReviewActionError::NotRecorded(_),
         )
         | ActionError::Names(_)
+        | ActionError::Reminder(UpdateError::Ledger(_))
         | ActionError::FileCheckStopped => StatusCode::INTERNAL_SERVER_ERROR,
         ActionError::SaveNow(SaveNowError::Saves(error)) | ActionError::Saves(error) => {
             saves_status(error)

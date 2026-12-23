@@ -97,7 +97,6 @@ pub enum Progress {
 #[derive(Debug, Clone)]
 pub struct SessionNode {
     pub id: SessionId,
-    pub title: Option<Redacted<String>>,
     /// The latest gist written for the session.
     pub gist: Option<Redacted<String>>,
     pub motion: Motion,
@@ -177,7 +176,6 @@ pub fn build(sources: &Sources<'_>) -> WorkMap {
         .iter()
         .map(|&(view, motion)| SessionNode {
             id: view.session.id.clone(),
-            title: view.titles.preferred().cloned(),
             gist: view.gist.clone(),
             motion,
         })

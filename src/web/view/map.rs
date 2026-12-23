@@ -19,7 +19,7 @@ use super::coordination::{
     self, deferral, name, owned_by, rollout_block, session_line, subject, target, who, writes_table,
 };
 use super::fmt::{badge, redact, since_of};
-use super::reach::reach;
+use super::reach::{Caveats, reach};
 use crate::ledger::{Release, Subject};
 use crate::map::deps::{self, Deps, Edge, From, Relation, Thing};
 use crate::map::{Anchor, Motion, Progress};
@@ -457,7 +457,7 @@ fn session_detail(ctx: &Ctx<'_>, id: &SessionId) -> Html {
         &html! {
             @if let Some(gist) = view.and_then(|view| view.gist.as_ref()) { p.gist { span.text { (gist.as_str()) } } }
             (session_line(ctx, id))
-            @if let Some(view) = view { (reach(view)) }
+            @if let Some(view) = view { (reach(view, Caveats::All)) }
         },
     )
 }

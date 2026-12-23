@@ -6,20 +6,23 @@ use jiff::tz::TimeZone;
 use maud::{Html, html};
 
 use super::fmt::{
-    activity_detail, ago, badge, collapsible, date, external_link, first_line, pr_age, pr_badge,
-    pr_glyphs, pr_reading_text, questions, redact, since_of, trigger_phrase, waiting_for,
+    activity_detail, ago, badge, collapsible, date, external_link, pr_age, pr_badge, pr_glyphs,
+    pr_reading_text, questions, redact, since_of, trigger_phrase, waiting_for,
 };
-use super::reach::{Reach, reach};
+use super::markdown::first_plain_line;
+use super::reach::{Caveats, Reach, reach};
 use super::reply::{Answers, Delivery, answerable};
 use super::{Ctx, link_note};
-use crate::gh::{Answer, Reading};
+use crate::gh::{Answer, PrLifecycle, Reading};
 use crate::gist::{Ask, GistView};
-use crate::ledger::Subject;
+use crate::model::naming::{
+    NAME_CHARS_MAX, SessionName, owned_tickets, prompt_reading, session_name,
+};
 use crate::model::{
-    CardEntry, LinkView, Pin, Place, ReleaseRun, SessionView, Titles, Waiting, WorkItemRow,
+    CardEntry, LinkView, Pin, Place, Query, ReleaseRun, SessionView, Titles, Waiting,
 };
 use crate::types::{Activity, Instant, JiraKey, Link, PendingCard, SafeUrl, Session, SessionId};
-use crate::util::redact::Redacted;
+use crate::util::redact::{Redacted, first_line};
 use crate::web::route::{Page, PostRoute};
 
 /// The longest a one-line summary of a turn end gets.
@@ -28,87 +31,6 @@ const FIRST_LINE_CHARS_MAX: usize = 160;
 const DOC_PATH_CHARS_MAX: usize = 40;
 /// How much of an ordinary URL's path its chip shows.
 const OTHER_PATH_CHARS_MAX: usize = 32;
-
-/// The most characters of a name a card, a row or a link carries: a bound on what a long first
-/// prompt puts in the page, not the cut a reader sees. The page cuts a name to the width it has
-/// (`a.name` in the stylesheet), and the session's own page shows it whole.
-const NAME_CHARS_MAX: usize = 240;
-
-/// The words a session is named by, whole; each page decides how much of them it shows.
-pub(super) enum SessionName {
-    /// The name the person gave it.
-    Given(Redacted<String>),
-    /// No given name: the summary of the ticket the session claimed first, then the ticket's
-    /// key, which says where the words came from.
-    Ticketed {
-        summary: Redacted<String>,
-        key: Redacted<String>,
-    },
-    /// No given name and no owned ticket with a known summary: the topic Claude Code derived.
-    AiTitled(Redacted<String>),
-    /// None of those: the first prompt that reads as words (a slash command reads as
-    /// `/name args`), then the short id to tell sessions that began alike apart.
-    Prompted {
-        prompt: Redacted<String>,
-        short_id: Redacted<String>,
-    },
-    /// None of the above: the start of its id.
-    IdOnly(Redacted<String>),
-}
-
-/// How `id` is named: the name it was given, else the summary of the ticket it claimed first,
-/// else the topic Claude Code derived, else its first held prompt that reads as words, else its
-/// id.
-pub(super) fn session_name(ctx: &Ctx<'_>, titles: &Titles, id: &SessionId) -> SessionName {
-    let present = |title: &Option<Redacted<String>>| {
-        title
-            .clone()
-            .filter(|title| !title.as_str().trim().is_empty())
-    };
-    if let Some(given) = present(&titles.given) {
-        return SessionName::Given(given);
-    }
-    if let Some(row) = owned_tickets(ctx, id).first() {
-        return SessionName::Ticketed {
-            summary: row.summary.clone(),
-            key: redact(&row.key.to_string()),
-        };
-    }
-    if let Some(ai) = present(&titles.ai) {
-        return SessionName::AiTitled(ai);
-    }
-    let short_id = redact(id.short());
-    let prompt = ctx
-        .model
-        .prompts
-        .get(id)
-        .and_then(|prompts| prompt_title(prompts.iter().map(|held| &held.text)));
-    match prompt {
-        Some(prompt) => SessionName::Prompted { prompt, short_id },
-        None => SessionName::IdOnly(short_id),
-    }
-}
-
-/// The listed work items among the tickets `id` owns, the earliest claimed first. The earliest
-/// claim is usually the work the session was started for; later ones are what it picked up on
-/// the way. Only a ticket in the work items list has a known summary, so one outside it is
-/// left out.
-fn owned_tickets<'m>(ctx: &'m Ctx<'_>, id: &SessionId) -> Vec<&'m WorkItemRow> {
-    let mut owned: Vec<(Instant, &WorkItemRow)> = ctx
-        .model
-        .coordination
-        .ledger
-        .claims()
-        .into_iter()
-        .filter(|(_, held)| held.session == *id)
-        .filter_map(|(subject, held)| match subject {
-            Subject::Ticket(key) => Some((held.since, ctx.model.work_items.row(&key.to_string())?)),
-            Subject::Rollout(_) | Subject::Topic(_) => None,
-        })
-        .collect();
-    owned.sort_by_key(|(since, _)| *since);
-    owned.into_iter().map(|(_, row)| row).collect()
-}
 
 /// What the session's page says about it under its name: every listed ticket it owns, with
 /// the start of its description, and the topic Claude Code derived when the name is not
@@ -120,7 +42,7 @@ pub(super) fn session_about(
     name: &SessionName,
     id: &SessionId,
 ) -> Html {
-    let tickets = owned_tickets(ctx, id);
+    let tickets = owned_tickets(ctx.model, id);
     let ai = titles
         .ai
         .as_ref()
@@ -143,83 +65,8 @@ pub(super) fn session_about(
     }
 }
 
-/// The wrapper Claude Code records around a typed slash command: the command's name.
-const COMMAND_MESSAGE_TAG: &str = "command-message";
-/// The wrapper around the arguments typed after a slash command.
-const COMMAND_ARGS_TAG: &str = "command-args";
-
-/// The text between `<tag>` and `</tag>`, trimmed, where `text` holds both; `None` when either
-/// is missing.
-fn tag_content<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let (_, after_open) = text.split_once(&format!("<{tag}>"))?;
-    let (content, _) = after_open.split_once(&format!("</{tag}>"))?;
-    Some(content.trim())
-}
-
-/// What a prompt reads as in a title: a slash command's `/name args`, else its first line. `None`
-/// when the prompt is not words a person typed: blank, or opening with a tag that is not a command
-/// wrapper (a task notification, a local command's output), or with a command wrapper that names
-/// no command.
-fn prompt_reading(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    if !line.starts_with('<') {
-        return Some(line.to_owned());
-    }
-    if !line.starts_with(&format!("<{COMMAND_MESSAGE_TAG}>")) {
-        return None;
-    }
-    let name = tag_content(line, COMMAND_MESSAGE_TAG).filter(|name| !name.is_empty())?;
-    Some(
-        match tag_content(text, COMMAND_ARGS_TAG).filter(|args| !args.is_empty()) {
-            Some(args) => format!("/{name} {args}"),
-            None => format!("/{name}"),
-        },
-    )
-}
-
-/// What the first of `prompts` that reads as words says.
-fn prompt_title<'a>(
-    prompts: impl IntoIterator<Item = &'a Redacted<String>>,
-) -> Option<Redacted<String>> {
-    prompts
-        .into_iter()
-        .find_map(|prompt| prompt_reading(prompt.as_str()))
-        .map(|reading| redact(&reading))
-}
-
+/// How the pages draw a name.
 impl SessionName {
-    /// The name whole: what the session's page heads with and a filter matches.
-    const fn whole(&self) -> &Redacted<String> {
-        match self {
-            Self::Given(text) | Self::AiTitled(text) | Self::IdOnly(text) => text,
-            Self::Ticketed { summary, .. } => summary,
-            Self::Prompted { prompt, .. } => prompt,
-        }
-    }
-
-    /// The name on one line, bounded by [`NAME_CHARS_MAX`]: what a card, a row or a link says.
-    pub(super) fn label(&self) -> Redacted<String> {
-        first_line(self.whole(), NAME_CHARS_MAX)
-    }
-
-    /// What follows a name the session was not given, shown muted: the ticket key after a
-    /// summary, the short id after a prompt.
-    const fn muted_after(&self) -> Option<&Redacted<String>> {
-        match self {
-            Self::Ticketed { key, .. } => Some(key),
-            Self::Prompted { short_id, .. } => Some(short_id),
-            Self::Given(_) | Self::AiTitled(_) | Self::IdOnly(_) => None,
-        }
-    }
-
-    /// Every word the name holds, for a filter to match.
-    pub(super) fn words(&self) -> String {
-        match self.muted_after() {
-            Some(after) => format!("{} {}", self.whole().as_str(), after.as_str()),
-            None => self.whole().as_str().to_owned(),
-        }
-    }
-
     /// The name whole, then what follows it muted: the session's page heading.
     pub(super) fn heading(&self) -> Html {
         html! {
@@ -294,7 +141,8 @@ const fn kind_of(route: PostRoute) -> &'static str {
         | PostRoute::SaveSessions
         | PostRoute::DeleteSave
         | PostRoute::RequestGrant
-        | PostRoute::RefreshPam => "change",
+        | PostRoute::RefreshPam
+        | PostRoute::AnswerReminder => "change",
         // A link's click posts it, not a form (see `fmt::file_link`); a form would only be
         // told it was done.
         PostRoute::OpenFile => "open",
@@ -555,15 +403,42 @@ fn link_chip(ctx: &Ctx<'_>, viewer: &SessionId, view: &LinkView) -> Html {
 }
 
 /// The chips of a list of links: pull requests, Jira issues, Slack threads, documents, then
-/// the rest; in order of appearance within a kind. `viewer` is the session they were mentioned
-/// in, which the chips measure ownership against.
+/// the rest; in order of appearance within a kind. Merged pull requests are history: more than
+/// one is folded into its count, so they do not hide the ones still open. `viewer` is the
+/// session they were mentioned in, which the chips measure ownership against.
 pub(super) fn link_chips(ctx: &Ctx<'_>, viewer: &SessionId, links: &[LinkView]) -> Html {
     let mut sorted: Vec<&LinkView> = links.iter().collect();
     sorted.sort_by_key(|view| ChipKind::of(&view.link));
+    let (merged, shown): (Vec<&LinkView>, Vec<&LinkView>) =
+        sorted.iter().partition(|view| is_merged(view));
+    let (merged, shown) = if merged.len() > 1 {
+        (merged, shown)
+    } else {
+        (Vec::new(), sorted)
+    };
     html! {
-        @if !sorted.is_empty() {
-            div.links { @for view in sorted { (link_chip(ctx, viewer, view)) } }
+        @if !links.is_empty() {
+            div.links {
+                @for view in shown { (link_chip(ctx, viewer, view)) }
+                @if !merged.is_empty() {
+                    details.merged id={ "merged-" (viewer.as_str()) } {
+                        summary { (merged.len()) " merged" }
+                        @for view in merged { (link_chip(ctx, viewer, view)) }
+                    }
+                }
+            }
         }
+    }
+}
+
+/// Whether the link is a pull request last read as merged.
+fn is_merged(view: &LinkView) -> bool {
+    match &view.pr {
+        Some(Reading::Value { observed, .. }) => match &observed.answer {
+            Answer::Found(state) => matches!(state.state, PrLifecycle::Merged { .. }),
+            Answer::NotFound => false,
+        },
+        Some(Reading::Unread | Reading::Failure(_)) | None => false,
     }
 }
 
@@ -652,7 +527,7 @@ fn session_card(
     fold: Fold,
     done: Done<'_>,
 ) -> Html {
-    let name = session_name(ctx, titles, id);
+    let name = session_name(ctx.model, titles, id);
     let activity = view.map(|v| &v.session.activity);
     let since = activity.and_then(|a| since_of(a, entry.map(|e| &e.card)));
     let pin = view.map_or(Pin::Unpinned, |v| v.pin);
@@ -725,7 +600,14 @@ fn session_card(
     }
 }
 
-/// What the Sessions page's filter matches a card on: its name, its directory and its gist.
+/// Whether the filter box's `query` finds a session, by the rule the page script applies to the
+/// rows it has: the session's [`filter_text`] contains it, whatever the case.
+pub(super) fn found_by_filter(ctx: &Ctx<'_>, view: &SessionView, query: &Query) -> bool {
+    let name = session_name(ctx.model, &view.titles, &view.session.id);
+    filter_text(&name, Some(view)).contains(&query.as_str().to_lowercase())
+}
+
+/// What a page's filter matches a session on: its name, its directory and its gist.
 fn filter_text(name: &SessionName, view: Option<&SessionView>) -> String {
     let mut filter = name.words();
     if let Some(view) = view {
@@ -779,7 +661,7 @@ fn last_said(view: &SessionView) -> Html {
     let last = view
         .last_turn_ends
         .first()
-        .map(|end| first_line(end.text.redacted(), FIRST_LINE_CHARS_MAX))
+        .map(|end| first_line(&first_plain_line(end.text.redacted()), FIRST_LINE_CHARS_MAX))
         .filter(|line| !line.as_str().is_empty());
     html! {
         @if let Some(last) = last { div.first { (last) } }
@@ -955,7 +837,7 @@ fn card_body(ctx: &Ctx<'_>, entry: &CardEntry, delivery: Option<Delivery>, fold:
 /// line and its resume command.
 pub(super) fn session_row(ctx: &Ctx<'_>, view: &SessionView) -> Html {
     let session = &view.session;
-    let name = session_name(ctx, &view.titles, &session.id);
+    let name = session_name(ctx.model, &view.titles, &session.id);
     let since = since_of(&session.activity, view.pending.as_ref());
     let pinned = matches!(view.pin, Pin::Pinned(_));
     html! {
@@ -976,7 +858,7 @@ pub(super) fn session_row(ctx: &Ctx<'_>, view: &SessionView) -> Html {
             @if let Some(at) = view.last_activity {
                 div.muted { "last activity " (ago(at, ctx.now)) }
             }
-            (reach(view))
+            (reach(view, Caveats::Unusual))
         }
     }
 }
@@ -988,6 +870,7 @@ mod tests {
     //! `other_label`; every expected label is written out, none is built by the code.
 
     use super::*;
+    use crate::model::naming::prompt_title;
 
     /// The owner is dropped when it is the default one, whatever its case, and kept otherwise
     /// or when there is no default.

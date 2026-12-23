@@ -7,24 +7,27 @@
 use maud::{Html, html};
 
 use super::Ctx;
+use super::card::post_button;
 use super::coordination::{pending_words, subject, who};
 use super::fmt::{ago, ahead, external_link, moment, redact};
 use super::reach::Reach;
 use crate::ledger::command::local_time;
-use crate::ledger::{Deferral, Reminder};
+use crate::ledger::{Deferral, Reminder, ReminderId};
 use crate::model::followups::{
-    ClosingItem, Due, FollowUp, FollowUpsView, Handler, Hold, NotYet, Over, Presence, TicketReason,
-    on_words,
+    ClosingItem, Due, DueItem, FollowUp, FollowUpsView, Handler, Hold, NotYet, Over, Presence,
+    TicketReason, on_words,
 };
 use crate::model::{StatusSection, WorkItemsView};
 use crate::util::shell::quote;
+use crate::web::action::{AskedAnswer, Snooze};
+use crate::web::route::PostRoute;
 
 /// How many of the sessions that named a ticket a row lists, the active first; the rest are
 /// counted. A ticket worked on for weeks is named in dozens.
 const MENTIONS_SHOWN: usize = 3;
 
 pub(super) fn page(ctx: &Ctx<'_>) -> Html {
-    let (rows, not_yet, reminders) = match &ctx.model.followups {
+    let (due, not_yet, reminders) = match &ctx.model.followups {
         FollowUpsView::Off => {
             return html! {
                 p.empty { "Follow-ups are off: add a [followups] section to the config to list what is due here." }
@@ -45,8 +48,8 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Html {
              should act; you paste it and press Enter."
         }
         (comments_note(ctx))
-        @if rows.is_empty() { p.empty { "Nothing is due." } }
-        @for row in rows { (follow_up(ctx, row)) }
+        @if due.is_empty() { p.empty { "Nothing is due." } }
+        @for entry in due { (follow_up(ctx, entry)) }
         @if !not_yet.is_empty() {
             h2 { "Not yet" }
             p.muted {
@@ -65,10 +68,10 @@ pub(super) fn page(ctx: &Ctx<'_>) -> Html {
             h2 { "Reminders" }
             p.muted {
                 "Sessions asked to be reminded (conn remind); each becomes due at its time and \
-                 ends with conn remind --done."
+                 ends with Done here or conn remind --done."
             }
             table.reminders {
-                thead { tr { th { "When" } th { "In" } th { "Set by" } th { "To check" } } }
+                thead { tr { th { "When" } th { "In" } th { "Set by" } th { "To check" } th {} } }
                 tbody {
                     @for reminder in reminders { (reminder_row(ctx, reminder)) }
                 }
@@ -85,6 +88,7 @@ fn reminder_row(ctx: &Ctx<'_>, reminder: &Reminder) -> Html {
             td.when.muted { (ahead(reminder.at, ctx.now)) }
             td { (who(ctx, &reminder.by)) " " code { (reminder.id) } }
             td.muted { (redact(reminder.check.as_str())) }
+            td { (reminder_button(reminder.id, AskedAnswer::Done, "Done")) }
         }
     }
 }
@@ -165,14 +169,49 @@ fn comments_note(ctx: &Ctx<'_>) -> Html {
     }
 }
 
-fn follow_up(ctx: &Ctx<'_>, row: &FollowUp) -> Html {
+fn follow_up(ctx: &Ctx<'_>, entry: &FollowUp) -> Html {
+    let items: Vec<&DueItem> = entry.items().collect();
     html! {
         article.row.followup {
-            h3 { (what(ctx, &row.due)) }
-            (why(ctx, row))
-            (act(ctx, row))
+            @for item in &items {
+                div.due {
+                    h3 { (what(ctx, &item.due)) }
+                    (why(ctx, &item.due))
+                }
+            }
+            (act(ctx, entry))
+            @if items.len() > 1 { p.muted { "One prompt covers all " (items.len()) "." } }
         }
     }
+}
+
+/// The buttons that end a due reminder or put it off.
+fn reminder_actions(id: ReminderId) -> Html {
+    html! {
+        div.actions {
+            (reminder_button(id, AskedAnswer::Done, "Done"))
+            @for snooze in Snooze::ALL {
+                (reminder_button(id, AskedAnswer::Snooze(snooze), snooze_words(snooze)))
+            }
+        }
+    }
+}
+
+const fn snooze_words(snooze: Snooze) -> &'static str {
+    match snooze {
+        Snooze::Hour => "Snooze 1 h",
+        Snooze::Day => "Snooze 1 day",
+        Snooze::Week => "Snooze 1 week",
+    }
+}
+
+fn reminder_button(id: ReminderId, answer: AskedAnswer, label: &str) -> Html {
+    post_button(
+        PostRoute::AnswerReminder,
+        &[("reminder", &id.to_string()), ("answer", answer.word())],
+        label,
+        "",
+    )
 }
 
 fn what(ctx: &Ctx<'_>, due: &Due) -> Html {
@@ -200,8 +239,8 @@ fn what(ctx: &Ctx<'_>, due: &Due) -> Html {
     }
 }
 
-fn why(ctx: &Ctx<'_>, row: &FollowUp) -> Html {
-    match &row.due {
+fn why(ctx: &Ctx<'_>, due: &Due) -> Html {
+    match due {
         Due::Ticket {
             key,
             reasons,
@@ -262,6 +301,7 @@ fn why(ctx: &Ctx<'_>, row: &FollowUp) -> Html {
                 strong.over { "Reminder due" } " " (ago(reminder.at, ctx.now)) ": "
                 (redact(reminder.check.as_str()))
             }
+            (reminder_actions(reminder.id))
         },
         Due::CloseChecks { items } => html! {
             p.muted { "Shipped and waiting for their close check, which can be done now; one session sweeps them all." }
@@ -282,16 +322,16 @@ fn why(ctx: &Ctx<'_>, row: &FollowUp) -> Html {
 }
 
 /// Who acts, and the one way to hand them the prompt.
-fn act(ctx: &Ctx<'_>, row: &FollowUp) -> Html {
+fn act(ctx: &Ctx<'_>, entry: &FollowUp) -> Html {
     // The prompt is the session's words as much as conn's: a wait's plan is what it wrote.
-    let prompt = row
+    let prompt = entry
         .prompt()
         .map(|prompt| redact(&prompt).as_str().to_owned());
-    match (&row.handler, prompt) {
+    match (&entry.handler, prompt) {
         (Handler::You, _) | (_, None) => {
             html! { p { strong { "You" } ": start the release, or ask the session that runs it." } }
         }
-        (Handler::NewSession { dir }, Some(prompt)) => new_session(dir.as_deref(), &prompt),
+        (Handler::NewSession { dir, .. }, Some(prompt)) => new_session(dir.as_deref(), &prompt),
         (Handler::Session { id, presence }, Some(prompt)) => {
             let Some(view) = ctx.model.session(id) else {
                 return new_session(None, &prompt);

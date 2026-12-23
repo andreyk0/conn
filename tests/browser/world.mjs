@@ -119,9 +119,9 @@ export class World {
   }
 
   /// A transcript for the listed session `id` (whose `name` is its directory's, as
-  /// `interactive` gives it): one typed prompt and a finished turn whose text is `text`, ended a
-  /// minute ago.
-  async setTurn({ id, name, text }) {
+  /// `interactive` gives it): one typed prompt and a finished turn whose text is `text`, ended
+  /// `endedAgo` seconds ago.
+  async setTurn({ id, name, text, endedAgo = 60 }) {
     const cwd = `/home/dev/${name}`;
     const project = path.join(this.dir, 'claude/projects', cwd.replaceAll('/', '-'));
     await mkdir(project, { recursive: true });
@@ -135,7 +135,7 @@ export class World {
         type: 'user',
         message: { role: 'user', content: 'Placeholder prompt.' },
         uuid: 'a0000000-0000-4000-8000-000000000001',
-        timestamp: at(120),
+        timestamp: at(endedAgo + 60),
         origin: { kind: 'human' },
         promptSource: 'typed',
       },
@@ -154,7 +154,7 @@ export class World {
           usage: { input_tokens: 2, output_tokens: 10 },
         },
         uuid: 'a0000000-0000-4000-8000-000000000002',
-        timestamp: at(61),
+        timestamp: at(endedAgo + 1),
       },
       {
         ...common,
@@ -163,7 +163,7 @@ export class World {
         subtype: 'turn_duration',
         durationMs: 59000,
         messageCount: 2,
-        timestamp: at(60),
+        timestamp: at(endedAgo),
         uuid: 'a0000000-0000-4000-8000-000000000003',
         isMeta: false,
       },

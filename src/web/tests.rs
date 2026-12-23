@@ -141,7 +141,7 @@ fn view(session: Session, pending: Option<PendingCard>) -> SessionView {
     SessionView {
         titles: Titles {
             given: session.ai_title.as_deref().map(Redacted::of),
-            ai: None,
+            ..Titles::default()
         },
         resume: Ok(
             ResumeCommand::new(session.cwd.clone().unwrap(), vec![], session.id.clone()).unwrap(),
@@ -367,7 +367,7 @@ fn fixture() -> Model {
     d1.last_turn_ends = vec![turn_end(
         86_400 * 2,
         TurnTrigger::Human,
-        "First line of the old turn.\nSecond line.",
+        "**First line** of the old turn.\nSecond line.",
     )];
     let d2 = view(
         session(
@@ -1370,17 +1370,48 @@ fn read_again(links: &mut [LinkView], at: Instant) {
     }
 }
 
-/// The fingerprint is what the page shows, not when: a model built later, whose pull
-/// requests were read again with the same answers, keeps it, so an open page does not reload
+/// `state` read once more, 30 s before the clock's now, with the same outcome.
+fn read_now(state: &SourceState) -> SourceState {
+    let at = at(30);
+    match state {
+        SourceState::Ok { .. } => SourceState::Ok { at },
+        SourceState::Failed { reason, .. } => SourceState::Failed {
+            at,
+            reason: reason.clone(),
+        },
+        SourceState::NeverWritten { path, .. } => SourceState::NeverWritten {
+            at,
+            path: path.clone(),
+        },
+        SourceState::NeverRead => SourceState::NeverRead,
+    }
+}
+
+/// The fingerprint is what the page shows, not when: a model built later, whose sources and
+/// pull requests were read again with the same answers, keeps it, so an open page does not reload
 /// on every build, and a model that shows something new changes it.
 /// Mutation, each ran red: hold the clock at the model's build time instead of a fixed
 /// instant (the later build changes it); store a reading's age in the model again, counted
 /// at build time (the read-again chips change it); fingerprint a constant (the new card
-/// does not change it).
+/// does not change it); print a source's reading time in the fingerprint (`/health` and
+/// `/work-items` change).
 #[tokio::test]
 async fn the_fingerprint_moves_with_what_the_page_shows_and_not_with_time() {
-    let first = fixture_site("print-first").await;
+    let work_items_read = |secs_ago: i64| WorkItemsView::Listed {
+        read_at: at(secs_ago),
+        sections: Vec::new(),
+        failure: Some(failure(
+            secs_ago,
+            WorkItemsFault::Failed {
+                reason: Redacted::of("no route to host"),
+            },
+        )),
+    };
+    let mut first = fixture();
+    first.work_items = work_items_read(630);
+    let first = site("print-first", first, Vec::new()).await;
     let mut later = fixture();
+    later.work_items = work_items_read(30);
     later.generated_at = at(30);
     for card in &mut later.cards {
         read_again(&mut card.links, at(30));
@@ -1388,11 +1419,20 @@ async fn the_fingerprint_moves_with_what_the_page_shows_and_not_with_time() {
     for session in &mut later.sessions {
         read_again(&mut session.links, at(30));
     }
+    // Every source was read again, which the health page reports.
+    for state in [
+        &mut later.health.listing,
+        &mut later.health.registry,
+        &mut later.health.names.state,
+        &mut later.coordination.state,
+    ] {
+        *state = read_now(state);
+    }
     let later = site("print-later", later, Vec::new()).await;
     let mut fewer = fixture();
     fewer.cards.pop();
     let fewer = site("print-fewer", fewer, Vec::new()).await;
-    for path in ["/", "/sessions", "/health"] {
+    for path in ["/", "/sessions", "/health", "/work-items"] {
         let shown = shown_fingerprint(&page(&first, path).await);
         assert_eq!(
             shown,
@@ -1973,11 +2013,11 @@ async fn the_health_page_has_a_row_for_every_field_with_its_time() {
     }
     assert_has(
         &reply,
-        r#"<td class="bad">failed</td><td class="when">2027-01-15 07:59:51 (9 s ago)</td><td>cannot read the sessions directory</td>"#,
+        r#"<td class="bad">failed</td><td class="when">9 s ago (2027-01-15 07:59:51)</td><td>cannot read the sessions directory</td>"#,
     );
     assert_has(&reply, r#"<td class="bad">2</td>"#);
     assert_has(&reply, "notify-send is not installed");
-    assert_has(&reply, "Model built 2027-01-15 07:59:56 (4 s ago)");
+    assert_has(&reply, "Model built 4 s ago (2027-01-15 07:59:56)");
 }
 
 /// A ledger where session 2 owns ABC-123 and session 1 waits on the checkout rollout, which session
@@ -2392,7 +2432,7 @@ async fn transcript_tail_faults_show_in_the_header_and_on_the_health_page() {
     let health = page(&site, "/health").await;
     assert_has(
         &health,
-        r#"<td>transcript tails not followed</td><td class="bad">2</td><td>2027-01-15 07:59:51 (9 s ago)</td><td>cannot read the file: permission denied [redacted]</td>"#,
+        r#"<td>transcript tails not followed</td><td class="bad">2</td><td>9 s ago (2027-01-15 07:59:51)</td><td>cannot read the file: permission denied [redacted]</td>"#,
     );
     assert_lacks(&health, SECRET);
 }
@@ -3766,17 +3806,17 @@ fn reminder(id: &str, check_at: i64, by: u8, check: &str) -> crate::ledger::Remi
 /// prompt before the done command (red); drop the due row's "Reminder due" line (red).
 #[tokio::test]
 async fn the_followups_page_lists_reminders_and_hands_a_due_one_over() {
-    use crate::model::followups::{Due, FollowUp, FollowUpsView, Handler, Presence};
+    use crate::model::followups::{Due, FollowUpsView, Handler, Presence};
     let mut model = fixture();
     model.followups = FollowUpsView::On {
-        due: vec![FollowUp {
-            due: Due::Reminder(reminder("r3", 3600, 8, "compare the <two> exports")),
-            handler: Handler::Session {
+        due: vec![follow_up(
+            Handler::Session {
                 id: sid(8),
                 presence: Presence::Dormant,
             },
-            since: Some(at(3600)),
-        }],
+            Due::Reminder(reminder("r3", 3600, 8, "compare the <two> exports")),
+            Some(at(3600)),
+        )],
         not_yet: Vec::new(),
         reminders: vec![reminder("r5", -86_400, 3, "look at the canary graphs")],
     };
@@ -3798,8 +3838,135 @@ async fn the_followups_page_lists_reminders_and_hands_a_due_one_over() {
     assert_has(&reply, "<h2>Reminders</h2>");
     assert_has(
         &reply,
-        r#"<tr><td class="when"><strong>Sat Jan 16 08:00</strong></td><td class="when muted">in 1 d</td><td><span class="who running"><a href="/sessions/00000000-0000-4000-8000-000000000003">Schema question</a></span> <code>r5</code></td><td class="muted">look at the canary graphs</td></tr>"#,
+        r#"<tr><td class="when"><strong>Sat Jan 16 08:00</strong></td><td class="when muted">in 1 d</td><td><span class="who running"><a href="/sessions/00000000-0000-4000-8000-000000000003">Schema question</a></span> <code>r5</code></td><td class="muted">look at the canary graphs</td><td><form class="act" method="post" action="/reminders/answer" data-kind="change"><input type="hidden" name="reminder" value="r5"><input type="hidden" name="answer" value="done"><button type="submit" class="">Done</button></form></td></tr>"#,
     );
+    for (answer, label) in [
+        ("done", "Done"),
+        ("hour", "Snooze 1 h"),
+        ("day", "Snooze 1 day"),
+        ("week", "Snooze 1 week"),
+    ] {
+        assert_has(
+            &reply,
+            &format!(
+                r#"<input type="hidden" name="reminder" value="r3"><input type="hidden" name="answer" value="{answer}"><button type="submit" class="">{label}</button>"#
+            ),
+        );
+    }
+    assert_lacks(&reply, "One prompt covers all");
+}
+
+/// Two things due of one session are one follow-up: each is listed with its own reason, one
+/// command hands both over, and the nav counts it once.
+/// Mutation: draw the hand-over under each thing (red, two commands); draw the first thing only
+/// (red, the wait is missing).
+#[tokio::test]
+async fn things_due_of_one_session_share_one_hand_over() {
+    use crate::ledger::{Note, Slug, WaitOn};
+    use crate::model::followups::{Due, DueItem, FollowUp, FollowUpsView, Handler, Over, Presence};
+    let mut model = fixture();
+    let due = |due, secs_ago| DueItem {
+        due,
+        since: Some(at(secs_ago)),
+    };
+    model.followups = FollowUpsView::On {
+        due: vec![FollowUp::new(
+            Handler::Session {
+                id: sid(8),
+                presence: Presence::Dormant,
+            },
+            due(
+                Due::Reminder(reminder("r3", 3600, 8, "compare the exports")),
+                3600,
+            ),
+            vec![due(
+                Due::Wait {
+                    session: sid(8),
+                    on: WaitOn::Rollout(Slug::parse("checkout").unwrap()),
+                    then: Note::parse("re-run the dry run").unwrap(),
+                    over: Over::Time { at: at(30) },
+                },
+                30,
+            )],
+        )],
+        not_yet: Vec::new(),
+        reminders: Vec::new(),
+    };
+    let site = site("followups-shared", model, Vec::new()).await;
+    let reply = page(&site, "/followups").await;
+    assert_has(&reply, "Follow-ups (1)</a>");
+    assert_has(&reply, r"<h3>Reminder <code>r3</code> of <span");
+    assert_has(&reply, "<h3>The wait of <span");
+    assert_eq!(reply.body.matches("claude --resume").count(), 1);
+    assert_has(
+        &reply,
+        "claude --resume 00000000-0000-4000-8000-000000000008 '2 things are due. Take them in turn.\n\n1. You asked to be reminded of this, and it is time: compare the exports\n\nDo it, and tell me what you found. Then end the reminder: `conn remind --done r3`\n\n2. Your wait on rollout:checkout is over. You said you would then: re-run the dry run. Go ahead.'</pre>",
+    );
+    assert_has(&reply, "One prompt covers all 2.");
+}
+
+/// Done ends a reminder and Snooze moves its time, in the ledger file, under the session that
+/// set it; one that is not open, or an answer that is none of the four, is refused and writes
+/// nothing.
+/// Mutation: write Done for every answer (red); count the snooze from the reminder's own time
+/// (red); skip the open check (red, a line is written).
+#[tokio::test]
+async fn a_reminder_is_ended_or_put_off_from_the_page() {
+    use crate::ledger::{Act, Entry, Note, ReminderId, store};
+    let site = fixture_site("reminder-answers").await;
+    let path = site.scratch.join("state").join(crate::ledger::LEDGER_FILE);
+    let id = |text: &str| ReminderId::parse(text).unwrap();
+    let remind = |text: &str| Entry {
+        at: at(7200),
+        session: sid(2),
+        act: Act::Remind {
+            id: id(text),
+            at: at(3600),
+            check: Note::parse("look at the graphs").unwrap(),
+        },
+    };
+    store::update(&path, |_| {
+        Ok::<_, std::convert::Infallible>((vec![remind("r1"), remind("r2")], ()))
+    })
+    .unwrap();
+    let ledger = || store::read(&path).unwrap().ledger;
+
+    let before = Instant::now();
+    let snoozed = post(&site, "/reminders/answer", "reminder=r1&answer=day").await;
+    let after = Instant::now();
+    assert_eq!(snoozed.status, StatusCode::OK, "{}", snoozed.body);
+    let day = jiff::SignedDuration::from_hours(24);
+    let due = ledger().reminder(id("r1")).unwrap().at;
+    assert!(due >= before + day && due <= after + day, "{due}");
+    assert_eq!(ledger().reminder(id("r2")).unwrap().at, at(3600));
+
+    let done = post(&site, "/reminders/answer", "reminder=r1&answer=done").await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert_eq!(ledger().reminder(id("r1")), None);
+    assert!(ledger().reminder(id("r2")).is_some());
+    assert!(
+        ledger()
+            .entries()
+            .iter()
+            .all(|entry| entry.session == sid(2)),
+        "an answer is written under the session that set the reminder"
+    );
+
+    let lines = ledger().entries().len();
+    let again = post(&site, "/reminders/answer", "reminder=r1&answer=done").await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    let odd = post(&site, "/reminders/answer", "reminder=r2&answer=never").await;
+    assert_eq!(odd.status, StatusCode::BAD_REQUEST, "{}", odd.body);
+    assert_eq!(ledger().entries().len(), lines);
+}
+
+fn follow_up(
+    handler: crate::model::followups::Handler,
+    due: crate::model::followups::Due,
+    since: Option<Instant>,
+) -> crate::model::followups::FollowUp {
+    use crate::model::followups::{DueItem, FollowUp};
+    FollowUp::new(handler, DueItem { due, since }, Vec::new())
 }
 
 /// Every page that shows the ledger lists a reminder not ended, from the map's lists to the
@@ -3825,13 +3992,21 @@ async fn a_reminder_shows_wherever_the_ledger_is() {
         check: Note::parse(check).unwrap(),
     };
     written(2, 20, remind("r1", -86_400, "look at <graphs>"));
-    written(2, 19, remind("r2", 3600, "the one that is due"));
+    written(2, 19, remind("r2", 5400, "the one that is due"));
     written(2, 18, remind("r3", -3600, "the ended one"));
     written(
         4,
         17,
         Act::RemindDone {
             id: ReminderId::parse("r3").unwrap(),
+        },
+    );
+    written(
+        2,
+        16,
+        Act::RemindAnswer {
+            id: ReminderId::parse("r2").unwrap(),
+            answer: crate::ledger::ReminderAnswer::SnoozedUntil(at(3600)),
         },
     );
     model.coordination = coordination;
@@ -3848,6 +4023,10 @@ async fn a_reminder_shows_wherever_the_ledger_is() {
         "set reminder <code>r1</code> for Jan 16 08:00: look at &lt;graphs&gt;",
     );
     assert_has(&map, "ended reminder <code>r3</code>");
+    assert_has(
+        &map,
+        "reminder <code>r2</code>: you snoozed it until Jan 15 07:00",
+    );
     let session = page(&site, &format!("/sessions/{}", sid(2))).await;
     assert_has(&session, waiting);
     assert_has(&session, over);
@@ -3861,9 +4040,7 @@ async fn a_reminder_shows_wherever_the_ledger_is() {
 /// one, the user, a new session with a directory and one without.
 fn followup_rows() -> Vec<crate::model::followups::FollowUp> {
     use crate::ledger::{Note, Slug, WaitOn};
-    use crate::model::followups::{
-        CloseCheckDue, Due, FollowUp, Handler, Over, Presence, TicketReason,
-    };
+    use crate::model::followups::{CloseCheckDue, Due, Handler, Over, Presence, TicketReason};
     use std::num::NonZeroUsize;
 
     let key = |n| WorkItemKey::classify(&format!("ABC-{n}"), &[JiraPrefix::parse("ABC").unwrap()]);
@@ -3875,50 +4052,55 @@ fn followup_rows() -> Vec<crate::model::followups::FollowUp> {
         mentioned_in: Vec::new(),
     };
     vec![
-        FollowUp {
-            due: ticket(
+        follow_up(
+            Handler::Session {
+                id: sid(2),
+                presence: Presence::Live,
+            },
+            ticket(
                 7,
                 vec![TicketReason::Asked {
                     count: NonZeroUsize::new(2).unwrap(),
                     newest: at(60),
                 }],
             ),
-            handler: Handler::Session {
-                id: sid(2),
-                presence: Presence::Live,
+            Some(at(60)),
+        ),
+        follow_up(
+            Handler::Session {
+                id: sid(8),
+                presence: Presence::Dormant,
             },
-            since: Some(at(60)),
-        },
-        FollowUp {
-            due: Due::Wait {
+            Due::Wait {
                 session: sid(8),
                 on: WaitOn::Rollout(Slug::parse("checkout").unwrap()),
                 then: Note::parse("re-run the team's dry run").unwrap(),
                 over: Over::Time { at: at(30) },
             },
-            handler: Handler::Session {
-                id: sid(8),
-                presence: Presence::Dormant,
-            },
-            since: Some(at(30)),
-        },
-        FollowUp {
-            due: Due::Release {
+            Some(at(30)),
+        ),
+        follow_up(
+            Handler::You,
+            Due::Release {
                 rollout: Slug::parse("portal").unwrap(),
                 waiting: vec![sid(2)],
             },
-            handler: Handler::You,
-            since: None,
-        },
-        FollowUp {
-            due: ticket(9, vec![TicketReason::OwnerGone { owner: sid(9) }]),
-            handler: Handler::NewSession {
+            None,
+        ),
+        follow_up(
+            Handler::NewSession {
                 dir: Some(PathBuf::from("/home/dev/proj 2")),
+                after: Some(sid(9)),
             },
-            since: None,
-        },
-        FollowUp {
-            due: Due::CloseChecks {
+            ticket(9, vec![TicketReason::OwnerGone { owner: sid(9) }]),
+            None,
+        ),
+        follow_up(
+            Handler::NewSession {
+                dir: None,
+                after: None,
+            },
+            Due::CloseChecks {
                 items: vec![
                     CloseCheckDue {
                         item: closing_item(10),
@@ -3930,9 +4112,8 @@ fn followup_rows() -> Vec<crate::model::followups::FollowUp> {
                     },
                 ],
             },
-            handler: Handler::NewSession { dir: None },
-            since: Some(at(40)),
-        },
+            Some(at(40)),
+        ),
     ]
 }
 
@@ -4229,11 +4410,121 @@ async fn a_resume_warning_is_a_few_words_with_its_reason_in_the_tooltip() {
         }
     }
     let site = site("resume-warnings", model, Vec::new()).await;
-    let reply = page(&site, "/dormant").await;
+    let own = page(&site, &format!("/sessions/{}", sid(9))).await;
     assert_has(
-        &reply,
+        &own,
         r#"<p class="resume-warnings"><span title="launch-time flags (system prompts, tool and MCP restrictions, settings, plugins) are unknown, because the session has no live process">⚠ launch flags unknown</span><span title="the permission mode is unknown, so bypass mode is not requested">⚠ permission mode unknown</span></p>"#,
     );
+    // Every ended session's launch flags are unknown: the list says only what tells rows apart.
+    let list = page(&site, "/dormant").await;
+    assert_has(
+        &list,
+        r#"<p class="resume-warnings"><span title="the permission mode is unknown, so bypass mode is not requested">⚠ permission mode unknown</span></p>"#,
+    );
+    assert_lacks(&list, "launch flags unknown");
+}
+
+/// A card folds two or more merged pull requests into their count, whole and after the open
+/// ones; a single one stays in the row, and so do one not found and one not read.
+/// Mutation: fold a single merged one (red, first card); fold every pull request read (red, 46);
+/// drop the fold's chips (red, 51).
+#[tokio::test]
+async fn merged_pull_requests_are_folded_into_their_count() {
+    let merged = |n| {
+        let mut state = pr_state();
+        state.state = PrLifecycle::Merged { at: at(900) };
+        link_view(
+            pr(n),
+            Some(Reading::Value {
+                observed: Observed {
+                    answer: Answer::Found(state),
+                    read_at: at(180),
+                },
+                failure: None,
+            }),
+        )
+    };
+    let mut model = fixture();
+    let links_of = |model: &mut Model, n: u8, links: Vec<LinkView>| {
+        let view = model
+            .sessions
+            .iter_mut()
+            .find(|view| view.session.id == sid(n))
+            .unwrap();
+        view.links = links;
+    };
+    links_of(
+        &mut model,
+        1,
+        vec![merged(50), link_view(pr(42), Some(good_reading(None)))],
+    );
+    links_of(
+        &mut model,
+        2,
+        vec![
+            merged(50),
+            link_view(pr(45), Some(Reading::Unread)),
+            merged(51),
+            link_view(pr(42), Some(good_reading(None))),
+        ],
+    );
+    let site = site("merged", model, Vec::new()).await;
+    let reply = page(&site, "/sessions").await;
+    let single = card_of(&reply.body, 1);
+    assert!(single.contains("example-repo#50"), "{single}");
+    assert!(!single.contains("<details class=\"merged\""), "{single}");
+    let folded = card_of(&reply.body, 2);
+    let (shown, hidden) = folded
+        .split_once(&format!(
+            r#"<details class="merged" id="merged-{}"><summary>2 merged</summary>"#,
+            sid(2)
+        ))
+        .unwrap_or_else(|| panic!("no fold in {folded}"));
+    let (hidden, _) = hidden.split_once("</details>").unwrap();
+    for open in ["example-repo#45", "example-repo#42"] {
+        assert!(shown.contains(open), "{open} in {shown}");
+    }
+    assert!(!shown.contains("example-repo#50"), "{shown}");
+    for done in ["example-repo#50", "example-repo#51"] {
+        assert!(hidden.contains(done), "{done} in {hidden}");
+    }
+}
+
+/// The Dormant page draws the newest fifty and says of how many; its filter looks through
+/// all of them, so it finds one past the fiftieth, by any case, and says when none match. The
+/// box and what the script swaps are there either way.
+/// Mutation: filter only the drawn part (red, session 160 is missing); compare the case as typed
+/// (red); drop the empty line (red); draw every row (red, the count).
+#[tokio::test]
+async fn the_dormant_filter_looks_past_what_the_page_draws() {
+    let mut model = fixture();
+    let dormant = Activity::Dormant {
+        last_seen: at(86_400),
+        background: None,
+    };
+    model.dormant = (101..=160)
+        .map(|n| view(session(n, &format!("Task {n}"), dormant.clone()), None))
+        .collect();
+    let site = site("dormant-many", model, Vec::new()).await;
+    let rows = |reply: &Reply| reply.body.matches(r#"<div class="row""#).count();
+
+    let all = page(&site, "/dormant").await;
+    assert_eq!(rows(&all), 50);
+    assert_has(&all, "Showing the newest 50 of 60 dormant sessions");
+    assert_lacks(&all, ">Task 160</a>");
+
+    let one = page(&site, "/dormant?filter=tASK%20160").await;
+    assert_eq!(rows(&one), 1);
+    assert_has(&one, ">Task 160</a>");
+    assert_lacks(&one, "Showing the newest");
+
+    let none = page(&site, "/dormant?filter=nothing-like-it").await;
+    assert_eq!(rows(&none), 0);
+    assert_has(&none, "No dormant session matches the filter.");
+    for reply in [&all, &one, &none] {
+        assert_has(reply, r#"<input id="filter""#);
+        assert_has(reply, r#"<div id="filtered">"#);
+    }
 }
 
 /// A pinned dormant session heads the Dormant page under "Pinned", ahead of the newer
@@ -5255,6 +5546,102 @@ async fn an_untitled_session_is_named_by_the_first_ticket_it_owns() {
     );
     let ai_named = page(&site, &format!("/sessions/{}", sid(11))).await;
     assert_lacks(&ai_named, "Claude Code calls it");
+}
+
+/// Every page calls a session by one name: the given one before its gist's headline, and the
+/// headline before the ticket it owns. Here the Sessions page, the ledger's owner on the work
+/// items page, the Dormant row, a search result, the session's own page and a save.
+/// Mutation, each ran red: leave the headline out of `session_name`; put it before the given
+/// name; put it after the ticket.
+#[tokio::test]
+async fn every_page_calls_a_session_by_the_same_name() {
+    use crate::ledger::{Act, Entry, Ledger, Subject};
+    let mut model = fixture();
+    let named = |n: u8, given: Option<&str>, activity: Activity| {
+        let mut view = view(session(n, "", activity), None);
+        view.titles = Titles {
+            given: given.map(Redacted::of),
+            headline: Some(Redacted::of("Key rotation runbook")),
+            ai: Some(Redacted::of("Topic from Claude Code")),
+        };
+        view
+    };
+    model
+        .sessions
+        .push(named(10, None, Activity::Running { since: at(5) }));
+    model.dormant.push(named(
+        11,
+        Some("Night shift"),
+        Activity::Dormant {
+            last_seen: at(600),
+            background: None,
+        },
+    ));
+    let claim = |session: u8, key: &str| Entry {
+        at: at(90),
+        session: sid(session),
+        act: Act::Claim {
+            subject: Subject::parse(key).unwrap(),
+            took_from: None,
+        },
+    };
+    model.coordination.ledger = Ledger::fold(vec![claim(10, "ABC-100"), claim(11, "ABC-200")]);
+    model.work_items = WorkItemsView::Listed {
+        read_at: at(30),
+        sections: vec![section(
+            "In Progress",
+            vec![
+                work_row("ABC-100", "Rotate the keys", Vec::new()),
+                work_row("ABC-200", "Staff the shift", Vec::new()),
+            ],
+        )],
+        failure: None,
+    };
+    // A session with no title of its own goes by its ticket in a save too.
+    let mut untitled = view(session(12, "", Activity::Running { since: at(5) }), None);
+    untitled.titles = Titles::default();
+    let mut ledger = model.coordination.ledger.entries().to_vec();
+    ledger.push(Entry {
+        at: at(80),
+        session: sid(12),
+        act: Act::Claim {
+            subject: Subject::parse("ABC-100").unwrap(),
+            took_from: Some(sid(10)),
+        },
+    });
+    let mut taken = model.clone();
+    taken.coordination.ledger = Ledger::fold(ledger);
+    for (n, name) in [(10, "Key rotation runbook"), (11, "Night shift")] {
+        let saved = crate::saves::SavedSession::of(&model, model.session(&sid(n)).unwrap());
+        assert_eq!(saved.title.as_deref(), Some(name));
+    }
+    // A pasted first prompt is saved cut to one line, as the pages' links show it.
+    let mut pasted = model.clone();
+    pasted.prompts.insert(
+        sid(12),
+        std::sync::Arc::from(vec![HeldPrompt {
+            at: at(5),
+            text: Redacted::of(&format!("{}\nand more", "word ".repeat(100))),
+        }]),
+    );
+    let saved = crate::saves::SavedSession::of(&pasted, &untitled);
+    assert_eq!(saved.title, Some(format!("{}…", "word ".repeat(48))));
+    let saved = crate::saves::SavedSession::of(&taken, &untitled);
+    assert_eq!(saved.title.as_deref(), Some("Rotate the keys"));
+    let site = site("one-name", model, Vec::new()).await;
+    let (by_gist, given) = ("Key rotation runbook</a>", "Night shift</a>");
+    assert_has(&page(&site, "/sessions").await, by_gist);
+    assert_has(&page(&site, "/dormant").await, given);
+    let items = page(&site, "/work-items").await;
+    assert_has(&items, by_gist);
+    assert_has(&items, given);
+    let found = page(&site, "/search?q=runbook").await;
+    assert_has(&found, by_gist);
+    assert_has(&found, given);
+    for (n, name) in [(10, "Key rotation runbook"), (11, "Night shift")] {
+        let own = page(&site, &format!("/sessions/{}", sid(n))).await;
+        assert_has(&own, &format!("<h2>{name}</h2>"));
+    }
 }
 
 /// The work items table is page-level: it is in no `.body` or `.panel`, whose markdown-table

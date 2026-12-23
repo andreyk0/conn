@@ -9,15 +9,15 @@ use std::collections::BTreeMap;
 use maud::{Html, html};
 
 use super::Ctx;
-use super::card::session_name;
 use super::fmt::{external_link, redact};
 use crate::ledger::Held;
 use crate::ledger::command::local_time;
 use crate::ledger::shared::{OwnerThen, Shared, SharedWrite};
 use crate::ledger::{
-    Act, CloseCheck, Entry, Finish, Outcome, Release, Reminder, Slug, Subject, Timing, WaitOn,
-    WaitState,
+    Act, CloseCheck, Entry, Finish, Outcome, Release, Reminder, ReminderAnswer, Slug, Subject,
+    Timing, WaitOn, WaitState,
 };
+use crate::model::naming::session_name;
 use crate::model::{SourceState, Titles};
 use crate::types::outward::Target;
 use crate::types::{JiraKey, Link, SessionId};
@@ -90,28 +90,12 @@ pub(super) fn session_section(ctx: &Ctx<'_>, id: &SessionId) -> Html {
     }
 }
 
-/// What a session is called here: its gist's headline when it has one, since the titles
-/// sessions give themselves too often only repeat their id; else its usual name.
+/// The [`session_name`] of a session the ledger names, on one line; it may be one the model
+/// does not have.
 pub(super) fn name(ctx: &Ctx<'_>, id: &SessionId) -> Redacted<String> {
-    let view = ctx
-        .model
-        .sessions
-        .iter()
-        .chain(&ctx.model.dormant)
-        .find(|view| view.session.id == *id);
-    view.and_then(|view| view.gist.as_ref())
-        .and_then(|gist| crate::gist::headline(gist.as_str()))
-        .map_or_else(
-            || {
-                session_name(
-                    ctx,
-                    view.map_or(&Titles::default(), |view| &view.titles),
-                    id,
-                )
-                .label()
-            },
-            redact,
-        )
+    let unknown = Titles::default();
+    let titles = ctx.model.session(id).map_or(&unknown, |view| &view.titles);
+    session_name(ctx.model, titles, id).label()
 }
 
 /// A session as a link under its [`name`], marked when it no longer runs.
@@ -668,6 +652,13 @@ fn act_words(ctx: &Ctx<'_>, entry: &Entry) -> Html {
             "set reminder " code { (id) } " for " (when(ctx, *at)) ": " (redact(check.as_str()))
         },
         Act::RemindDone { id } => html! { "ended reminder " code { (id) } },
+        Act::RemindAnswer { id, answer } => html! {
+            "reminder " code { (id) } ": you "
+            @match answer {
+                ReminderAnswer::Done => { "marked it done" }
+                ReminderAnswer::SnoozedUntil(until) => { "snoozed it until " (when(ctx, *until)) }
+            }
+        },
     }
 }
 

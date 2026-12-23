@@ -11,7 +11,7 @@ use maud::{Html, html};
 
 use super::Ctx;
 use super::card::post_form;
-use super::fmt::{ago, clock, external_link, redact};
+use super::fmt::{ago, clock, external_link, read_at, redact};
 use super::pages::filter_box;
 use crate::pam::entitlement::{Approval, Entitlement, Justification};
 use crate::pam::gcloud::{JUSTIFIED_CHARS_MAX, PamError};
@@ -101,7 +101,7 @@ fn header(ctx: &Ctx<'_>, reading: &Reading) -> Html {
     html! {
         div.actions {
             @if let Some(good) = &reading.inventory.good {
-                span.muted { "Entitlements read " (ago(good.at, ctx.now)) " (" (clock(ctx.zone, good.at)) ")" }
+                span.muted { "Entitlements read " (read_at(ctx, good.at)) }
             } @else {
                 span.muted { "Entitlements not read yet" }
             }
@@ -121,8 +121,7 @@ fn failure_line(ctx: &Ctx<'_>, what: &str, failure: &Read<PamError>) -> Html {
                     "gcloud needs a fresh sign-in: run " code { "gcloud auth login" } " in a terminal."
                 }
                 error @ (PamError::Tool(_) | PamError::Malformed(_)) => {
-                    (what) " failed " (ago(failure.at, ctx.now))
-                    " (" (clock(ctx.zone, failure.at)) "): " (redact(&error.to_string()))
+                    (what) " failed " (read_at(ctx, failure.at)) ": " (redact(&error.to_string()))
                 }
             }
         }

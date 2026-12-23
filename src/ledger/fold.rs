@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use super::{Act, Entry, Note, Outcome, ReminderId, Slug, Subject, WaitOn};
+use super::{Act, Entry, Note, Outcome, ReminderAnswer, ReminderId, Slug, Subject, WaitOn};
 use crate::jira::resolution::{Closed, ClosedTickets};
 use crate::types::{Instant, JiraKey, SessionId};
 
@@ -154,7 +154,8 @@ pub struct Deferral {
     pub since: Instant,
 }
 
-/// A reminder a session set and nobody has ended: from `at`, check `check`.
+/// A reminder a session set and nobody has ended: from `at`, the time the session gave or the
+/// one the user put it off until, check `check`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reminder {
     pub id: ReminderId,
@@ -324,11 +325,23 @@ impl Ledger {
                     },
                 );
             }
-            Act::RemindDone { id } => {
-                self.reminders.remove(id);
-            }
+            Act::RemindDone { id } => self.answer_reminder(*id, ReminderAnswer::Done),
+            Act::RemindAnswer { id, answer } => self.answer_reminder(*id, *answer),
         }
         self.entries.push(entry);
+    }
+
+    fn answer_reminder(&mut self, id: ReminderId, answer: ReminderAnswer) {
+        match answer {
+            ReminderAnswer::Done => {
+                self.reminders.remove(&id);
+            }
+            ReminderAnswer::SnoozedUntil(until) => {
+                if let Some(reminder) = self.reminders.get_mut(&id) {
+                    reminder.at = until;
+                }
+            }
+        }
     }
 
     /// Every reminder not yet ended, by the time it is for, then its id.
@@ -357,7 +370,8 @@ impl Ledger {
                 | Act::RolloutStart { .. }
                 | Act::RolloutFinish { .. }
                 | Act::Defer { .. }
-                | Act::RemindDone { .. } => None,
+                | Act::RemindDone { .. }
+                | Act::RemindAnswer { .. } => None,
             })
             .max()
             .map_or(ReminderId::FIRST, ReminderId::next)
@@ -404,7 +418,8 @@ impl Ledger {
                 | Act::RolloutFinish { .. }
                 | Act::Defer { .. }
                 | Act::Remind { .. }
-                | Act::RemindDone { .. } => {}
+                | Act::RemindDone { .. }
+                | Act::RemindAnswer { .. } => {}
             }
         }
         owner

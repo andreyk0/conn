@@ -6,7 +6,7 @@ use maud::{Html, html};
 
 use super::Ctx;
 use super::card::post_button;
-use super::fmt::{ago, clock, external_link, redact};
+use super::fmt::{ago, clock, external_link, read_at, redact};
 use crate::model::{
     CardVerdict, Dismissal, Reaction, ReviewCard, ReviewLogRow, ReviewOutcome, ReviewsView,
 };
@@ -22,7 +22,7 @@ pub(super) fn section(ctx: &Ctx<'_>) -> Html {
         ReviewsView::Off | ReviewsView::NeverRead => html! {},
         ReviewsView::Failed { at, reason } => html! {
             p.problem {
-                "Review requests could not be read " (ago(*at, ctx.now)) " (" (clock(ctx.zone, *at)) "): " (reason)
+                "Review requests could not be read " (read_at(ctx, *at)) ": " (reason)
             }
         },
         ReviewsView::Listed {
